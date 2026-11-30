@@ -199,12 +199,41 @@ def test_a_plate_number_is_blocked(said):
     "배관 지름 300 이 적혀 있다.",
     "비계 ３단이 설치돼 있다.",          # 전각 숫자도 숫자다
 ])
-def test_any_digit_in_the_description_is_blocked(said):
-    """수량·치수·공정률 전사가 금지라 **숫자가 들어갈 이유가 없다.**"""
+def test_any_digit_in_the_description_withholds_the_description(said):
+    """숫자 설명은 색인하지 않는다. 다만 통째로 막지 않고 **설명만 보류**한다
+    (2026-11-30 오너 결정) — 일정표의 전사본까지 버려지면 안 된다."""
     out = guard.guard_index_write(_described(description=said))
 
+    assert out.verdict == guard.VERDICT_WITHHOLD
+    assert out.storable is True
+    assert out.description == ""
+    assert out.codes[0] == guard.CODE_DIGITS
+    assert out.index_status == core.STATUS_UNCERTAIN
+
+
+def test_a_calendar_description_keeps_tags_and_codes():
+    """실제 사례: 「12월 사업 일정표」. 태그·불확실성은 남는다."""
+    out = guard.guard_index_write(_described(
+        status=core.STATUS_UNCERTAIN,
+        description="12월 사업 추진 일정이 정리된 표 이미지다.",
+        uncertainty=("text_heavy",),
+    ))
+
+    assert out.verdict == guard.VERDICT_WITHHOLD
+    assert out.description == ""
+    assert out.tags
+    assert out.uncertainty == ("text_heavy",)
+    assert guard.CODE_DIGITS in out.codes
+
+
+def test_digits_with_a_phone_shape_are_still_blocked():
+    """숫자 완화는 **숫자뿐일 때만.** 전화 모양이 섞이면 전처럼 통째로 막는다."""
+    out = guard.guard_index_write(_described(
+        description="12월 일정표 하단에 010-1234-5678 이 보인다."))
+
     assert out.verdict == guard.VERDICT_BLOCK
-    assert out.storable is False
+    assert out.codes == (guard.CODE_PHONE,)
+    assert out.tags == ()
 
 
 def test_a_shape_hit_blocks_even_with_a_sensitive_uncertainty():

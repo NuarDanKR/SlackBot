@@ -1434,10 +1434,24 @@ Slack 토큰 부여. B-99 섀도 제거 로직 변경.
   CSRF, 감사 `image_description_retry_request`).
 
 **남은 것.**
-- [ ] 배포 시 `sudo /opt/tybot/deploy/apply-schema.sh` 로 새 스키마 적용 → Archiver·Vision 재시작
-- [ ] SQL 함수는 로컬 Postgres 가 없어 실DB 미검증 — 배포 후 tyit 실패 이미지 스레드에 `재처리`
-  답글 → 표 행·댓글 「재처리 대기」 → 다음 배치 결과 확인
-- [ ] `digits_present` 가 일정표·표 이미지에서 반복되면 프롬프트(설명에 숫자 금지 재강조) 검토
+- [x] 배포 시 `sudo /opt/tybot/deploy/apply-schema.sh` 로 새 스키마 적용 → Archiver·Vision 재시작
+- [x] 실DB 검증(2026-11-30) — 답글 → 표 행 → 다음 배치가 회차를 실어 예약 → `job_id`·`consumed_at`
+  기록까지 동작. 1차 `model_timeout`(20초, 같은 이미지 첫 호출은 4.9초), 2차 `digits_present`
+- [x] `digits_present` 반복 → 아래 후속으로 처리
+
+**후속(2026-11-30 오너 결정) — 설명의 숫자는 「차단」 이 아니라 「설명 보류」.**
+일정표 이미지는 모델이 설명에 「12월 …」 을 거의 매번 써서, 재처리 두 번 모두 막혔다. 통째로
+막으면 날짜가 정확히 담긴 **전사본까지 버려진다** — 재처리로는 풀리지 않는 설계 문제였다.
+- 출력 가드: 설명에 **숫자만** 걸리면 `withhold_description`(설명 비움, 태그·전사 저장,
+  상태 `uncertain`, 코드 `digits_present`). 주민번호·이메일·전화·번호판 모양은 전처럼 `block`.
+  전사는 따로 마스킹·최종 관문(`guard_transcript`)을 지난다.
+- 프롬프트: 「description 에는 숫자(0-9)를 쓰지 않는다. 날짜·금액은 transcript 에만」 명시.
+  **`PROMPT_REVISION` 은 올리지 않았다** — 올리면 처리된 모든 이미지가 다시 후보가 되어 무료
+  한도를 한꺼번에 쓴다. 판 번호가 같아도 이번 변경은 금지 규칙의 재강조라 출력 계약은 같다.
+- 실패 댓글: 남은 재처리 횟수를 보이고, 한도를 다 쓰면 「재처리」 를 권하지 않는다.
+- [ ] 배포 후 tyit 일정표 이미지 — 한도(2회)를 다 썼으므로 요청 기록 정리 SQL 로 한 번 더 보내 확인
+- [ ] 아무 응답 없이 끊긴 실패(`model_timeout`·`model_error`, provider 영수증 없음)는 회차에서
+  빼는 것을 검토
 
 ## B-101
 ### 비용 가드가 끈 Vision 무료 카탈로그를 콘솔에서 재검증(다시 켜기)

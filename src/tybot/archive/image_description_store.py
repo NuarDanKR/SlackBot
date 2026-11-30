@@ -1040,8 +1040,9 @@ class ImageDescriptionStore:
     def _publish_transcript(cur, job, scope, result: ImageDescription, description_id: str) -> str:
         """같은 호출의 **OCR 전사**를 설명과 다른 표·라벨로 저장한다 (B-81 후속).
 
-        설명이 저장될 때만 부른다 — 설명이 규칙 위반으로 막힌 응답의 전사는 믿을 근거가
-        없다. 전사는 마스킹 뒤 최종 관문을 지난 줄만 들어간다(`guard_transcript`).
+        설명 revision 이 저장될 때만 부른다 — 개인정보 모양으로 막힌 응답의 전사는 믿을
+        근거가 없다. 설명에 숫자만 걸려 설명이 보류된 응답은 저장된다(전사가 그 숫자의
+        자리다). 전사는 마스킹 뒤 최종 관문을 지난 줄만 들어간다(`guard_transcript`).
         provenance 는 설명과 같은 job·원본 좌표·provider/model/prompt 판을 그대로 문다.
         """
         decision = guard_transcript(result.transcript)

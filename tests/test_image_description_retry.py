@@ -432,3 +432,36 @@ def test_schema_is_applied_after_the_notice_table_and_owned_by_vision():
         == "image_description_retry_schema.sql"
     )
     assert retry.MAX_RETRY == MAX_RETRY_GENERATION == 2
+
+
+# --- 실패 댓글의 남은 횟수 (2026-11-30) -------------------------------------
+
+
+def test_a_failed_notice_without_retries_invites_the_first_retry():
+    text = notices.render(notices.FAILED, {"name": "image.png", "reason": "unusable_output"})
+    assert "`재처리` 라고 답해 주세요" in text
+    assert "남은 횟수" not in text
+
+
+def test_a_failed_notice_after_one_retry_shows_what_is_left():
+    payload = {
+        "name": "image.png",
+        "reason": "provider_error",
+        "retry_generation": 1,
+        "retry_max": 2,
+    }
+    text = notices.render(notices.FAILED, payload)
+    assert "`재처리` 라고 답해 주세요 (남은 횟수 1회)" in text
+
+
+def test_a_failed_notice_at_the_limit_stops_inviting_retries():
+    """한도를 다 쓴 뒤에도 「재처리」 를 권하면 사람은 답하고 거절만 받는다."""
+    payload = {
+        "name": "image.png",
+        "reason": "unusable_output",
+        "retry_generation": 2,
+        "retry_max": 2,
+    }
+    text = notices.render(notices.FAILED, payload)
+    assert "재처리 한도(2회)를 모두 썼습니다" in text
+    assert "라고 답해 주세요" not in text

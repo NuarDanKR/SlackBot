@@ -477,15 +477,31 @@ def test_sensitive_uncertainty_keeps_tags_but_withholds_description() -> None:
     assert _updates(connection)[0][1][0] == "uncertain"
 
 
-def test_unsafe_numeric_output_never_reaches_the_revision_table() -> None:
+def test_numeric_description_is_withheld_but_the_revision_is_kept() -> None:
+    """숫자 설명은 색인하지 않지만 응답은 버리지 않는다(2026-11-30 오너 결정)."""
     connection = ScriptedConnection([GLOBAL, JOB])
     revision = ImageDescriptionStore(connection).finish_and_publish(
         "job-1", _result(description="굴착기 2대가 보인다.")
     )
+    assert revision
+    insert = _inserts(connection)[0]
+    assert "archiver_image_description_revision" in insert[0]
+    assert insert[1][12] == "withhold_description"
+    assert insert[1][14] == ""
+    assert "digits_present" in insert[1][13]
+    update = _updates(connection)[0]
+    assert update[1][0:2] == ("uncertain", "digits_present")
+
+
+def test_personal_shape_output_never_reaches_the_revision_table() -> None:
+    connection = ScriptedConnection([GLOBAL, JOB])
+    revision = ImageDescriptionStore(connection).finish_and_publish(
+        "job-1", _result(description="안내문에 010-1234-5678 이 보인다.")
+    )
     assert revision == ""
     assert not _inserts(connection)
     update = _updates(connection)[0]
-    assert update[1][0:2] == ("blocked", "digits_present")
+    assert update[1][0:2] == ("blocked", "phone_shape")
 
 
 def test_a_nonzero_charge_blocks_a_free_derived_revision_but_records_the_charge() -> None:

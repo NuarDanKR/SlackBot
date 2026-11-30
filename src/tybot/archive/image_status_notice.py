@@ -264,6 +264,21 @@ def _retry_count(payload: dict) -> str:
     return "재처리"
 
 
+def _retry_hint(payload: dict) -> str:
+    """실패 댓글 끝줄. 재처리 회차는 payload 병합으로 실패 결과에도 남아 있다."""
+    done, most = payload.get("retry_generation"), payload.get("retry_max")
+    if type(done) is int and type(most) is int and 0 < done <= most:
+        if done >= most:
+            return (
+                f"- 재처리 한도({most}회)를 모두 썼습니다. "
+                "관리 콘솔 담당자에게 확인을 요청해 주세요"
+            )
+        return (
+            f"- 다시 시도하려면 이 스레드에 `재처리` 라고 답해 주세요 (남은 횟수 {most - done}회)"
+        )
+    return "- 다시 시도하려면 이 스레드에 `재처리` 라고 답해 주세요"
+
+
 def render(phase: str, payload: dict, *, shown_transcript=None, table_below: bool = False) -> str:
     """한 단계의 댓글 본문. 마지막에 다시 가리고 Slack 제어 문자를 막는다.
 
@@ -351,7 +366,7 @@ def render(phase: str, payload: dict, *, shown_transcript=None, table_below: boo
             *_head_lines(payload),
             "- 현재 사용 자료: 기본 OCR",
             f"- 상태: {status}. 관리 콘솔에서 상태를 확인해 주세요",
-            "- 다시 시도하려면 이 스레드에 `재처리` 라고 답해 주세요",
+            _retry_hint(payload),
         ]
     return _slack_safe(mask_sensitive("\n".join(lines)).text)
 

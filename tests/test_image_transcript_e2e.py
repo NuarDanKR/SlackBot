@@ -409,10 +409,21 @@ def test_uncertainty_is_kept_on_both_revisions():
 
 
 def test_a_blocked_description_takes_its_transcript_with_it():
-    """규칙을 어긴 응답(설명에 숫자)의 전사는 믿을 근거가 없다."""
-    _, ledger = _publish(_describe(_Resp(_model_json(description="크레인 2대가 보인다."))))
+    """규칙을 어긴 응답(설명에 전화번호 모양)의 전사는 믿을 근거가 없다."""
+    _, ledger = _publish(
+        _describe(_Resp(_model_json(description="안내문에 010-1234-5678 이 보인다.")))
+    )
     assert ledger.inserts("archiver_image_transcript_revision") == []
     assert ledger.inserts("image_search_entry") == []
+
+
+def test_a_numeric_description_keeps_its_transcript():
+    """설명에 숫자만 걸리면 설명만 비우고 전사는 남긴다(2026-11-30 오너 결정).
+    일정표처럼 날짜가 핵심인 이미지는 전사가 그 날짜의 자리다."""
+    _, ledger = _publish(_describe(_Resp(_model_json(description="크레인 2대가 보인다."))))
+    (description,) = ledger.inserts("archiver_image_description_revision")
+    assert description[12] == "withhold_description" and description[14] == ""
+    assert len(ledger.inserts("archiver_image_transcript_revision")) == 1
 
 
 def test_an_unverified_cost_publishes_nothing():

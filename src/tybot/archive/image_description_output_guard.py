@@ -31,11 +31,18 @@
 알려 준 경우다 — 그 신호는 쓸모가 있고 태그는 남길 만하다. 3번은 모델이
 **규칙을 어긴** 경우다. 같은 응답에서 나온 태그를 믿을 근거가 없다.
 
-## 숫자를 통째로 막는다
+## 숫자는 설명에 싣지 않는다
 
 이미지 설명은 공정률·수량·치수·번호 전사를 **전부** 금지한다. 그러니 설명에
 숫자가 들어갈 이유가 없다. 「굴착기 2대」 같은 문장이 허용되기 시작하면 어디까지가
 세는 것이고 어디부터가 추정인지 **코드가 가를 수 없다.**
+
+**2026-11-30 (오너 결정) — 숫자만 걸리면 「차단」 이 아니라 「설명 보류」.**
+일정표·표 이미지에서 모델은 설명에 「12월 …」 을 거의 매번 쓴다. 통째로 막으면
+날짜가 정확히 담긴 전사본까지 버려져, 정작 검색에 쓸 부분이 사라졌다(재처리 두 번
+모두 `digits_present`). 숫자 설명은 여전히 **색인하지 않는다** — 설명 칸만 비우고
+태그·전사는 남긴다. 전사는 따로 마스킹과 최종 관문(`guard_transcript`)을 지난다.
+주민번호·이메일·전화·번호판 모양은 전처럼 **통째로 막는다**(그 응답은 믿지 않는다).
 
 ## 로그
 
@@ -246,13 +253,16 @@ def guard_index_write(result) -> ImageIndexDecision:
         _log(result, decision)
         return decision
 
-    # 2~3. 설명의 형태 검사. **모델이 규칙을 어긴 경우라 통째로 막는다** —
-    #      같은 응답에서 나온 태그를 믿을 근거가 없다.
+    # 2~3. 설명의 형태 검사. 개인정보 모양은 **모델이 규칙을 어긴 경우라 통째로
+    #      막는다** — 같은 응답에서 나온 태그를 믿을 근거가 없다. 숫자만 걸린 것은
+    #      설명만 보류한다(모듈 설명 「숫자는 설명에 싣지 않는다」).
     shape = _shape_code(result.description)
-    if shape:
+    if shape and shape != CODE_DIGITS:
         decision = _decide(result, VERDICT_BLOCK, (shape,))
         _log(result, decision)
         return decision
+    if shape == CODE_DIGITS:
+        codes.append(CODE_DIGITS)
 
     # 6. 태그는 **코어 허용 목록만.** 코어가 이미 거르지만 여기서 안 믿는다 —
     #    믿으면 코어를 고칠 때 이 문이 조용히 열린다.
@@ -265,6 +275,12 @@ def guard_index_write(result) -> ImageIndexDecision:
     if unknown:
         # 모르는 코드가 민감한 것인지 **알 수 없다.** 막는 쪽이 기본값이다.
         codes.append(CODE_UNKNOWN_UNCERTAINTY)
+
+    if CODE_DIGITS in codes:
+        decision = _decide(result, VERDICT_WITHHOLD, tuple(codes),
+                           tags=tags, uncertainty=known)
+        _log(result, decision)
+        return decision
 
     # 4'. 설명에 전사 글자가 옮겨 적혔으면 **설명만 보류한다** (B-81 후속).
     #     전사는 다른 표·라벨로 따로 저장된다. 설명 칸까지 그 글자를 실으면 같은
