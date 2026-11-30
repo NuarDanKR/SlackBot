@@ -64,6 +64,8 @@ VISION_TABLES.update({
 })
 # B-81 후속: AI OCR 전사 원장도 Vision 전용이다. Master 에 열지 않는다.
 VISION_TABLES["archiver_image_transcript_revision"] = "archiver_image_transcript_schema.sql"
+# B-102: 재처리 요청. worker·콘솔(Vision)만 표를 쓴다. Archiver 는 함수 EXECUTE 만.
+VISION_TABLES["image_description_retry"] = "image_description_retry_schema.sql"
 # Master 가 **읽기만** 하는 표. Vision worker 가 쓰고 Master 는 검색에서 읽는다.
 # 쓰기 권한이 없는 것이 정상이므로 「봇 권한 없음」 으로 세지 않는다.
 MASTER_READ_ONLY = {

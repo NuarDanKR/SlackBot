@@ -2313,6 +2313,48 @@ def post_image_notice_resend(body: ImageNoticeResendBody, request: Request, user
     return {"queued": True}
 
 
+#: B-102 재처리 거절 코드 → 사람이 읽을 말. 코드는 DB 함수가 정한다.
+_IMAGE_RETRY_REFUSED = {
+    "not_failed": "실패한 이미지만 재처리할 수 있습니다.",
+    "already_pending": "이미 재처리 대기 중입니다.",
+    "limit_reached": "이 이미지는 재처리 한도(2회)를 모두 썼습니다.",
+    "not_found": "상태 댓글 행을 찾지 못했습니다.",
+}
+
+
+@app.post("/api/archiver/image-description/notices/retry")
+def post_image_notice_retry(body: ImageNoticeResendBody, request: Request, user: User) -> dict:
+    """B-102 — 실패한 이미지 하나를 Vision 재처리 대기로 세운다. 모델은 다음 배치가 부른다."""
+    _require_admin(user)
+    _check_write_request(request)
+    key = body.workspace.strip().lower()
+    if not user.may_see(key):
+        raise HTTPException(status_code=403, detail="이 워크스페이스를 볼 수 없습니다.")
+    try:
+        result = image_description_admin.request_retry(
+            key, body.channelId, body.messageTs, body.fileId, requested_by=user.email
+        )
+    except image_description_admin.ImageDescriptionAdminError as exc:
+        status = 422 if str(exc) == "invalid_request" else 503
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    if not result.requested:
+        raise HTTPException(
+            status_code=409,
+            detail=_IMAGE_RETRY_REFUSED.get(result.code, "재처리할 수 없습니다."),
+        )
+    _audit_event(
+        actor=user.email,
+        category="image-description",
+        action="image_description_retry_request",
+        target_type="image",
+        target_id=body.fileId,
+        workspace=key,
+        outcome="succeeded",
+        metadata={"channel": body.channelId, "generation": result.generation},
+    )
+    return {"requested": True, "generation": result.generation}
+
+
 @app.get("/api/workspaces/{key}/archiving")
 def get_workspace_archiving(key: str, user: User) -> dict:
     """상세 화면이 쓰는 것 전부. **한 번에** 준다.

@@ -261,4 +261,43 @@ def resend_notice(
         raise ImageDescriptionAdminError("notice_status_unavailable") from exc
 
 
-__all__ = ["ImageDescriptionAdminError", "resend_notice", "snapshot"]
+def request_retry(
+    workspace: str,
+    channel_id: str,
+    message_ts: str,
+    file_id: str,
+    *,
+    requested_by: str,
+    connect=None,
+):
+    """B-102 — 실패한 이미지 하나를 Vision 재처리 대기로 세운다. 모델은 부르지 않는다.
+
+    Slack 「재처리」 답글과 같은 DB 함수다. 판정(실패한 이미지만·한도 2회·대기 중복)도
+    함수가 한다. 다음 15분 배치가 권한·비용·무료 한도를 전부 다시 본 뒤에 보낸다.
+    """
+    from ..archive import image_description_retry as retry
+
+    connector = connect or _connect
+    try:
+        with connector() as conn:
+            results = retry.request_retry(
+                conn,
+                workspace=workspace.strip().lower(),
+                channel_id=channel_id,
+                message_ts=message_ts,
+                file_id=file_id,
+                source="console",
+                requested_by=requested_by,
+            )
+    except retry.RetryRequestError as exc:
+        raise ImageDescriptionAdminError("invalid_request") from exc
+    except ImageDescriptionAdminError:
+        raise
+    except Exception as exc:
+        raise ImageDescriptionAdminError("retry_unavailable") from exc
+    if not results:
+        return retry.RetryResult(file_id=file_id, code="not_found", generation=0)
+    return results[0]
+
+
+__all__ = ["ImageDescriptionAdminError", "request_retry", "resend_notice", "snapshot"]

@@ -109,6 +109,56 @@ def record_image_receipts(workspace: str, channel_id: str, message_ts: str, docs
     return recorded
 
 
+def handle_image_retry_command(client, cfg: ArchiverWorkspace, event: dict, *, connect=None) -> str:
+    """B-102 — 이미지 스레드에 사람이 「재처리」 라고 답하면 Vision 재처리를 줄 세운다.
+
+    모델은 부르지 않는다. DB 함수가 실패한 이미지인지·한도(2회)·대기 중복을 판정하고 상태
+    댓글을 「재처리 대기」 로 바꾼다. 결과는 요청한 사람에게만(ephemeral) 알린다. 답글
+    자체는 다른 사람 발언처럼 원문으로 수집된다(이 함수와 무관).
+    """
+    from .archive import image_description_retry as retry
+    from .archive import image_status_notice as notices
+
+    if event.get("channel_type") not in ("channel", "group"):
+        return "skipped"
+    if event.get("bot_id") or event.get("app_id") or event.get("subtype"):
+        return "skipped"
+    user = str(event.get("user") or "")
+    channel_id = str(event.get("channel") or "")
+    ts = str(event.get("ts") or "")
+    thread_ts = str(event.get("thread_ts") or "")
+    if not user or not thread_ts or thread_ts == ts:
+        return "skipped"
+    if not retry.is_retry_command(event.get("text")):
+        return "skipped"
+    if channel_id not in cfg.allowed_channels:
+        return "skipped-channel"
+    if connect is None and not os.getenv("DATABASE_URL"):
+        return "skipped-database"
+    try:
+        with (connect or notices.connect)() as connection:
+            results = retry.request_retry(
+                connection,
+                workspace=cfg.key,
+                channel_id=channel_id,
+                message_ts=thread_ts,
+                source="slack",
+                requested_by=user,
+            )
+        text = retry.slack_reply(results)
+        outcome = ",".join(sorted({r.code for r in results})) or "not_found"
+    except Exception as exc:  # noqa: BLE001 - DB 본문을 사용자·로그에 싣지 않는다
+        log.warning("[%s] image retry request failed: %s", cfg.key, type(exc).__name__)
+        text = "지금은 재처리 요청을 받을 수 없습니다. 잠시 뒤 다시 답하거나 관리 콘솔 담당자에게 알려 주세요."
+        outcome = "failed"
+    try:
+        client.chat_postEphemeral(channel=channel_id, user=user, thread_ts=thread_ts, text=text)
+    except Exception as exc:  # noqa: BLE001 - 안내 실패가 요청을 되돌리지는 않는다
+        log.warning("[%s] image retry reply failed: %s", cfg.key, type(exc).__name__)
+    log.info("[%s] image retry request channel=%s outcome=%s", cfg.key, channel_id, outcome)
+    return outcome
+
+
 def validate_slack_identity(cfg: ArchiverWorkspace, identity: dict) -> None:
     if identity.get("team_id") != cfg.team_id:
         raise ArchiverConfigError(f"archiver token belongs to the wrong workspace: {cfg.key}")
@@ -782,6 +832,11 @@ def _serve(cfg: ArchiverWorkspace, root: Path) -> None:
             log.info("[%s] archive event outcome=%s channel=%s", cfg.key, outcome, event.get("channel"))
         except Exception:
             log.exception("[%s] archive event failed channel=%s", cfg.key, event.get("channel"))
+        # B-102 재처리 요청. 수집 결과와 무관하게 본다 — 수집이 실패해도 요청은 받는다.
+        try:
+            handle_image_retry_command(client, cfg, event)
+        except Exception:
+            log.exception("[%s] image retry command failed channel=%s", cfg.key, event.get("channel"))
 
     stop = threading.Event()
     interval = int(os.getenv("ARCHIVER_MEMBERSHIP_SYNC_SECONDS", "300"))

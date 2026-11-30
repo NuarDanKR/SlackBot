@@ -256,6 +256,14 @@ def _ocr_line(payload: dict) -> str:
     return f"- 기본 OCR: {_OCR_TEXT.get(str(payload.get('ocr') or ''), '확인 중')}"
 
 
+def _retry_count(payload: dict) -> str:
+    """「1/2회」. 숫자가 아니면 회차를 빼고 말한다 — 댓글에 엉뚱한 값을 싣지 않는다."""
+    done, most = payload.get("retry_generation"), payload.get("retry_max")
+    if type(done) is int and type(most) is int and 0 < done <= most:
+        return f"{done}/{most}회"
+    return "재처리"
+
+
 def render(phase: str, payload: dict, *, shown_transcript=None, table_below: bool = False) -> str:
     """한 단계의 댓글 본문. 마지막에 다시 가리고 Slack 제어 문자를 막는다.
 
@@ -319,6 +327,11 @@ def render(phase: str, payload: dict, *, shown_transcript=None, table_below: boo
             (
                 "- 상태: 호출 한도에 닿아 다음 배치에서 재시도합니다"
                 if payload.get("reason") == "limit"
+                else (
+                    "- 상태: 재처리 요청을 받아 다음 배치(15분 안)에서 다시 보냅니다"
+                    f" ({_retry_count(payload)})"
+                )
+                if payload.get("reason") == "retry"
                 else "- 상태: 외부 모델 일시 오류로 다음 배치에서 재시도합니다"
             ),
         ]
@@ -338,6 +351,7 @@ def render(phase: str, payload: dict, *, shown_transcript=None, table_below: boo
             *_head_lines(payload),
             "- 현재 사용 자료: 기본 OCR",
             f"- 상태: {status}. 관리 콘솔에서 상태를 확인해 주세요",
+            "- 다시 시도하려면 이 스레드에 `재처리` 라고 답해 주세요",
         ]
     return _slack_safe(mask_sensitive("\n".join(lines)).text)
 

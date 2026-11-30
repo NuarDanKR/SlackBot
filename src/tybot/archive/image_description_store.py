@@ -124,18 +124,29 @@ def policy_scope(image: ImageInput, policy, prompt_revision: str) -> dict:
     }
 
 
+#: 사람이 요청할 수 있는 재처리 회차 상한(B-102). 스키마 CHECK·요청 함수와 같은 값이다.
+MAX_RETRY_GENERATION = 2
+
+
 def dispatch_identity(
     scope: dict,
     *,
     max_output_tokens: int | None = None,
     catalog_verification_revision: str | None = None,
+    retry_generation: int = 0,
 ) -> str:
-    """승인 갱신·정책 저장만으로 같은 bytes를 다시 보내지 않는다."""
+    """승인 갱신·정책 저장만으로 같은 bytes를 다시 보내지 않는다.
+
+    `retry_generation` 은 사람이 요청한 재처리 회차(B-102)다. 0 이면 키를 넣지 않는다 —
+    넣으면 이미 끝난 모든 이미지의 식별값이 바뀌어 한꺼번에 다시 나간다.
+    """
     stable = {key: value for key, value in scope.items() if key != "policy_revision"}
     if max_output_tokens is not None:
         stable["max_output_tokens"] = max_output_tokens
     if catalog_verification_revision is not None:
         stable["catalog_verification_revision"] = catalog_verification_revision
+    if retry_generation:
+        stable["retry_generation"] = retry_generation
     body = json.dumps(stable, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 
@@ -677,7 +688,10 @@ class ImageDescriptionStore:
         prompt_revision: str,
         expires_at: datetime,
         checks: dict,
+        retry_generation: int = 0,
     ) -> ImageDescriptionDispatch:
+        if type(retry_generation) is not int or not 0 <= retry_generation <= MAX_RETRY_GENERATION:
+            raise ImageDescriptionDenied("retry_generation_invalid")
         with self._transaction(), self.connection.cursor() as cur:
             global_row = self._lock(cur)
             cur.execute("SELECT clock_timestamp() AS now")
@@ -714,7 +728,19 @@ class ImageDescriptionStore:
                 scope,
                 max_output_tokens=policy.max_output_tokens,
                 catalog_verification_revision=catalog.verification_revision,
+                retry_generation=retry_generation,
             )
+            if retry_generation:
+                # 사람이 요청한 회차만 쓴다. 요청 행을 잠가 두 배치가 같은 요청을 둘 다
+                # 소비하지 못하게 한다(아래 INSERT 뒤 같은 트랜잭션에서 닫는다).
+                cur.execute(
+                    """SELECT generation FROM image_description_retry
+                    WHERE workspace=%s AND channel_id=%s AND file_id=%s
+                      AND generation=%s AND job_id='' FOR UPDATE""",
+                    (image.workspace, image.channel, image.file_id, retry_generation),
+                )
+                if not cur.fetchone():
+                    raise ImageDescriptionDenied("retry_not_pending")
             cur.execute(
                 "SELECT id FROM archiver_image_description_job WHERE identity_sha256=%s",
                 (identity,),
@@ -775,7 +801,34 @@ class ImageDescriptionStore:
                     expires_at,
                 ),
             )
-            return self._receipt(cur.fetchone())
+            job = cur.fetchone()
+            if retry_generation:
+                cur.execute(
+                    """UPDATE image_description_retry SET job_id=%s, consumed_at=now()
+                    WHERE workspace=%s AND channel_id=%s AND file_id=%s
+                      AND generation=%s AND job_id=''""",
+                    (job_id, image.workspace, image.channel, image.file_id, retry_generation),
+                )
+            return self._receipt(job)
+
+    def pending_retries(self, workspace: str) -> dict[tuple[str, str], int]:
+        """사람이 요청했고 아직 예약되지 않은 재처리(B-102). (채널, 파일) → 회차.
+
+        표가 없는 서버(스키마 미적용)에서는 빈 값이다 — 재처리만 없고 배치는 그대로 돈다.
+        """
+        with self._transaction(), self.connection.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.image_description_retry') AS t")
+            if not (cur.fetchone() or {}).get("t"):
+                return {}
+            cur.execute(
+                """SELECT channel_id, file_id, generation FROM image_description_retry
+                WHERE workspace=%s AND job_id=''""",
+                (workspace,),
+            )
+            return {
+                (str(row["channel_id"]), str(row["file_id"])): int(row["generation"])
+                for row in cur.fetchall()
+            }
 
     def begin_dispatch(
         self,

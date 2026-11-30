@@ -425,6 +425,26 @@ function NoticeTable({ workspace, rows, error, onToast, reload }: {
   reload: () => void
 }) {
   const [busy, setBusy] = useState('')
+  const [retryRow, setRetryRow] = useState<NoticeRow | null>(null)
+  const retry = async (row: NoticeRow) => {
+    const id = `${row.channelId}/${row.messageTs}/${row.fileId}`
+    setBusy(id)
+    try {
+      const got = await api.post<{ generation: number }>('/api/archiver/image-description/notices/retry', {
+        workspace,
+        channelId: row.channelId,
+        messageTs: row.messageTs,
+        fileId: row.fileId,
+      })
+      onToast(`재처리 대기로 세웠습니다(${got?.generation ?? '-'}/2회). 다음 15분 배치에서 다시 보냅니다.`)
+      reload()
+    } catch (e) {
+      onToast(e instanceof ApiError ? e.message : '재처리를 요청하지 못했습니다.')
+    } finally {
+      setBusy('')
+      setRetryRow(null)
+    }
+  }
   const resend = async (row: NoticeRow) => {
     const id = `${row.channelId}/${row.messageTs}/${row.fileId}`
     setBusy(id)
@@ -447,6 +467,7 @@ function NoticeTable({ workspace, rows, error, onToast, reload }: {
     <div className="table-wrap">
       <p className="hint">
         Slack 상태 댓글 — 이미지마다 댓글 하나를 고쳐 가며 보여 줍니다. 다시 보내기는 댓글만 보내고 Vision 은 다시 부르지 않습니다.
+        재처리는 실패한 이미지를 다음 배치에서 Vision 에 한 번 더 보냅니다(이미지당 2회까지). Slack 에서는 그 이미지 스레드에 「재처리」 라고 답하면 됩니다.
       </p>
       {error && <p className="hint">상태 댓글 표를 읽지 못했습니다({error}). 스키마 적용 여부를 확인하세요.</p>}
       <table className="table">
@@ -468,12 +489,20 @@ function NoticeTable({ workspace, rows, error, onToast, reload }: {
                   {row.resendable && (
                     <button className="btn btn-sm" disabled={busy === id} onClick={() => void resend(row)}>다시 보내기</button>
                   )}
+                  {row.phase === 'failed' && (
+                    <button className="btn btn-sm" disabled={busy === id} onClick={() => setRetryRow(row)}>재처리</button>
+                  )}
                 </td>
               </tr>
             )
           })}
         </tbody>
       </table>
+      <ConfirmDialog open={retryRow !== null}
+        title="이 이미지를 Vision 에 다시 보낼까요?"
+        detail="다음 15분 배치에서 권한·무료 한도·원본을 다시 확인한 뒤 한 번 더 보냅니다. 이미지당 2회까지이고, 요청자는 감사 기록에 남습니다. 같은 원인(예: 원본 없음)이면 다시 실패할 수 있습니다."
+        confirmLabel="재처리" busy={busy !== ''} onCancel={() => setRetryRow(null)}
+        onConfirm={() => { if (retryRow) void retry(retryRow) }} />
     </div>
   )
 }

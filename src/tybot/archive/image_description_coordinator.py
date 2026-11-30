@@ -128,8 +128,12 @@ def run_approved_batch(
     completion_notifier=None,
     status_notifier=None,
     limit: int = 50,
+    retries: dict | None = None,
 ) -> ImageDescriptionBatch:
     """현재 정본에서 보낼 수 있는 후보만 한 번씩 실행한다.
+
+    ``retries`` 는 사람이 요청한 재처리(B-102) — (채널, 파일) → 회차. 그 후보만 회차를
+    실어 예약한다. 나머지는 지금처럼 같은 조건이면 `duplicate_job` 으로 멈춘다.
 
     ``approval_id_for`` 는 옛 건별 승인 경로(호환)다. 주지 않으면 정책 판에 결속된
     예약을 한다 — 승인 행을 찾지도 만들지도 않는다.
@@ -140,12 +144,25 @@ def run_approved_batch(
     """
     current = tuple(doc for doc in docs if doc.workspace == workspace)
     indexed = store.indexed_sources(workspace, prompt_revision=PROMPT_REVISION)
+    human = confirmed_human_file_ids(current)
     selection = select_image_candidates(
         current,
-        human_file_ids=confirmed_human_file_ids(current),
+        human_file_ids=human,
         already_indexed=indexed,
         limit=limit,
     )
+    candidates = list(selection.candidates)
+    if retries:
+        # 사람이 요청한 재처리는 한도 뒤로 밀리지 않게 앞에 세운다. 전체 수는 한도 그대로.
+        asked = select_image_candidates(
+            tuple(doc for doc in current if (doc.channel_id, doc.file_id) in retries),
+            human_file_ids=human,
+            already_indexed=indexed,
+            limit=limit,
+        ).candidates
+        keys = {(c.channel_id, c.file_id) for c in asked}
+        candidates = [*asked, *(c for c in candidates if (c.channel_id, c.file_id) not in keys)]
+        candidates = candidates[:limit]
     by_key = {
         (doc.workspace, doc.channel_id, doc.sha256.lower()): doc
         for doc in current
@@ -166,7 +183,7 @@ def run_approved_batch(
         notify(item, doc)
 
     provider_unavailable = False
-    for candidate in selection.candidates:
+    for candidate in candidates:
         if provider_unavailable:
             add(
                 _item(candidate, "blocked", code="provider_temporarily_unavailable"),
@@ -210,6 +227,7 @@ def run_approved_batch(
         # source_verified는 callback의 주장이 아니라 loader가 bytes·해시를 다시
         # 확인하고 ImageInput을 만든 뒤에만 참이 된다.
         checks = checks | {"source_verified": True}
+        retry = (retries or {}).get((candidate.channel_id, candidate.file_id), 0)
         try:
             receipt = store.reserve(
                 image,
@@ -217,6 +235,7 @@ def run_approved_batch(
                 prompt_revision=PROMPT_REVISION,
                 expires_at=dispatch_expires_at,
                 checks=checks,
+                **({"retry_generation": retry} if retry else {}),
             )
         except Exception as exc:  # noqa: BLE001 - 저장소도 제어 코드만 내보낸다
             add(_item(candidate, "blocked", code=_code(exc, "reserve_failed")), doc)
@@ -266,7 +285,7 @@ def run_approved_batch(
                 completion_notifier(item)
 
     return ImageDescriptionBatch(
-        selected=len(selection.candidates),
+        selected=len(candidates),
         skipped=len(selection.skipped),
         items=tuple(items),
         skip_counts=selection.counts,
@@ -294,6 +313,11 @@ def run_cleared_batch(
     정책 판을 다시 대조하므로, 중간에 정책이 바뀌면 호출은 닫히는 쪽으로 끝난다.
     """
     policy, _config, _sources = store.effective_policy(workspace)
+    retries: dict = {}
+    if hasattr(store, "pending_retries"):
+        # 재처리 요청을 못 읽어도 배치는 돈다 — 요청은 남아 다음 회차에 다시 본다.
+        with contextlib.suppress(Exception):
+            retries = store.pending_retries(workspace)
 
     def checks_for(candidate, doc) -> dict:
         if policy.enabled is not True or policy.workspace_enabled is not True:
@@ -335,6 +359,7 @@ def run_cleared_batch(
         completion_notifier=completion_notifier,
         status_notifier=status_notifier,
         limit=limit,
+        retries=retries,
     )
 
 
