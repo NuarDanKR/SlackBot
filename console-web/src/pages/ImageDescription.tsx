@@ -49,6 +49,155 @@ interface ReverifyInspect {
 
 const REVERIFY_PATH = '/api/archiver/image-description/catalog/reverify'
 
+/** 정책이 고른 모델의 무료 확인 만료. 서버(`catalog_expiry`)가 DB 시각으로 계산합니다. */
+interface CatalogExpiry {
+  provider: string
+  model: string
+  ttlSeconds: number | null
+  ttlSource: string
+  verifiedAt: string | null
+  expiresAt: string | null
+  secondsLeft: number | null
+  state: 'ok' | 'soon' | 'expired' | 'unverified' | 'missing'
+}
+
+const TTL_PATH = '/api/archiver/image-description/policy/verification-ttl'
+const DAY = 86_400
+
+function durationText(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const days = Math.floor(s / DAY)
+  const hours = Math.floor((s % DAY) / 3600)
+  if (days > 0) return `${days}일 ${hours}시간`
+  if (hours > 0) return `${hours}시간`
+  return `${Math.floor(s / 60)}분`
+}
+
+function ttlText(seconds: number | null): string {
+  if (seconds === null || seconds <= 0) return '미설정'
+  return seconds % DAY === 0 ? `${seconds / DAY}일` : durationText(seconds)
+}
+
+/**
+ * B-101 후속 — 무료 확인이 끝나면 Vision 이 소리 없이 전부 멈춥니다(2026-11-30 tyit, 기간 1일).
+ * 끝나기 전에 보이고, 기간을 콘솔에서 바꿀 수 있게 합니다.
+ */
+function CatalogExpiryNotice({ expiry, revision, onReverify, onToast, onSaved }: {
+  expiry: CatalogExpiry
+  revision: string
+  onReverify: (() => void) | null
+  onToast: (message: string) => void
+  onSaved: () => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [days, setDays] = useState(() => String(expiry.ttlSeconds && expiry.ttlSeconds >= DAY ? Math.round(expiry.ttlSeconds / DAY) : 30))
+  const [reason, setReason] = useState('')
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const model = `${expiry.provider || '-'}/${expiry.model || '-'}`
+  const left = expiry.secondsLeft ?? 0
+  const until = expiry.expiresAt ? fmt.dayClock(expiry.expiresAt) : '-'
+  const daysNumber = Number(days)
+  const daysOk = Number.isInteger(daysNumber) && daysNumber >= 1 && daysNumber <= 90
+  const ready = daysOk && reason.trim().length > 0 && !busy
+  const overridden = expiry.ttlSource === 'workspace'
+
+  const tone = expiry.state === 'expired' || expiry.state === 'unverified' || expiry.state === 'missing'
+    ? 'bad' : expiry.state === 'soon' ? 'warn' : 'info'
+  const title = {
+    expired: `무료 확인이 만료되어 Vision 이 멈췄습니다 (${until})`,
+    soon: `무료 확인이 ${durationText(left)} 뒤 만료됩니다 (${until})`,
+    ok: `무료 확인 유효 — ${until} 까지 (${durationText(left)} 남음)`,
+    unverified: '무료 확인이 없어 Vision 이 멈춰 있습니다',
+    missing: '정책이 고른 모델이 카탈로그에 없습니다',
+  }[expiry.state]
+  const detail = {
+    expired: '이 워크스페이스의 새 이미지는 「처리 조건을 통과하지 못했습니다」 로 끝나고 기본 OCR 만 씁니다. 프로바이더 콘솔에서 과금이 없는지 확인한 뒤 재검증하세요.',
+    soon: '만료되면 새 이미지가 기본 OCR 로만 처리됩니다. 미리 재검증하거나 유효기간을 늘리세요.',
+    ok: '',
+    unverified: '비용 가드가 닫았거나 아직 확인하지 않은 모델입니다. 아래 카탈로그 표에서 「다시 켜기」 를 누르세요.',
+    missing: '모델 이름이 카탈로그와 다르면 모든 이미지가 막힙니다.',
+  }[expiry.state]
+
+  async function save() {
+    setBusy(true)
+    setError(null)
+    try {
+      const got = await api.put<{ overriddenBy: string[] }>(TTL_PATH, { expectedRevision: revision, ttlDays: daysNumber, reason: reason.trim() })
+      const others = got?.overriddenBy?.length ? ` (따로 정한 워크스페이스 ${got.overriddenBy.join(', ')} 는 그대로)` : ''
+      onToast(`무료 확인 유효기간을 ${daysNumber}일로 바꿨습니다${others}.`)
+      setEditing(false)
+      setReason('')
+      onSaved()
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : String(caught))
+    } finally {
+      setBusy(false)
+      setAsking(false)
+    }
+  }
+
+  return (
+    <div className={`notice ${tone}`}>
+      <div style={{ width: '100%' }}>
+        <div className="notice-title">{title}</div>
+        <div className="notice-detail">
+          {detail && <p>{detail}</p>}
+          <p>
+            모델 <span className="mono">{model}</span> · 검증 {expiry.verifiedAt ? fmt.dayClock(expiry.verifiedAt) : '-'} ·
+            유효기간 <strong>{ttlText(expiry.ttlSeconds)}</strong>
+            {overridden ? ' (이 워크스페이스가 따로 정한 값)' : ' (전역 정책)'}
+          </p>
+        </div>
+        <div className="form-row">
+          {onReverify && (expiry.state === 'expired' || expiry.state === 'soon' || expiry.state === 'unverified') && (
+            <button className="btn btn-sm btn-primary" onClick={onReverify}>재검증</button>
+          )}
+          <button className="btn btn-sm" onClick={() => setEditing((v) => !v)}>{editing ? '닫기' : '유효기간 바꾸기'}</button>
+        </div>
+        {editing && (
+          <div className="card card-pad model-setting">
+            <p className="hint">
+              전역 정책의 값만 바꿉니다. 짧으면 사람이 자주 재검증해야 하고 잊으면 Vision 이 멈춥니다.
+              길면 무료 조건이 바뀐 것을 그만큼 늦게 압니다. 1~90일.
+              {overridden && ' 이 워크스페이스는 자기 값을 따로 쓰므로 여기 바꿔도 이 워크스페이스에는 적용되지 않습니다.'}
+            </p>
+            <div className="field">
+              <label className="field-label" htmlFor="ttl-days">유효기간(일)</label>
+              <input id="ttl-days" className="input mono" inputMode="numeric" value={days}
+                onChange={(e) => setDays(e.target.value.replace(/[^0-9]/g, ''))} />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="ttl-reason">사유 (감사 기록, 필수)</label>
+              <input id="ttl-reason" className="input" maxLength={500} value={reason}
+                placeholder="예: 무제한 승인 모델 — 매일 만료되어 30일로"
+                onChange={(e) => setReason(e.target.value)} />
+            </div>
+            {error && <div className="notice bad"><div><div className="notice-title">바꾸지 못했습니다</div><div className="notice-detail">{error}</div></div></div>}
+            <div className="form-row">
+              <button className="btn btn-primary" disabled={!ready} onClick={() => setAsking(true)}>저장</button>
+            </div>
+            <ConfirmDialog open={asking}
+              title={`무료 확인 유효기간을 ${daysOk ? daysNumber : '-'}일로 바꿀까요?`}
+              detail="모든 워크스페이스의 전역 정책에 적용됩니다(따로 정한 곳 제외). 마지막 검증 시각부터 다시 계산하므로, 이미 만료된 확인도 새 기간 안이면 다음 15분 배치부터 다시 돕니다. 실행자와 사유는 감사 기록에 남습니다."
+              confirmLabel="바꾸기" busy={busy} onCancel={() => setAsking(false)}
+              onConfirm={() => void save()} />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function expiryChip(row: CatalogRow, expiry: CatalogExpiry | undefined) {
+  if (!expiry || expiry.provider !== row.provider || expiry.model !== row.model) return null
+  if (expiry.state === 'expired') return <Chip tone="bad">만료</Chip>
+  if (expiry.state === 'soon') return <Chip tone="watch">곧 만료</Chip>
+  return null
+}
+
 /**
  * B-101 — 비용 가드(`runtime-cost-guard`)가 끈 무료 카탈로그를 다시 켭니다.
  * 켜면 막혀 있던 이미지가 다음 15분 배치에서 한꺼번에 나가므로, 범위와 원인을 먼저 보여 줍니다.
@@ -258,7 +407,9 @@ interface Snapshot {
     provider: string
     model: string
     applicationState: string
+    catalogVerificationTtlSeconds?: number | null
   }
+  catalogExpiry?: CatalogExpiry
   catalog: CatalogRow[]
   jobs: JobRow[]
   notices?: NoticeRow[]
@@ -453,6 +604,19 @@ function StatusSection({ workspace, onToast }: { workspace: string; onToast: (me
           옛 건별 승인 {data.counts.activeApprovals} · 옛 clearance {data.counts.activeClearances} (필수 아님)
         </span>
       </div>
+      {data.catalogExpiry && (
+        <CatalogExpiryNotice
+          key={`${data.policy.revision}/${data.catalogExpiry.ttlSeconds}`}
+          expiry={data.catalogExpiry}
+          revision={data.policy.revision}
+          onReverify={(() => {
+            const expiry = data.catalogExpiry
+            const target = data.catalog.find((row) => row.provider === expiry?.provider && row.model === expiry?.model)
+            return target ? () => setReverify(target) : null
+          })()}
+          onToast={onToast}
+          onSaved={snapshot.reload} />
+      )}
       <div className="table-wrap">
         <table className="table">
           <thead><tr><th>모델</th><th>Vision</th><th>무료 확인</th><th>자격</th><th>무료 한도</th><th>마지막 변경</th><th /></tr></thead>
@@ -462,7 +626,10 @@ function StatusSection({ workspace, onToast }: { workspace: string; onToast: (me
               <tr key={`${row.provider}/${row.model}`}>
                 <td className="mono">{row.provider}/{row.model}</td>
                 <td>{row.supportsVision ? '예' : '아니오'}</td>
-                <td>{row.zeroCostVerified ? <Chip tone="ok">확인</Chip> : <Chip tone="bad">미확인</Chip>}</td>
+                <td>
+                  {row.zeroCostVerified ? <Chip tone="ok">확인</Chip> : <Chip tone="bad">미확인</Chip>}
+                  {' '}{expiryChip(row, data.catalogExpiry)}
+                </td>
                 <td>{row.credentialReady ? '준비' : '없음'}</td>
                 <td>{row.quotaState}{row.quotaRemaining !== null ? ` · ${row.quotaRemaining}` : ''}</td>
                 <td>

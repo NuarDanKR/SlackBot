@@ -1437,7 +1437,21 @@ Slack 토큰 부여. B-99 섀도 제거 로직 변경.
 - 현황 표에 「마지막 변경」 칸 — `runtime-cost-guard` 면 「비용 가드가 닫음」 칩.
 - 모델·worker 를 부르지 않는다. 다음 15분 배치가 현재 사실로 다시 판정한다.
 
+**후속(2026-11-30) — 유효기간 만료로 다시 멈춤.** SQL 로 되살린 다음 날
+`codes=verification_stale:17` 로 tyit Vision 이 또 멈췄다. 전역 정책
+`catalog_verification_ttl_seconds=86400`(**1일**)이라 매일 사람이 재검증해야 하는 설정이었고,
+콘솔에는 그 값을 볼 자리도 고칠 자리도 없었다. 서버 SQL 로 30일(`2592000`)로 늘리고 재검증.
+- 현황 응답에 `catalogExpiry`(`image_description_admin.catalog_expiry`) — 정책 모델의 무료 확인
+  만료 시각·남은 시간·상태(`ok`·`soon`=3일 안·`expired`·`unverified`·`missing`), DB 시각 기준.
+  화면은 표 위에 경고(만료=빨강, 곧 만료=노랑)와 카탈로그 행 칩, 「재검증」 단추.
+- `PUT /api/archiver/image-description/policy/verification-ttl` — 전역 정책의 **이 칸만** 바꾼다
+  (1~90일, 사유 필수, 전체 워크스페이스 관리자·CSRF, 감사 `image_description_verification_ttl_save`).
+  config 통째 교체(`save_policy`)를 화면에 맡기면 낡은 값으로 덮으므로 서버가 지금 행을 읽어
+  한 칸만 바꾼다. 켜기 판정은 하지 않는다(카탈로그가 닫혀 있어도 기간은 고칠 수 있어야 한다).
+  워크스페이스 행이 같은 칸을 덮으면 응답·화면이 그 사실을 알린다.
+
 **남은 것.**
+- [ ] 만료 전 운영 채널 알림(지금은 콘솔에서만 보인다)
 - [ ] 배포 후 콘솔에서 tyit 카탈로그 다시 켜기(SQL 복구를 먼저 했으면 「재검증」 으로 보임) →
   다음 배치 로그에서 `zero_cost_not_verified` 사라짐 확인
 - [ ] `original_outside_root`·`doc_coordinate_mismatch` 는 별건 — 원본 좌표가 격리된 옛

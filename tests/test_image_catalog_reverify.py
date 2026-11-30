@@ -358,3 +358,183 @@ def test_get_route_is_admin_and_global_only():
     assert exc.value.status_code == 403
     got = get(provider="google", model="gemini-3.1-flash-lite", user=_user())
     assert got["disabledByGuard"] is True
+
+
+# --- 검증 유효기간 (B-101 후속, 2026-11-30) -----------------------------------------
+
+GLOBAL_REV = "3885664cfeecce8fcf243d299f658b84"
+GLOBAL_CONFIG = {
+    "provider": "google",
+    "model": "gemini-3.1-flash-lite",
+    "region": "global",
+    "sensitivity": "internal",
+    "catalog_verification_ttl_seconds": 86400,
+    "daily_calls": 500,
+}
+
+
+def _policies(*, tyit_config=None):
+    return [
+        {"workspace": "", "revision": GLOBAL_REV, "enabled": True, "config": dict(GLOBAL_CONFIG)},
+        {"workspace": "tyit", "revision": "ws-rev", "enabled": True, "config": tyit_config or {}},
+    ]
+
+
+@pytest.fixture
+def policy_saved(monkeypatch):
+    calls: list[dict] = []
+
+    def save_policy(self, workspace, *, expected_revision, enabled, config, actor):
+        calls.append(
+            {
+                "workspace": workspace,
+                "expected": expected_revision,
+                "enabled": enabled,
+                "config": config,
+                "actor": actor,
+            }
+        )
+        return "new-rev"
+
+    monkeypatch.setattr(ImageDescriptionStore, "save_policy", save_policy)
+    return calls
+
+
+def _ttl(**over) -> rv.TtlRequest:
+    base = {
+        "expected_revision": f"{GLOBAL_REV}:ws-rev",  # 현황 API 의 합성 revision
+        "ttl_days": 30,
+        "reason": "1일이라 매일 멈춤 — 오너 승인 30일",
+        "actor": "owner@taeyoung.com",
+    }
+    return rv.TtlRequest(**(base | over))
+
+
+def test_ttl_changes_only_that_key_on_the_global_row(policy_saved):
+    conn = _Conn(policies=_policies())
+    said = rv.set_verification_ttl(_ttl(), connect=lambda: conn)
+
+    (call,) = policy_saved
+    assert call["workspace"] == "" and call["expected"] == GLOBAL_REV
+    assert call["enabled"] is True  # 기간을 바꾼다고 켜고 끄지 않는다
+    # 나머지 칸은 서버가 읽은 그대로 — 화면이 들고 온 낡은 값으로 덮지 않는다.
+    assert call["config"] == GLOBAL_CONFIG | {"catalog_verification_ttl_seconds": 2_592_000}
+    assert said.seconds == 2_592_000 and said.previous_seconds == 86400
+    assert said.overridden_by == ()
+    assert said.audit["action"] == "image_description_verification_ttl_save"
+    assert said.audit["metadata"]["previous_ttl_seconds"] == 86400
+
+
+def test_ttl_reports_workspaces_that_override_the_global_value(policy_saved):
+    conn = _Conn(policies=_policies(tyit_config={"catalog_verification_ttl_seconds": 3600}))
+    said = rv.set_verification_ttl(_ttl(), connect=lambda: conn)
+    assert said.overridden_by == ("tyit",)
+
+
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [
+        ({"ttl_days": 0}, "ttl_days_invalid"),
+        ({"ttl_days": 91}, "ttl_days_invalid"),
+        ({"ttl_days": True}, "ttl_days_invalid"),
+        ({"reason": "  "}, "reason_required"),
+        ({"actor": ""}, "actor_required"),
+    ],
+)
+def test_ttl_bad_requests_never_touch_the_database(policy_saved, over, code):
+    conn = _Conn(policies=_policies())
+    with pytest.raises(rv.CatalogReverifyError) as exc:
+        rv.set_verification_ttl(_ttl(**over), connect=lambda: conn)
+    assert exc.value.code == code
+    assert policy_saved == [] and conn.sql == []
+
+
+def test_ttl_stale_revision_is_a_conflict(policy_saved):
+    conn = _Conn(policies=_policies())
+    with pytest.raises(rv.CatalogReverifyError) as exc:
+        rv.set_verification_ttl(_ttl(expected_revision="old:ws-rev"), connect=lambda: conn)
+    assert exc.value.code == "policy_conflict"
+    assert policy_saved == []
+
+
+def test_ttl_route_is_global_admin_only_and_audited(policy_saved):
+    audits: list[dict] = []
+    routes = _routes(_Conn(policies=_policies()), audits)
+    put = routes[("PUT", rv.TTL_PATH)]
+    body = rv.TtlBody(expectedRevision=f"{GLOBAL_REV}:ws-rev", ttlDays=30, reason="30일")
+    with pytest.raises(HTTPException) as exc:
+        put(body=body, request=_request(), user=_user(all_workspaces=False))
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        put(body=body, request=_request(csrf=""), user=_user())
+    assert exc.value.status_code == 403
+    assert policy_saved == []
+
+    got = put(body=body, request=_request(), user=_user())
+    assert got["ttlSeconds"] == 2_592_000 and got["audited"] is True
+    assert audits[0]["actor"] == "owner@taeyoung.com"
+
+    stale = rv.TtlBody(expectedRevision="old", ttlDays=30, reason="30일")
+    with pytest.raises(HTTPException) as exc:
+        put(body=stale, request=_request(), user=_user())
+    assert exc.value.status_code == 409
+
+
+def test_ttl_body_refuses_an_actor_field():
+    with pytest.raises(ValueError):
+        rv.TtlBody(expectedRevision="r", ttlDays=30, reason="x", actor="someone@else")
+
+
+def test_ttl_route_is_registered_on_the_console_app():
+    pairs = set()
+    for route in console_app.app.routes:
+        inner = getattr(route, "original_router", None)
+        for r in inner.routes if inner is not None else (route,):
+            pairs |= {(m, getattr(r, "path", "")) for m in getattr(r, "methods", ()) or ()}
+    assert ("PUT", rv.TTL_PATH) in pairs
+
+
+# --- 만료 경고 -------------------------------------------------------------------
+
+
+def _expiry(verified_at, *, ttl=86400, zero_cost=True, now=NOW, source="global"):
+    from tybot.console.image_description_admin import catalog_expiry
+
+    policy = {
+        "provider": "google",
+        "model": "gemini-3.1-flash-lite",
+        "catalogVerificationTtlSeconds": ttl,
+    }
+    catalog = [
+        {
+            "provider": "google",
+            "model": "gemini-3.1-flash-lite",
+            "zeroCostVerified": zero_cost,
+            "verifiedAt": verified_at,
+        }
+    ]
+    return catalog_expiry(policy, catalog, {"catalog_verification_ttl_seconds": source}, now)
+
+
+def test_expiry_states_follow_the_catalog_evaluation():
+    from datetime import timedelta
+
+    day = timedelta(days=1)
+    # 11-30 사고: 11-27 검증 + 1일 → 만료(verification_stale)
+    assert _expiry(NOW - 3 * day)["state"] == "expired"
+    got = _expiry(NOW - day / 2)
+    assert got["state"] == "soon" and got["secondsLeft"] == 43200
+    assert got["expiresAt"] == NOW + day / 2
+    assert _expiry(NOW, ttl=30 * 86400)["state"] == "ok"
+    assert _expiry(NOW - 27 * day - day / 2, ttl=30 * 86400)["state"] == "soon"
+    assert _expiry(NOW, zero_cost=False)["state"] == "unverified"
+    assert _expiry(None)["state"] == "unverified"
+    assert _expiry(NOW + day)["state"] == "unverified"  # 미래 검증 시각은 막힌다
+    assert _expiry(NOW, source="workspace")["ttlSource"] == "workspace"
+
+
+def test_expiry_is_missing_when_the_policy_model_is_not_in_the_catalog():
+    from tybot.console.image_description_admin import catalog_expiry
+
+    got = catalog_expiry({"provider": "x", "model": "y"}, [], {}, NOW)
+    assert got["state"] == "missing"

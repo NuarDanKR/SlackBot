@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 from ..archive import image_status_notice as notices
 from ..archive.image_description_store import ImageDescriptionDenied, ImageDescriptionStore
@@ -64,6 +65,59 @@ def _policy_response(policy, config: dict, sources: dict) -> dict:
         "workerAppliedRevision": None,
         "applicationState": "not_configured",
     }
+
+
+#: 이 안으로 들어오면 「곧 만료」. 만료되면 Vision 이 소리 없이 전부 멈추므로
+#: 사람이 미리 알아야 한다(2026-11-30 tyit, 기간 1일이라 다음 날 다시 멈춤).
+EXPIRY_WARN_SECONDS = 3 * 86_400
+
+
+def catalog_expiry(policy_response: dict, catalog: list[dict], sources: dict, now) -> dict:
+    """정책이 고른 모델의 무료 확인이 언제 끝나는가. `evaluate_free_vision_model` 과 같은 기준.
+
+    상태: `ok` · `soon`(3일 안) · `expired`(`verification_stale`) · `unverified`(무료 미확인·
+    검증 시각 없음·미래 시각) · `missing`(카탈로그에 그 모델이 없음).
+    """
+    provider, model = policy_response.get("provider"), policy_response.get("model")
+    ttl = policy_response.get("catalogVerificationTtlSeconds")
+    out = {
+        "provider": provider,
+        "model": model,
+        "ttlSeconds": ttl,
+        "ttlSource": sources.get("catalog_verification_ttl_seconds", ""),
+        "verifiedAt": None,
+        "expiresAt": None,
+        "secondsLeft": None,
+        "state": "missing",
+    }
+    row = next(
+        (r for r in catalog if r.get("provider") == provider and r.get("model") == model),
+        None,
+    )
+    if row is None:
+        return out
+    verified_at = row.get("verifiedAt")
+    out["verifiedAt"] = verified_at
+    if (
+        not row.get("zeroCostVerified")
+        or verified_at is None
+        or type(ttl) not in (int, float)
+        or ttl <= 0
+        or verified_at > now
+    ):
+        out["state"] = "unverified"
+        return out
+    expires_at = verified_at + timedelta(seconds=ttl)
+    left = (expires_at - now).total_seconds()
+    out["expiresAt"] = expires_at
+    out["secondsLeft"] = int(left)
+    if left < 0:
+        out["state"] = "expired"
+    elif left <= EXPIRY_WARN_SECONDS:
+        out["state"] = "soon"
+    else:
+        out["state"] = "ok"
+    return out
 
 
 def _catalog_response(row: dict) -> dict:
@@ -172,10 +226,12 @@ def snapshot(workspace: str, *, limit: int = 50, connect=None) -> dict:
     except Exception as exc:
         raise ImageDescriptionAdminError("vision_status_unavailable") from exc
 
+    policy_response = _policy_response(policy, config, sources)
     return {
         "workspace": workspace,
         "generatedAt": generated_at,
-        "policy": _policy_response(policy, config, sources),
+        "policy": policy_response,
+        "catalogExpiry": catalog_expiry(policy_response, catalog, sources, generated_at),
         "catalog": catalog,
         "jobs": jobs,
         "notices": notice_rows,

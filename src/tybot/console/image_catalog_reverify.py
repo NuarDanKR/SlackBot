@@ -52,8 +52,15 @@ RECENT_COST_JOBS = 5
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _CODE = re.compile(r"^[a-z0-9_]+$")
 
+#: 무료 확인이 며칠 유효한가(정책 `catalog_verification_ttl_seconds`). 하루 미만이면
+#: 사람이 매일 눌러야 하고, 석 달을 넘기면 무료 조건이 바뀐 것을 너무 늦게 안다.
+TTL_KEY = "catalog_verification_ttl_seconds"
+MIN_TTL_DAYS = 1
+MAX_TTL_DAYS = 90
+DAY_SECONDS = 86_400
+
 #: 다른 사람이 먼저 바꿨다 — 다시 읽어야 한다.
-CONFLICT_CODES = frozenset({"catalog_conflict"})
+CONFLICT_CODES = frozenset({"catalog_conflict", "policy_conflict"})
 NOT_FOUND_CODES = frozenset({"catalog_not_found"})
 UNAVAILABLE_CODES = frozenset(
     {
@@ -94,6 +101,24 @@ class ReverifyOutcome:
     previous_revision: str
     previous_updated_by: str
     quota_state: str
+    audit: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TtlRequest:
+    expected_revision: str
+    ttl_days: int
+    reason: str
+    actor: str
+
+
+@dataclass(frozen=True)
+class TtlOutcome:
+    revision: str
+    previous_revision: str
+    previous_seconds: float | None
+    seconds: int
+    overridden_by: tuple[str, ...]
     audit: dict = field(default_factory=dict)
 
 
@@ -312,9 +337,95 @@ def reverify(request: ReverifyRequest, *, now: datetime, connect=None) -> Reveri
     )
 
 
+# --- 검증 유효기간 -------------------------------------------------------------
+
+
+def _global_revision(expected: str) -> str:
+    """현황 API 의 `전역:워크스페이스` 합성 revision 에서 전역 행 몫만 쓴다."""
+    return expected.partition(":")[0]
+
+
+def set_verification_ttl(request: TtlRequest, *, connect=None) -> TtlOutcome:
+    """전역 정책의 검증 유효기간 **한 칸만** 바꾼다.
+
+    `save_policy` 는 config 를 통째로 갈아 끼우므로 화면이 나머지 칸을 들고 오게 하면
+    낡은 값으로 덮을 수 있다. 서버가 지금 행을 읽어 이 칸만 바꾸고, revision 비교는
+    저장소가 전역 행을 잠근 뒤 다시 한다. 켜기 판정(`activation_blocked`)은 하지 않는다 —
+    카탈로그가 닫혀 있을 때도 기간은 고칠 수 있어야 하고, 기간을 바꾼다고 켜지지 않는다.
+    """
+    reason = request.reason.strip()
+    if not reason or len(reason) > MAX_REASON_CHARS:
+        raise CatalogReverifyError("reason_required")
+    if not request.actor:
+        raise CatalogReverifyError("actor_required")
+    days = request.ttl_days
+    if type(days) is not int or not MIN_TTL_DAYS <= days <= MAX_TTL_DAYS:
+        raise CatalogReverifyError("ttl_days_invalid")
+    if not isinstance(request.expected_revision, str) or not request.expected_revision:
+        raise CatalogReverifyError("policy_conflict")
+    seconds = days * DAY_SECONDS
+    expected = _global_revision(request.expected_revision)
+
+    def run():
+        with _connector(connect)() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT workspace, revision, enabled, config
+                         FROM archiver_image_description_policy"""
+                )
+                rows = {str(r["workspace"]): dict(r) for r in cur.fetchall()}
+            row = rows.get("")
+            if not row:
+                raise CatalogReverifyError("policy_unavailable")
+            if row["revision"] != expected:
+                raise CatalogReverifyError("policy_conflict")
+            config = dict(row.get("config") or {})
+            previous = config.get(TTL_KEY)
+            revision = ImageDescriptionStore(conn).save_policy(
+                "",
+                expected_revision=expected,
+                enabled=bool(row["enabled"]),
+                config=config | {TTL_KEY: seconds},
+                actor=request.actor,
+            )
+            # 워크스페이스 행이 같은 칸을 들고 있으면 그곳은 전역 값을 안 쓴다.
+            overridden = tuple(
+                sorted(ws for ws, r in rows.items() if ws and TTL_KEY in (r.get("config") or {}))
+            )
+            return revision, previous, overridden
+
+    revision, previous, overridden = _wrap(run)
+    previous_seconds = previous if type(previous) in (int, float) else None
+    return TtlOutcome(
+        revision=revision,
+        previous_revision=expected,
+        previous_seconds=previous_seconds,
+        seconds=seconds,
+        overridden_by=overridden,
+        audit={
+            "actor": request.actor,
+            "category": "archiver",
+            "action": "image_description_verification_ttl_save",
+            "target_type": "image_description_policy",
+            "target_id": "global",
+            "workspace": None,
+            "outcome": "succeeded",
+            "metadata": {
+                "reason": reason,
+                "previous_revision": expected,
+                "revision": revision,
+                "previous_ttl_seconds": previous_seconds,
+                "ttl_seconds": seconds,
+                "overridden_by": list(overridden),
+            },
+        },
+    )
+
+
 # --- 라우트 ------------------------------------------------------------------
 
 PATH = "/api/archiver/image-description/catalog/reverify"
+TTL_PATH = "/api/archiver/image-description/policy/verification-ttl"
 
 
 class ReverifyBody(BaseModel):
@@ -328,6 +439,16 @@ class ReverifyBody(BaseModel):
     quotaState: str = Field(min_length=1, max_length=20)
     quotaRemaining: int | None = None
     confirmNoCharge: bool
+    reason: str = Field(min_length=1, max_length=MAX_REASON_CHARS)
+
+
+class TtlBody(BaseModel):
+    """전역 검증 유효기간(일). `actor` 는 받지 않는다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expectedRevision: str = Field(min_length=1, max_length=200)
+    ttlDays: int
     reason: str = Field(min_length=1, max_length=MAX_REASON_CHARS)
 
 
@@ -426,19 +547,62 @@ def build_router(
             "audited": audited,
         }
 
+    @router.put(TTL_PATH)
+    def put_verification_ttl(
+        body: TtlBody,
+        request: Request,
+        user: ConsoleUser = user_dependency,
+    ) -> dict:
+        """전역 정책의 무료 확인 유효기간만 바꾼다. 카탈로그·worker 는 건드리지 않는다."""
+        require_admin(user)
+        check_write_request(request)
+        _require_global(user)
+        try:
+            said = set_verification_ttl(
+                TtlRequest(
+                    expected_revision=body.expectedRevision,
+                    ttl_days=body.ttlDays,
+                    reason=body.reason,
+                    actor=user.email,
+                ),
+                connect=connect,
+            )
+        except CatalogReverifyError as exc:
+            raise _refused(exc) from None
+        audited = True
+        try:
+            audit_event(**said.audit)
+        except Exception:  # noqa: BLE001 - 감사 실패가 저장을 되돌리지는 못한다
+            audited = False
+        return {
+            "revision": said.revision,
+            "previousRevision": said.previous_revision,
+            "previousTtlSeconds": said.previous_seconds,
+            "ttlSeconds": said.seconds,
+            "overriddenBy": list(said.overridden_by),
+            "audited": audited,
+        }
+
     return router
 
 
 __all__ = [
     "GUARD_ACTOR",
     "MAX_REASON_CHARS",
+    "MAX_TTL_DAYS",
+    "MIN_TTL_DAYS",
     "PATH",
     "QUOTA_STATES",
+    "TTL_PATH",
     "CatalogReverifyError",
     "ReverifyBody",
     "ReverifyOutcome",
     "ReverifyRequest",
+    "TtlBody",
+    "TtlOutcome",
+    "TtlRequest",
     "build_router",
     "inspect",
     "reverify",
+    "set_verification_ttl",
 ]
