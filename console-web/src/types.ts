@@ -490,6 +490,8 @@ export interface ConsoleUser {
   role: ConsoleRole
   /** 이 사용자가 다룰 수 있는 워크스페이스. admin은 전체입니다. */
   workspaces: string[]
+  /** 전체 워크스페이스 권한. 이때 `workspaces` 는 비어 있을 수 있다(목록이 아니라 「전부」). */
+  allWorkspaces?: boolean
 }
 
 /* ===== 봇 하네싱 (규칙 · 워크플로 MD) ===== */

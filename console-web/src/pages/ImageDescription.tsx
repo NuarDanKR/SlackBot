@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useResource } from '../api/hooks'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -936,8 +936,16 @@ function PdfVisionSection({ workspace, canEditGlobal, onToast }: { workspace: st
   )
 }
 
-export function ImageDescriptionPage({ onToast, workspaces, canEditGlobal = true }: { onToast: (message: string) => void; workspaces: string[]; canEditGlobal?: boolean }) {
-  const [workspace, setWorkspace] = useState(workspaces[0] ?? '')
+export function ImageDescriptionPage({ onToast, workspaces, allWorkspaces = false, canEditGlobal = false }: { onToast: (message: string) => void; workspaces: string[]; allWorkspaces?: boolean; canEditGlobal?: boolean }) {
+  // 전체 워크스페이스 관리자는 `workspaces` 가 비어 있다(권한이 목록이 아니라 「전부」 다).
+  // 그때는 등록된 워크스페이스 목록을 받아 고르게 한다 — 안 그러면 고를 것이 없다.
+  const registered = useResource<{ workspaces: { key: string }[] }>(allWorkspaces ? '/api/workspaces' : null)
+  const choices = useMemo(
+    () => Array.from(new Set([...workspaces, ...(registered.data?.workspaces ?? []).map((w) => w.key)])).sort(),
+    [workspaces, registered.data],
+  )
+  const [picked, setWorkspace] = useState('')
+  const workspace = choices.includes(picked) ? picked : (choices[0] ?? '')
   return (
     <>
       <PageHead
@@ -953,10 +961,13 @@ export function ImageDescriptionPage({ onToast, workspaces, canEditGlobal = true
       <div className="form-row">
         <label className="field-label" htmlFor="image-ws">워크스페이스</label>
         <select id="image-ws" className="input" value={workspace} onChange={(e) => setWorkspace(e.target.value)}>
-          {workspaces.map((ws) => <option key={ws} value={ws}>{ws}</option>)}
+          {choices.map((ws) => <option key={ws} value={ws}>{ws}</option>)}
         </select>
       </div>
-      {workspace ? <StatusSection workspace={workspace} onToast={onToast} /> : <div className="hint">워크스페이스를 고르세요.</div>}
+      {registered.error && !registered.data && <Failed what="워크스페이스 목록을" detail={registered.error.message} onRetry={registered.reload} />}
+      {workspace
+        ? <StatusSection workspace={workspace} onToast={onToast} />
+        : <div className="hint">{registered.loading ? '워크스페이스 목록을 불러오는 중입니다.' : '볼 수 있는 워크스페이스가 없습니다.'}</div>}
       {workspace && <PdfVisionSection key={workspace} workspace={workspace} canEditGlobal={canEditGlobal} onToast={onToast} />}
     </>
   )

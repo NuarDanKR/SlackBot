@@ -114,7 +114,7 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   </div></div>
 }
 
-function roleUser(me: Me): ConsoleUser { return { name: me.name, email: me.email, role: me.role, workspaces: me.workspaces } }
+function roleUser(me: Me): ConsoleUser { return { name: me.name, email: me.email, role: me.role, workspaces: me.workspaces, allWorkspaces: me.allWorkspaces } }
 
 export default function App() {
   const { location, navigate } = useHashNavigation()
@@ -203,7 +203,7 @@ export default function App() {
       {path === '/manage/logs' && <ServiceLogs context={logContext} />}
       {path === '/manage/batches' && <BatchTimers onToast={toast} />}
       {path === '/manage/embedding' && <EmbeddingIndex onToast={toast} />}
-      {path === '/manage/image-description' && <ImageDescriptionPage onToast={toast} workspaces={user.workspaces} />}
+      {path === '/manage/image-description' && <ImageDescriptionPage onToast={toast} workspaces={user.workspaces} allWorkspaces={user.allWorkspaces ?? false} canEditGlobal={user.allWorkspaces ?? false} />}
       {path === '/manage/channel-digest' && <ChannelDigestPage onToast={toast} />}
       {path === '/manage/deploy' && <Deploy onToast={toast} />}
       {path === '/manage/workspaces' && <Workspaces selectedKey={location.query.get('workspace')} onToast={toast} />}
