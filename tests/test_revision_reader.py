@@ -260,10 +260,12 @@ def test_another_channels_deletion_does_not_hide_this_one():
 def test_the_batch_query_is_scoped_to_the_workspace():
     """질의에 워크스페이스가 빠지면 다른 회사 자료의 삭제가 우리 줄을 감춘다."""
     source = Path(reader.__file__).read_text(encoding="utf-8")
-    query = source[source.index("def latest_revisions"):source.index("def index_excluded")]
+    query = source[source.index("def _latest_sql"):source.index("def latest_revision(")]
 
-    assert "WHERE workspace = %s" in query
-    assert "DISTINCT ON (channel_id, message_ts)" in query
+    assert "WHERE r.workspace = %s" in query
+    assert "DISTINCT ON (r.channel_id, r.message_ts)" in query
+    # 줄 해시 표도 워크스페이스까지 묶어 잇는다.
+    assert "l.workspace = r.workspace" in query
 
 
 # --- 6. DB 장애는 fail-closed ---------------------------------------------------

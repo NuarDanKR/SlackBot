@@ -27,6 +27,7 @@ from .archive.archiving_state import IngestState
 from .archive.attachment_writer import raw_lines_for
 from .archive.attachment_writer import write_docs as write_attachment_docs
 from .archive.converter_bots import converted_document_message
+from .archive.revision_reader import CURRENT_MARKER, strip_marker
 from .archive.revision_store import record_revision
 from .archive.store import ArchiveStore
 from .archive.write_owner import OwnerLookup
@@ -560,6 +561,7 @@ class ArchiveCollector:
                 message_ts=str(event["ts"]),
                 kind="create",
                 body=str(event.get("text") or "").strip(),
+                line_body=writer.stored_text(str(event.get("text") or "").strip()),
                 author_id=str(event.get("user") or ""),
                 doc_path=self._relative_doc_path(result.path, root),
             )
@@ -649,6 +651,9 @@ class ArchiveCollector:
             ]
             kind = "change"
             body = new_body
+            # 파일에 남는 모양으로도 해시를 남긴다. 여러 줄은 접히고 민감정보는
+            # 가려져 원문 해시와 달라진다 — 그 차이로 고친 문장이 근거에서 빠졌다.
+            line_body = strip_marker(writer.stored_text(f"{CURRENT_MARKER} {new_body}"))[1]
             edited_ts = str((current.get("edited") or {}).get("ts") or event_ts)
         else:
             messages = [
@@ -665,6 +670,7 @@ class ArchiveCollector:
             ]
             kind = "delete"
             body = ""
+            line_body = ""
             edited_ts = event_ts
 
         result = writer.ingest(
@@ -688,6 +694,7 @@ class ArchiveCollector:
             message_ts=message_ts,
             kind=kind,
             body=body,
+            line_body=line_body,
             edited_ts=edited_ts,
             author_id=user_id,
             doc_path=self._relative_doc_path(result.path, root),

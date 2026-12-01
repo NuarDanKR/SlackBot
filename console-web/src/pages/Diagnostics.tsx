@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useResource } from '../api/hooks'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -10,6 +10,69 @@ const LABEL: Record<HealthLevel, string> = { ok: '정상', warn: '확인 필요'
 function Level({ value }: { value: HealthLevel }) { return <Chip tone={TONE[value]}>{LABEL[value]}</Chip> }
 function CheckedAt({ value }: { value: string }) { return <span className="updated-at">기준 {new Date(value).toLocaleString('ko-KR')}</span> }
 function Problems({ items }: { items: string[] }) { return items.length ? <ul className="health-problems">{items.map((item) => <li key={item}>{item}</li>)}</ul> : <p className="hint">확인할 문제가 없습니다.</p> }
+
+type RevisionLineResult = {
+  workspace: string
+  channelId: string
+  mismatched: number
+  fixable: number
+  unresolved: number
+  unresolvedReasons: Record<string, number>
+  samples: { channelId: string; messageTs: string }[]
+  applied: boolean
+  written: number
+}
+
+const UNRESOLVED_REASON: Record<string, string> = {
+  no_record: 'DB 기록 없음',
+  latest_not_change: '최신 기록이 처음 글',
+  line_missing: '기록된 파일에 「수정 후」 줄 없음',
+}
+
+/** 수정된 메시지가 근거에서 빠지는 문제(2026-12-01)의 예전 행 보정. 먼저 세고, 확인 뒤 남긴다. */
+function RevisionLineRepair({ user, onToast }: { user: ConsoleUser; onToast: (message: string) => void }) {
+  const registered = useResource<{ workspaces: { key: string }[] }>(user.allWorkspaces ? '/api/workspaces' : null)
+  const choices = useMemo(
+    () => Array.from(new Set([...user.workspaces, ...(registered.data?.workspaces ?? []).map((w) => w.key)])).sort(),
+    [user.workspaces, registered.data],
+  )
+  const [picked, setPicked] = useState('')
+  const workspace = choices.includes(picked) ? picked : (choices[0] ?? '')
+  const [channel, setChannel] = useState('')
+  const [result, setResult] = useState<RevisionLineResult | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const counted = result !== null && result.workspace === workspace && result.channelId === channel.trim()
+  async function run(apply: boolean) {
+    setBusy(true); setError('')
+    try {
+      const got = await api.securePost<RevisionLineResult>('/api/diagnostics/archive/revision-lines', { workspace, channel_id: channel.trim(), apply })
+      setResult(got)
+      if (apply) { onToast(`${fmt.int(got.written)}건 보정했습니다. 다음 색인 주기에 검색에 다시 잡힙니다.`); setConfirm(false) }
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e))
+    } finally { setBusy(false) }
+  }
+  return <Section title="수정 메시지 대조 보정" lead="Slack에서 고친 메시지 중 여러 줄이거나 민감정보를 가린 것은 파일 줄과 기록이 맞지 않아 답변 근거에서 빠졌습니다. 예전 기록에 파일 줄 대조값을 채웁니다. 원문과 기존 기록은 고치지 않습니다.">
+    {registered.loading && !choices.length ? <p className="hint">워크스페이스 목록을 불러오는 중입니다.</p> : !choices.length ? <p className="hint">관리할 수 있는 워크스페이스가 없습니다.</p> : <>
+      <div className="form-row">
+        <label>워크스페이스 <select value={workspace} onChange={(e) => { setPicked(e.target.value); setResult(null) }}>{choices.map((ws) => <option key={ws} value={ws}>{ws}</option>)}</select></label>
+        <label>채널 ID(선택) <input value={channel} placeholder="비우면 워크스페이스 전체" onChange={(e) => { setChannel(e.target.value); setResult(null) }} /></label>
+        <button className="btn btn-sm" type="button" disabled={busy || !workspace} onClick={() => run(false)}>먼저 세기</button>
+        {counted && result.fixable > 0 && !result.applied && <button className="btn btn-sm btn-primary" type="button" disabled={busy} onClick={() => { setError(''); setConfirm(true) }}>{fmt.int(result.fixable)}건 보정</button>}
+      </div>
+      {error && <p className="form-error">{error}</p>}
+      {counted && <><div className="metrics overview-metrics"><Metric k="근거에서 빠지던 메시지" v={fmt.int(result.mismatched)} unit="건" /><Metric k="보정 가능" v={fmt.int(result.fixable)} unit="건" /><Metric k="보정 불가" v={fmt.int(result.unresolved)} unit="건" />{result.applied && <Metric k="보정함" v={fmt.int(result.written)} unit="건" />}</div>
+        {result.unresolved > 0 && <ul className="basis-list">{Object.entries(result.unresolvedReasons).map(([code, n]) => <li key={code}>{UNRESOLVED_REASON[code] ?? code}: {fmt.int(n)}건</li>)}</ul>}
+        {result.samples.length > 0 && <p className="subtle mono">{result.samples.map((s) => `${s.channelId} ${s.messageTs}`).join(' · ')}</p>}
+        {result.mismatched === 0 && <p className="hint">맞지 않는 수정 메시지가 없습니다.</p>}</>}
+    </>}
+    <ConfirmDialog open={confirm} title="파일 줄 대조값을 채울까요?" detail={`${workspace}${channel.trim() ? ` · ${channel.trim()}` : ''} 범위에서 ${fmt.int(result?.fixable ?? 0)}건입니다. 기록된 파일의 마지막 「수정 후」 줄을 기준으로 대조값만 추가합니다. 원문 MD와 기존 revision 기록은 바꾸지 않습니다.`} confirmLabel="보정" busy={busy} onConfirm={() => run(true)} onCancel={() => setConfirm(false)}>
+      {error && <p className="form-error">{error}</p>}
+    </ConfirmDialog>
+  </Section>
+}
 
 export function ArchiveDiagnostics({ user, onToast }: { user: ConsoleUser; onToast: (message: string) => void }) {
   type ArchiveSection = HealthReport['sections']['archive'] & {
@@ -81,6 +144,7 @@ export function ArchiveDiagnostics({ user, onToast }: { user: ConsoleUser; onToa
     <ConfirmDialog open={pending !== null} title="이 첨부를 재처리할까요?" detail="보존된 원본을 현재 변환기로 다시 처리해 큐에 등록합니다. 기존 원본과 유효한 변환본은 지우지 않습니다." confirmLabel="재처리 등록" busy={busy} onConfirm={reprocess} onCancel={() => { if (!busy) { setPending(null); setActionError('') } }}>
       <p>{pending?.name}</p>{actionError && <p className="form-error">{actionError}</p>}
     </ConfirmDialog>
+    {user.role === 'admin' && <RevisionLineRepair user={user} onToast={onToast} />}
     <Section title="문서 검사 분포" lead="전체 문서 중 스키마 검사를 통과한 문서와 실패한 문서를 비교합니다.">
       <MiniBars label="문서 검사 결과" items={[{ label: '검사 통과', value: Math.max(0, d.documents - d.brokenDocuments), tone: 'ok' }, { label: '형식 오류', value: d.brokenDocuments, tone: 'bad' }]} />
     </Section>

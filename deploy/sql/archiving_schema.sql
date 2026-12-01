@@ -704,6 +704,39 @@ SELECT workspace, channel_id, message_ts, revision_no, kind,
 COMMENT ON VIEW archive_message_current IS
     '메시지별 최신 비삭제 revision. 삭제·redact는 이 뷰에서 이미 제외한다.';
 
+-- revision 이 **파일에 남긴 줄**의 해시 (2026-12-01).
+--
+-- `body_sha256` 은 Slack 이 준 본문 그대로의 해시다. 같은 이벤트가 다시 와도
+-- 새 revision 을 만들지 않으려면 그 값이 필요하다(`revision_store`).
+-- 그런데 파일에는 **가공한 줄**이 들어간다 — 줄바꿈은 공백으로 접히고(`format_line`),
+-- 민감정보는 가려진다(B-86). 그래서 여러 줄 메시지나 가린 값이 있는 메시지를
+-- 고치면 reader 가 파일 줄과 `body_sha256` 을 맞춰 보다가 **항상 실패**했고,
+-- 고친 문장이 근거에서 조용히 빠졌다.
+--
+-- 위 표를 UPDATE 하지 않고 이 표를 따로 둔다. 위 표는 append-only 이고 그
+-- 약속은 이 보정 때문에 깨지 않는다. 이 표도 INSERT 만 받는다.
+--
+-- `source`
+--   ingest    수집기가 줄을 쓰면서 같이 남겼다
+--   backfill  예전 행을 위해 콘솔·스크립트가 **파일 줄에서** 계산했다
+CREATE TABLE IF NOT EXISTS archive_message_revision_line (
+    workspace       text NOT NULL,
+    channel_id      text NOT NULL,
+    message_ts      text NOT NULL,
+    revision_no     integer NOT NULL,
+    line_sha256     text NOT NULL CHECK (line_sha256 <> ''),
+    source          text NOT NULL CHECK (source IN ('ingest', 'backfill')),
+    recorded_by     text NOT NULL DEFAULT '',
+    recorded_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, channel_id, message_ts, revision_no),
+    FOREIGN KEY (workspace, channel_id, message_ts, revision_no)
+        REFERENCES archive_message_revision (workspace, channel_id, message_ts, revision_no)
+        ON DELETE CASCADE
+);
+
+COMMENT ON TABLE archive_message_revision_line IS
+    'revision 이 원문 파일에 남긴 줄(마스킹·줄접기 후)의 해시. append-only.';
+
 
 -- ---------------------------------------------------------------------------
 -- 7. 첨부 revision — 재변환이 **덮어쓰지 않는다**
@@ -842,6 +875,8 @@ BEGIN
                 ' archive_message_revision, archive_refusal'
                 ' TO tybot_archiver';
         EXECUTE 'GRANT SELECT ON archive_message_current TO tybot_archiver';
+        EXECUTE 'GRANT SELECT, INSERT ON TABLE archive_message_revision_line'
+                ' TO tybot_archiver';
         EXECUTE 'GRANT EXECUTE ON FUNCTION archiver_save_membership('
                 'text, text, text, text, text, boolean, text, boolean, text)'
                 ' TO tybot_archiver';
@@ -868,7 +903,10 @@ BEGIN
         -- 대화 감사는 보존기간 만료 작업만 DELETE 한다. 본문 수정은 허용하지 않는다.
         EXECUTE 'GRANT SELECT, INSERT, DELETE ON TABLE'
                 ' bot_conversation_audit TO tyslackai';
+        REVOKE UPDATE, DELETE ON TABLE archive_message_revision_line FROM tyslackai;
         EXECUTE 'GRANT SELECT ON archive_message_current TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT ON TABLE archive_message_revision_line'
+                ' TO tyslackai';
         EXECUTE 'GRANT EXECUTE ON FUNCTION archiver_save_membership('
                 'text, text, text, text, text, boolean, text, boolean, text)'
                 ' TO tyslackai';

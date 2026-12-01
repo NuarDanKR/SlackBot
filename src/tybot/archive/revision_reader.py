@@ -90,10 +90,18 @@ class LatestRevision:
 
     kind: str
     body_sha256: str
+    #: 같은 본문이 **파일에 남은 모양**의 해시(`archive_message_revision_line`).
+    #: 여러 줄이 접히고 민감정보가 가려지면 `body_sha256` 과 달라진다(2026-12-01).
+    line_sha256: str = ""
 
     @property
     def removed(self) -> bool:
         return self.kind in ("delete", "redact")
+
+    def matches(self, text: str) -> bool:
+        """파일 줄 본문이 이 revision 인가. 원문 해시와 파일 줄 해시 어느 쪽이든 된다."""
+        digest = body_digest(text)
+        return bool(digest) and digest in (self.body_sha256, self.line_sha256)
 
 
 #: DB 를 못 봤다는 표식. `None`(기록 없음)과 **구분해야 한다** — 하나는 「옛
@@ -168,7 +176,7 @@ def _keep_in_group(members, resolver, workspace, channel_id, message_ts) -> set[
         # 떼지 않은 전체 본문 해시로 확인해 그대로 남긴다.
         for index, line, _ in marked:
             text = str(getattr(line, "text", "") or "").strip()
-            if body_digest(text) == latest.body_sha256:
+            if latest.matches(text):
                 return {index}
         return set()
 
@@ -176,7 +184,7 @@ def _keep_in_group(members, resolver, workspace, channel_id, message_ts) -> set[
     # 지금 본문은 하나뿐이다. 같은 본문으로 되돌린 경우에는 가장 나중에 append 된
     # 줄이 최신 revision 이므로 뒤에서부터 찾는다.
     for index, _, (marker, body) in reversed(marked):
-        if marker == CURRENT_MARKER and body_digest(body) == latest.body_sha256:
+        if marker == CURRENT_MARKER and latest.matches(body):
             return {index}
     # 파일과 DB 가 안 맞는다. 무엇이 지금인지 모르므로 보여 주지 않는다.
     log.warning(
@@ -223,6 +231,40 @@ def available() -> bool:
     return bool(row and row[0])
 
 
+def _has_line_table(cur) -> bool:
+    """`archive_message_revision_line` 이 있나. 스키마 적용 전 서버에서도 읽혀야 한다.
+
+    없다고 조회 전체를 실패시키면 표시줄이 있는 모든 메시지가 감춰진다(fail-closed).
+    표가 없으면 예전처럼 원문 해시만으로 맞춰 본다.
+    """
+    cur.execute(
+        "SELECT to_regclass('public.archive_message_revision_line') IS NOT NULL AS present"
+    )
+    row = cur.fetchone()
+    if isinstance(row, dict):
+        return bool(row.get("present"))
+    return bool(row and row[0])
+
+
+def _latest_sql(with_lines: bool) -> str:
+    line = "l.line_sha256" if with_lines else "''"
+    join = (
+        """
+          LEFT JOIN archive_message_revision_line l
+            ON l.workspace = r.workspace AND l.channel_id = r.channel_id
+           AND l.message_ts = r.message_ts AND l.revision_no = r.revision_no"""
+        if with_lines else ""
+    )
+    return f"""
+        SELECT DISTINCT ON (r.channel_id, r.message_ts)
+               r.channel_id, r.message_ts, r.kind, r.body_sha256,
+               {line} AS line_sha256
+          FROM archive_message_revision r{join}
+         WHERE r.workspace = %s AND r.message_ts = ANY(%s)
+         ORDER BY r.channel_id, r.message_ts, r.revision_no DESC
+    """
+
+
 def latest_revision(workspace: str, channel_id: str, message_ts: str):
     """좌표 하나의 최신 revision. 못 보면 `UNKNOWN`."""
     got = latest_revisions(workspace, [(channel_id, message_ts)])
@@ -246,16 +288,7 @@ def latest_revisions(workspace: str, coordinates):
         from ..console.workspace_store import _connect
 
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT DISTINCT ON (channel_id, message_ts)
-                       channel_id, message_ts, kind, body_sha256
-                  FROM archive_message_revision
-                 WHERE workspace = %s AND message_ts = ANY(%s)
-                 ORDER BY channel_id, message_ts, revision_no DESC
-                """,
-                (workspace, [ts for _, ts in wanted]),
-            )
+            cur.execute(_latest_sql(_has_line_table(cur)), (workspace, [ts for _, ts in wanted]))
             rows = cur.fetchall()
     except Exception:  # noqa: BLE001 - 못 보면 감춘다(fail-closed)
         log.warning("revision 표를 읽지 못했다 ws=%s — 해당 좌표를 감춘다", workspace)
@@ -263,7 +296,8 @@ def latest_revisions(workspace: str, coordinates):
 
     return {
         (str(row["channel_id"]), str(row["message_ts"])): LatestRevision(
-            str(row["kind"]), str(row["body_sha256"] or "")
+            str(row["kind"]), str(row["body_sha256"] or ""),
+            str(row.get("line_sha256") or "") if hasattr(row, "get") else "",
         )
         for row in rows
     }

@@ -854,6 +854,57 @@ class AttachmentReprocessRequest(BaseModel):
     file_id: str = Field(min_length=1, max_length=160)
 
 
+class RevisionLineBackfillRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace: str = Field(min_length=1, max_length=80)
+    channel_id: str = Field(default="", max_length=80)
+    apply: bool = False
+
+
+@app.post("/api/diagnostics/archive/revision-lines")
+def archive_revision_lines(
+    payload: RevisionLineBackfillRequest,
+    request: Request,
+    user: User,
+) -> dict:
+    """수정된 메시지의 **파일 줄 해시**를 채운다(2026-12-01). 기본은 세기만 한다.
+
+    여러 줄이거나 민감정보를 가린 수정본은 원문 해시와 파일 줄이 맞지 않아 근거에서
+    빠졌다. 콘솔에서 범위(워크스페이스·채널)를 고르고, 먼저 센 뒤 실행한다.
+    결과에는 좌표와 개수만 든다 — 본문은 내보내지 않는다.
+    """
+    from ..archive import revision_line_backfill as backfill
+
+    _require_admin(user)
+    _check_write_request(request)
+    workspace = payload.workspace.strip().lower()
+    if not user.may_see(workspace):
+        raise HTTPException(status_code=403, detail="이 워크스페이스를 관리할 권한이 없습니다.")
+    channel_id = payload.channel_id.strip()
+    try:
+        plan = backfill.scan(store(), workspace=workspace, channel_id=channel_id)
+        written = backfill.apply(plan, actor=user.email) if payload.apply else 0
+    except backfill.LineTableMissing as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except workspace_store.WorkspaceStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:  # DB 장애는 사람이 읽을 문장으로
+        logger.exception("revision 줄 해시 보정 실패 workspace=%s", workspace)
+        raise HTTPException(status_code=503, detail="revision 표를 읽지 못했습니다.") from exc
+    summary = plan.summary()
+    if payload.apply:
+        _audit_event(
+            actor=user.email, category="archive", action="revision-line-backfill",
+            target_type="channel" if channel_id else "workspace",
+            target_id=channel_id or workspace, workspace=workspace, outcome="succeeded",
+            metadata={
+                "mismatched": summary["mismatched"], "fixable": summary["fixable"],
+                "unresolved": summary["unresolved"], "written": written,
+            },
+        )
+    return {**summary, "applied": payload.apply, "written": written}
+
+
 @app.post("/api/diagnostics/archive/reprocess")
 def archive_attachment_reprocess(
     payload: AttachmentReprocessRequest,

@@ -1743,6 +1743,46 @@ def test_attachment_reprocess_is_admin_only_and_pii_stays_blocked(client, monkey
     ).status_code == 409
 
 
+def test_revision_line_backfill_counts_first_and_writes_only_on_apply(client, monkeypatch):
+    """수정 메시지 대조 보정(2026-12-01). 세기만 하면 쓰지 않고, 결과에 본문이 없다."""
+    from tybot.archive import revision_line_backfill as backfill
+
+    plan = backfill.Plan(workspace="fin", fixes=[backfill.Fix("C1", "1.0", 2, "a" * 64)],
+                         mismatched=1)
+    monkeypatch.setattr(backfill, "scan", lambda _store, **kw: plan)
+    applied: list = []
+    monkeypatch.setattr(backfill, "apply", lambda p, *, actor: applied.append(actor) or 1)
+    audited: list = []
+    monkeypatch.setattr(console_app, "_audit_event", lambda **event: audited.append(event))
+    url = "/api/diagnostics/archive/revision-lines"
+
+    assert client.post(url, headers=_write_headers(member(client)),
+                       json={"workspace": "fin"}).status_code == 403
+    counted = client.post(url, headers=_write_headers(owner(client)), json={"workspace": "fin"})
+    assert counted.status_code == 200
+    assert counted.json()["fixable"] == 1 and counted.json()["written"] == 0
+    assert applied == [] and audited == []
+
+    done = client.post(url, headers=_write_headers(owner(client)),
+                       json={"workspace": "fin", "apply": True})
+    assert done.json()["written"] == 1 and done.json()["applied"] is True
+    assert len(applied) == 1
+    assert audited[0]["action"] == "revision-line-backfill"
+
+
+def test_revision_line_backfill_needs_the_schema_first(client, monkeypatch):
+    from tybot.archive import revision_line_backfill as backfill
+
+    def _missing(_store, **_kw):
+        raise backfill.LineTableMissing()
+
+    monkeypatch.setattr(backfill, "scan", _missing)
+    response = client.post("/api/diagnostics/archive/revision-lines",
+                           headers=_write_headers(owner(client)), json={"workspace": "fin"})
+    assert response.status_code == 409
+    assert "스키마" in response.json()["detail"]
+
+
 def test_specialist_registry_is_developer_only(client, monkeypatch):
     monkeypatch.setattr(console_app.specialist_store, "list_specialists", lambda: [])
     monkeypatch.setattr(console_app.specialist_store, "list_requests", lambda: [])

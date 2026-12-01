@@ -301,6 +301,24 @@ def format_line(msg: IncomingMessage) -> str:
     return f"> [{stamp}] {msg.speaker}: {text}"
 
 
+def stored_text(text: str) -> str:
+    """`ingest` 가 **파일에 남기는 본문 모양**. revision 대조용이다.
+
+    `ingest` 는 본문을 가리고(B-86) → 줄바꿈을 접고(`format_line`) → 접힌 줄을
+    한 번 더 가린다. 원문 해시(`body_sha256`)는 Slack 이 준 그대로라 여러 줄이거나
+    가린 값이 있으면 파일 줄과 맞지 않는다. reader 가 맞춰 볼 값은 이 모양이어야
+    한다(`archive_message_revision_line`).
+
+    `ingest` 의 순서를 바꾸면 여기도 같이 바꾼다. 두 곳이 갈리면 고친 문장이 다시
+    근거에서 빠진다 — 그래서 테스트가 실제로 쓴 파일 줄과 견준다.
+    """
+    masked = mask_sensitive(text)
+    body = masked.text if masked.masked else text
+    body = body.replace("\n", " ").strip()
+    again = mask_sensitive(body)
+    return (again.text if again.masked else body).strip()
+
+
 def _has_coordinate(line: str) -> bool:
     """Slack 좌표를 달고 있는 줄인가. 좌표가 없으면 신원이 시각·화자·본문뿐이다."""
     m = RAW_LINE_RE.match((line or "").strip())
