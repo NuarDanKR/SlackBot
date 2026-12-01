@@ -5718,6 +5718,8 @@ def main() -> int:
         return 1
 
     bots: list[WorkspaceBot] = []
+    stop = threading.Event()
+    _install_stop_signal(stop)
     try:
         bots = build_bots()
         connected: list[WorkspaceBot] = []
@@ -5742,7 +5744,6 @@ def main() -> int:
         # 연결은 백그라운드 스레드가 유지한다. 메인 스레드는 종료 신호를 기다리면서
         # 주기적으로 상태 파일을 갱신한다. 갱신이 멈추면 콘솔이 '상태 모름'으로 표시하므로,
         # 봇이 죽었는데 화면만 멀쩡해 보이는 상황이 생기지 않는다.
-        stop = threading.Event()
         while not stop.wait(HEARTBEAT_SECONDS):
             restart = consume_restart_request()
             if restart is not None:
@@ -5754,12 +5755,45 @@ def main() -> int:
                 break
             for bot in bots:
                 bot.publish_status(connected=True)
+        if stop.is_set():
+            log.warning("종료 신호를 받았습니다 — 진행 중인 요청의 안내를 정리하고 멈춥니다")
     finally:
+        _interrupt_in_flight()
         for bot in bots:
             bot.close()
         lock.release()
     return 0
 
 
+def _install_stop_signal(stop: threading.Event) -> None:
+    """systemd 의 SIGTERM 을 정상 종료로 바꾼다(2026-12-01).
+
+    기본 동작은 즉시 죽는 것이라 ``finally`` 도 돌지 않았다 — 배포 재시작마다 처리 중이던
+    요청의 「시간이 더 걸릴 수 있습니다」 안내가 영원히 남았다. 신호는 메인 스레드에서만
+    걸 수 있으므로 거기서 실패하면(시험 등) 조용히 넘어간다.
+    """
+    import signal
+
+    with contextlib.suppress(ValueError):
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
+
+def _interrupt_in_flight() -> None:
+    """처리 중이던 요청의 진행 안내를 「중단되었습니다. 다시 질문해 주세요」 로 바꾼다."""
+    from .progress import interrupt_all
+
+    try:
+        count = interrupt_all()
+    except Exception:
+        log.warning("진행 중 요청 정리 실패", exc_info=True)
+        return
+    if count:
+        log.warning("재시작으로 중단된 요청 %d건에 안내를 남겼습니다", count)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    _code = main()
+    # 안내 정리·락 해제는 main 의 finally 가 끝냈다. 처리 중이던 작업 스레드(LLM 호출 등)를
+    # 기다리면 systemd 가 강제 종료할 때까지(기본 90초) 재시작이 늦어진다 — 바로 나간다.
+    logging.shutdown()
+    os._exit(_code)
