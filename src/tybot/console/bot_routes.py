@@ -36,7 +36,13 @@ from pydantic import BaseModel, Field
 
 from ..managed_env import request_restart
 from . import bot_admin
-from .app import _audit_event, _check_write_request, _require_admin, current_user
+from .app import (
+    _audit_event,
+    _check_write_request,
+    _require_admin,
+    _require_developer,
+    current_user,
+)
 from .auth import ConsoleUser
 from .workspace_store import WorkspaceStoreError
 
@@ -80,6 +86,19 @@ class ManifestAttestationBody(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class RegistrationBody(BaseModel):
+    key: str = Field(min_length=2, max_length=32)
+    displayName: str = Field(min_length=1, max_length=60)
+    runtimeKind: Literal["master_dependent", "independent"]
+    developerEmail: str = Field(min_length=3, max_length=200)
+    repositoryUrl: str = Field(min_length=1, max_length=300)
+    repositoryPrivate: bool = False
+    targetWorkspaces: list[str] = Field(min_length=1, max_length=50)
+    ownerTeam: str = Field(default="", max_length=60)
+    description: str = Field(default="", max_length=500)
+    reason: str = Field(min_length=1)
+
+
 class RouteBody(BaseModel):
     mode: Literal["disabled", "shadow", "active"]
     fallbackBotKey: str = "master"
@@ -98,6 +117,231 @@ def get_bots(user: User) -> dict:
         return bot_admin.bots()
     except WorkspaceStoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _active_developers() -> list[dict]:
+    """담당 개발자로 고를 수 있는 사람 — **활성 콘솔 사용자**.
+
+    게스트도 넣는다. 역할은 봇 담당과 별개이고, 개발자 역할을 주는 일은
+    콘솔 사용자 관리의 몫이다.
+    """
+    from .account_store import AccountStoreError, list_users
+
+    try:
+        rows = list_users()
+    except AccountStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return [
+        {"email": str(row["email"]).lower(), "name": row.get("name") or "",
+         "role": row.get("role") or ""}
+        for row in rows if row.get("active")
+    ]
+
+
+@router.get("/api/bot-developers")
+def get_bot_developers(user: User) -> dict:
+    """봇 추가 화면의 담당 개발자 목록. 이메일·이름·역할만 나간다."""
+    _require_admin(user)
+    return {"developers": _active_developers()}
+
+
+@router.post("/api/bots")
+def post_bot(body: RegistrationBody, request: Request, user: User) -> dict:
+    """새 봇을 **등록만** 한다. 연결·배포는 켜지 않는다.
+
+    Slack 연결은 워크스페이스 연결 탭의 신원 검사를, Master 호출은 배정·런타임
+    승인을 따로 거친다.
+    """
+    _require_admin(user)
+    _check_write_request(request)
+    actor = _actor(user, body.reason)
+    known = {row["email"] for row in _active_developers()}
+    try:
+        detail = bot_admin.register_bot(
+            bot_admin.Registration(
+                key=body.key, display_name=body.displayName,
+                runtime_kind=body.runtimeKind, developer_email=body.developerEmail,
+                repository_url=body.repositoryUrl,
+                repository_private=body.repositoryPrivate,
+                target_workspaces=tuple(body.targetWorkspaces),
+                owner_team=body.ownerTeam, description=body.description,
+            ),
+            actor=actor, known_developers=known,
+        )
+    except bot_admin.BotAdminRefused as exc:
+        status = 409 if "이미 있는 봇 키" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except WorkspaceStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    _audit_event(
+        actor=user.email, category="workspace", action="bot_registration",
+        target_type="bot_catalog", target_id=detail["key"], workspace="",
+        outcome="succeeded",
+        metadata={"reason": body.reason, "runtimeKind": body.runtimeKind},
+    )
+    return detail
+
+
+# ---------------------------------------------------------------------------
+# 2단계 — 버전 제출 · 읽기 열쇠 (관리자 또는 그 봇의 담당 개발자)
+# ---------------------------------------------------------------------------
+
+class VersionBody(BaseModel):
+    releaseRef: str = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=1)
+
+
+class ReasonBody(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+def _viewer(user: ConsoleUser):
+    from . import bot_versions
+
+    _require_developer(user)
+    return bot_versions.Viewer(email=user.email, is_admin=user.is_admin)
+
+
+def _version_call(fn):
+    """버전 API 의 거절을 HTTP 로. 권한은 403, 판단 거절은 422, 저장소는 503."""
+    from . import specialist_runtime_store
+
+    try:
+        return fn()
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except bot_admin.BotAdminRefused as exc:
+        status = 404 if "등록한 봇이 아닙니다" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except (WorkspaceStoreError, specialist_runtime_store.RuntimeStoreError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/api/my-bots")
+def get_my_bots(user: User) -> dict:
+    """내가 담당 개발자인 봇. 개발자는 봇 목록(관리자 전용) 대신 이것을 본다."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    return {"bots": _version_call(lambda: bot_versions.my_bots(viewer, bot_versions.default_repo()))}
+
+
+@router.get("/api/bots/{bot_key}/versions")
+def get_bot_versions(bot_key: str, user: User) -> dict:
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    key = bot_key.strip().lower()
+    return _version_call(
+        lambda: bot_versions.versions(key, viewer=viewer, repo=bot_versions.default_repo())
+    )
+
+
+@router.post("/api/bots/{bot_key}/versions")
+def post_bot_version(bot_key: str, body: VersionBody, request: Request, user: User) -> dict:
+    """태그 하나를 제출한다. **가져오지도 빌드하지도 않는다**(3단계)."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.submit_version(
+        key, body.releaseRef.strip(), viewer=viewer, actor=actor,
+        repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_version_submit",
+        target_type="specialist-source", target_id=str(result["sourceId"]), workspace="",
+        outcome="requested", metadata={"bot": key, "releaseRef": result["releaseRef"]},
+    )
+    return result
+
+
+@router.post("/api/bots/{bot_key}/builds/{build_id}/deploy")
+def post_bot_deploy_request(
+    bot_key: str, build_id: int, body: ReasonBody, request: Request, user: User,
+) -> dict:
+    """빌드를 시험 실행 대기로 올린다(담당자·관리자). **켜지 않는다** — 승인이 따로다."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.request_deploy(
+        key, build_id, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_deploy_request",
+        target_type="specialist-deployment", target_id=str(result["deploymentId"]),
+        workspace="", outcome="requested", metadata={"bot": key, "buildId": build_id},
+    )
+    return result
+
+
+@router.post("/api/bots/{bot_key}/deployments/{deployment_id}/approve")
+def post_bot_deploy_approve(
+    bot_key: str, deployment_id: int, body: ReasonBody, request: Request, user: User,
+) -> dict:
+    """시험 실행을 통과한 배포를 운영으로. **관리자 · 요청자와 다른 사람.**"""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.approve_deploy(
+        key, deployment_id, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_deploy_approve",
+        target_type="specialist-deployment", target_id=str(deployment_id),
+        workspace="", outcome="succeeded", metadata={"bot": key},
+    )
+    return result
+
+
+@router.post("/api/bots/{bot_key}/stop")
+def post_bot_stop(bot_key: str, body: ReasonBody, request: Request, user: User) -> dict:
+    """운영 중인 배포를 내린다(담당자·관리자). 실행기가 다음 차례에 컨테이너를 멈춘다."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.stop(
+        key, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_stop",
+        target_type="specialist", target_id=key, workspace="", outcome="succeeded",
+        metadata={"reason": body.reason},
+    )
+    return result
+
+
+@router.post("/api/bots/{bot_key}/deploy-key")
+def post_bot_deploy_key(bot_key: str, body: ReasonBody, request: Request, user: User) -> dict:
+    """비공개 저장소 읽기 열쇠를 만들거나 바꾼다. **공개 키만 돌려준다.**"""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.issue_deploy_key(
+        key, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_deploy_key",
+        target_type="bot_repository_key", target_id=key, workspace="",
+        outcome="succeeded",
+        metadata={"fingerprint": result["deployKey"]["fingerprint"],
+                  "replaced": result["replacedFingerprint"]},
+    )
+    return result
 
 
 @router.get("/api/bots/{bot_key}")

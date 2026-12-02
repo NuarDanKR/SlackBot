@@ -524,7 +524,7 @@ install -m 0644 "$APP_DIR/deploy/tybot.service" /etc/systemd/system/tybot.servic
 # 일정 동기화·DM 알림·백필이 통째로 돌지 않는데, 오류가 나지 않으니 몇 주가 지나도
 # 모른다. 그래서 설치 끝에 어떤 것이 꺼져 있는지 이름을 대고 알린다.
 install -d -o tybot -g tybot -m 0700 "$DATA_DIR/file-audit"
-TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-review-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest)
+TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-review-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest tybot-bot-executor)
 for u in "${TIMERS[@]}"; do
   install -m 0644 "$APP_DIR/deploy/$u.service" "/etc/systemd/system/$u.service"
   install -m 0644 "$APP_DIR/deploy/$u.timer"   "/etc/systemd/system/$u.timer"
@@ -584,6 +584,11 @@ install -m 0644 "$APP_DIR/deploy/tybot-specialists.target"     /etc/systemd/syst
 install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-specialist-run"     /usr/local/libexec/tybot-specialist-run
 install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-specialist-build"     /usr/local/libexec/tybot-specialist-build
 install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-specialist-deploy"     /usr/local/libexec/tybot-specialist-deploy
+# 봇 등록 3단계 실행기. 타이머(tybot-bot-executor)는 위 TIMERS 목록으로 깔리고, 켜는 것은
+# 사람이 한다(꺼져 있으면 아래 안내에 나온다). spool 은 tybot 만 쓴다 — root 쪽은 그 내용을
+# 신뢰하지 않는 입력으로 다시 검사한다.
+install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-bot-executor"     /usr/local/libexec/tybot-bot-executor
+install -o tybot -g tybot -d -m 0700 "$DATA_DIR/bot-executor"
 install -o root -g root -d -m 0700 /var/lib/tybot-subbots/build
 # 시크릿과 컨테이너 상태. 소유자만 읽는다.
 install -o root -g root -d -m 0700 /var/lib/tybot/specialist-secrets

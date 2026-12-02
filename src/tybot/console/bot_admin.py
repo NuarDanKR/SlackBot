@@ -37,6 +37,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .bot_repo import BotRepo, default_repo
@@ -45,6 +46,7 @@ from .workspace_store import WorkspaceStoreError, _fernet, _mask, _validate_toke
 #: 감사에 남길 주어. 표 이름이 아니라 **사람이 부르는 이름**이다.
 SUBJECT_CONNECTION = "bot_connection"
 SUBJECT_ROUTE = "specialist_route"
+SUBJECT_REGISTRATION = "bot_registration"
 
 #: 연결이 갈 수 있는 상태. `enabled` 는 여기서 못 만든다 — 신원 검사를 통과할
 #: 때만 켜진다(`record_identity`).
@@ -198,6 +200,22 @@ def _runtime_view(row: dict | None) -> dict | None:
     }
 
 
+def _registration_view(row: dict | None) -> dict | None:
+    """등록 정보. 초기 봇(master·archiver…)은 등록 행이 없으므로 `None` 이다."""
+    if row is None:
+        return None
+    return {
+        "runtimeKind": row.get("runtime_kind"),
+        "developerEmail": row.get("developer_email") or "",
+        "repositoryUrl": row.get("repository_url") or "",
+        "repositoryPrivate": bool(row.get("repository_private")),
+        "description": row.get("description") or "",
+        "targetWorkspaces": list(row.get("target_workspaces") or []),
+        "registeredBy": row.get("registered_by") or "",
+        "registeredAt": row.get("registered_at"),
+    }
+
+
 def bots(repo: BotRepo | None = None) -> dict:
     """봇 목록. **Hermes 는 한 번만 나온다.**
 
@@ -209,6 +227,7 @@ def bots(repo: BotRepo | None = None) -> dict:
     connections = store.connections()
     routes = store.routes()
     runtimes = {str(row["key"]): row for row in store.specialists()}
+    registered = {str(row["bot_key"]): row for row in store.registrations()}
 
     out: list[dict] = []
     for bot in store.catalog():
@@ -229,6 +248,7 @@ def bots(repo: BotRepo | None = None) -> dict:
             "state": bot.get("state"),
             # 런타임은 **별도 칸**이다. 카탈로그 state 와 합치지 않는다.
             "runtime": _runtime_view(runtimes.get(key)),
+            "registration": _registration_view(registered.get(key)),
             "bindings": bindings,
         })
     return {"bots": out, "runtimeEffect": runtime_effect()}
@@ -551,6 +571,140 @@ def set_connection_state(
             "old_value": str(row.get("state") or ""), "new_value": state,
             "reason": actor.reason,
         })
+
+
+# ---------------------------------------------------------------------------
+# 쓰기 — 봇 등록 (2026-12-02 오너 결정)
+# ---------------------------------------------------------------------------
+
+#: 실행 형태. 화면 문구의 정본은 console-web `botModes.ts` 다.
+#:
+#: - `master_dependent`: Master 가 내부로 부른다. 별도 런타임 없음. Slack 직접 연결 없음
+#: - `independent`: 격리 런타임에서 따로 돈다. Slack 앱으로 직접 붙을 수 있다.
+#:   **아카이브·DB 를 직접 읽지 않는다** — 사내 자료는 Master 에 묻는다(원칙 3)
+RUNTIME_KINDS = ("master_dependent", "independent")
+
+BOT_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
+MAX_DISPLAY_NAME = 60
+MAX_OWNER_TEAM = 60
+MAX_DESCRIPTION = 500
+
+
+@dataclass(frozen=True)
+class Registration:
+    """화면이 보낸 등록 요청. 검증 전 값이다."""
+
+    key: str
+    display_name: str
+    runtime_kind: str
+    developer_email: str
+    repository_url: str
+    repository_private: bool
+    target_workspaces: tuple[str, ...]
+    owner_team: str = ""
+    description: str = ""
+
+
+def _normalize_repository(url: str) -> str:
+    """github.com HTTPS 저장소 주소만. **자격증명이 붙은 주소는 저장하지 않는다.**
+
+    비공개 저장소 주소에 토큰을 붙여 넣는 실수가 가장 흔하다. 그대로 저장하면
+    토큰이 DB·감사 기록·화면에 남는다. 거절 문구에도 입력값을 다시 싣지 않는다.
+    """
+    from .specialist_git import SpecialistGitError, normalize_repository_url
+
+    try:
+        _, owner, repository = normalize_repository_url(url)
+    except SpecialistGitError as exc:
+        raise BotAdminRefused(
+            "저장소 주소는 https://github.com/소유자/저장소 형식이어야 합니다."
+            " 아이디·토큰·쿼리가 붙은 주소는 받지 않습니다."
+        ) from exc
+    return f"https://github.com/{owner}/{repository}"
+
+
+def register_bot(
+    request: Registration,
+    *,
+    actor: Actor,
+    known_developers: set[str],
+    repo: BotRepo | None = None,
+) -> dict:
+    """새 봇을 등록한다. **켜지 않는다.**
+
+    등록은 「이 봇이 있고, 누가 어디서 만든다」 를 적는 것뿐이다. Slack 연결은
+    `save_slack_connection` 의 신원 검사를, Master 호출은 배정·런타임 승인을 따로
+    거친다. 등록과 함께 무언가 켜지면 아무도 확인하지 않은 봇이 답하기 시작한다.
+
+    `known_developers` 는 **활성 콘솔 사용자** 이메일(소문자)이다. 담당 개발자가
+    콘솔에 없으면 그 봇의 배포를 요청할 사람이 없다.
+    """
+    key = request.key.strip().lower()
+    if not BOT_KEY_RE.fullmatch(key):
+        raise BotAdminRefused(
+            "봇 키는 영문 소문자로 시작하고 영문 소문자·숫자·하이픈만 쓸 수 있습니다(2~32자)."
+        )
+    name = request.display_name.strip()
+    if not name or len(name) > MAX_DISPLAY_NAME:
+        raise BotAdminRefused(f"표시 이름은 1~{MAX_DISPLAY_NAME}자로 적어 주세요.")
+    owner_team = request.owner_team.strip()
+    if len(owner_team) > MAX_OWNER_TEAM:
+        raise BotAdminRefused(f"담당 팀은 {MAX_OWNER_TEAM}자 이하로 적어 주세요.")
+    description = request.description.strip()
+    if len(description) > MAX_DESCRIPTION:
+        raise BotAdminRefused(f"설명은 {MAX_DESCRIPTION}자 이하로 적어 주세요.")
+    if request.runtime_kind not in RUNTIME_KINDS:
+        raise BotAdminRefused(f"모르는 실행 형태입니다: {request.runtime_kind}")
+    developer = request.developer_email.strip().lower()
+    if not EMAIL_RE.fullmatch(developer):
+        raise BotAdminRefused("담당 개발자 이메일 형식이 잘못됐습니다.")
+    if developer not in known_developers:
+        raise BotAdminRefused(
+            "담당 개발자는 활성 콘솔 사용자여야 합니다. 콘솔 사용자 관리에서 먼저 등록하세요."
+        )
+    repository_url = _normalize_repository(request.repository_url)
+
+    store = repo or default_repo()
+    workspaces = sorted({w.strip().lower() for w in request.target_workspaces if w.strip()})
+    if not workspaces:
+        raise BotAdminRefused("이 봇을 쓸 워크스페이스를 하나 이상 고르세요.")
+    unknown = sorted(set(workspaces) - set(store.workspace_keys()))
+    if unknown:
+        raise BotAdminRefused(f"없는 워크스페이스입니다: {', '.join(unknown)}")
+
+    independent = request.runtime_kind == "independent"
+    with store.transaction() as tx:
+        if any(str(row["key"]) == key for row in tx.catalog()):
+            raise BotAdminRefused(f"이미 있는 봇 키입니다: {key}")
+        tx.register_bot(
+            {
+                "key": key, "display_name": name, "category": "specialist",
+                "owner_team": owner_team,
+                # 독립 봇만 Slack 에 직접 붙는다. Master 종속 봇은 내부 호출로만.
+                "slack_connectable": independent,
+                "internally_invokable": not independent,
+            },
+            {
+                "bot_key": key, "runtime_kind": request.runtime_kind,
+                "developer_email": developer, "repository_url": repository_url,
+                "repository_private": bool(request.repository_private),
+                "description": description, "target_workspaces": workspaces,
+                "actor": actor.name,
+            },
+        )
+        tx.add_audit({
+            "actor": actor.name, "subject": SUBJECT_REGISTRATION, "workspace": "",
+            "field": f"bot.{key}.registration",
+            "old_value": "",
+            "new_value": (
+                f"{request.runtime_kind} developer={developer} repo={repository_url}"
+                f"{' (private)' if request.repository_private else ''}"
+                f" workspaces={','.join(workspaces)}"
+            ),
+            "reason": actor.reason,
+        })
+    return bot_detail(key, store)
 
 
 # ---------------------------------------------------------------------------

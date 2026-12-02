@@ -54,8 +54,17 @@ CONTRACT_VERSION = "v2"
 MANIFEST_NAME = "tybot-specialist.toml"
 LOCKFILE_NAME = "package-lock.json"
 
-# **첫 구현은 하나뿐이다.** 임의 이미지·Dockerfile·shell entrypoint 를 받지 않는다.
-ALLOWED_RUNTIMES = frozenset({"nodejs22"})
+# 임의 이미지·Dockerfile·shell entrypoint 를 받지 않는다. runtime 은 **우리가 아는 값만**,
+# entrypoint 첫 인자는 그 runtime 의 인터프리터만이다.
+#
+# `python312` (2026-12-02 오너 결정): 독립 실행 서브봇의 기본 언어. 의존성은
+# `requirements.txt` 가 있을 때만 설치하고, 그때는 **모든 줄이 해시 고정**이어야 한다 —
+# 해시 없이 설치하면 승인한 digest 와 다음 빌드가 다른 패키지를 받는다.
+ALLOWED_RUNTIMES = frozenset({"nodejs22", "python312"})
+RUNTIME_INTERPRETER = {"nodejs22": "node", "python312": "python"}
+PYTHON_REQUIREMENTS = "requirements.txt"
+PYTHON_ENTRYPOINT = ("python", "-m", "tybot_bot.server")
+MAX_REQUIREMENTS_BYTES = 256 * 1024
 ALLOWED_NETWORK_PROFILES = frozenset({"none", "anthropic-only"})
 ALLOWED_RELEASE_TYPES = frozenset({"http-service"})
 
@@ -212,15 +221,26 @@ def inspect_zip(content: bytes, filename: str) -> Bundle:
 
         manifest = parse_manifest(archive.read(manifest_info))
 
-        # lockfile 은 **필수**다. 없으면 빌드가 그때그때 다른 것을 설치하고,
-        # 승인한 digest 와 다음 빌드의 digest 가 달라진다.
-        lock = str(root / LOCKFILE_NAME) if str(root) != "." else LOCKFILE_NAME
-        if lock not in seen:
-            raise SourceError(f"{LOCKFILE_NAME} 이 없습니다(`npm ci` 가 필요합니다).")
-        for rival in ("yarn.lock", "pnpm-lock.yaml", "bun.lockb"):
-            candidate = str(root / rival) if str(root) != "." else rival
-            if candidate in seen:
-                raise SourceError(f"첫 구현은 npm 만 지원합니다: {rival}")
+        def _at_root(name: str) -> str:
+            return str(root / name) if str(root) != "." else name
+
+        if manifest.runtime == "python312":
+            requirements = _at_root(PYTHON_REQUIREMENTS)
+            if requirements in seen:
+                info = archive.getinfo(
+                    next(n for n in archive.namelist() if n.rstrip("/") == requirements)
+                )
+                if info.file_size > MAX_REQUIREMENTS_BYTES:
+                    raise SourceError(f"{PYTHON_REQUIREMENTS} 가 너무 큽니다.")
+                check_python_requirements(archive.read(info))
+        else:
+            # lockfile 은 **필수**다. 없으면 빌드가 그때그때 다른 것을 설치하고,
+            # 승인한 digest 와 다음 빌드의 digest 가 달라진다.
+            if _at_root(LOCKFILE_NAME) not in seen:
+                raise SourceError(f"{LOCKFILE_NAME} 이 없습니다(`npm ci` 가 필요합니다).")
+            for rival in ("yarn.lock", "pnpm-lock.yaml", "bun.lockb"):
+                if _at_root(rival) in seen:
+                    raise SourceError(f"첫 구현은 npm 만 지원합니다: {rival}")
 
     return Bundle(
         manifest=manifest,
@@ -272,8 +292,16 @@ def parse_manifest(raw: bytes) -> Manifest:
     ):
         raise SourceError("entrypoint 는 1~8개의 문자열 배열이어야 합니다.")
     # **셸을 거치지 않는다.** 셸을 끼우면 매니페스트 한 줄이 임의 명령이 된다.
-    if entrypoint[0] not in ("node",):
-        raise SourceError("entrypoint 는 `node` 로 시작해야 합니다.")
+    interpreter = RUNTIME_INTERPRETER[runtime]
+    if entrypoint[0] != interpreter:
+        raise SourceError(f"entrypoint 는 `{interpreter}` 로 시작해야 합니다.")
+    # Python 은 **템플릿 서버 하나로 고정**한다. 빌드 helper 가 이 값을 이미지 CMD 로
+    # 박는데, 셸 스크립트가 매니페스트의 배열을 안전하게 옮겨 적을 방법이 없다 —
+    # 고정하면 옮겨 적을 것이 없다. 봇의 일은 `answer.py` 에 쓴다.
+    if runtime == "python312" and list(entrypoint) != list(PYTHON_ENTRYPOINT):
+        raise SourceError(
+            f"Python 봇의 entrypoint 는 {list(PYTHON_ENTRYPOINT)} 로 고정입니다."
+        )
     for arg in entrypoint:
         if any(ch in arg for ch in ";|&`$><\n"):
             raise SourceError(f"entrypoint 인자에 셸 문자가 있습니다: {arg!r}")
@@ -305,6 +333,45 @@ def parse_manifest(raw: bytes) -> Manifest:
 
 
 # --- Git ---------------------------------------------------------------------
+def check_python_requirements(raw: bytes) -> None:
+    """`requirements.txt` 는 **모든 패키지가 버전·해시 고정**이어야 한다.
+
+    `pip install --require-hashes` 가 빌드에서 같은 것을 다시 보지만, 제출 때 먼저
+    말해 주지 않으면 개발자는 빌드 실패 코드 하나만 받고 이유를 모른다.
+    다른 색인(`--index-url`)·파일 참조(`-r`, `-e`, 경로·URL)는 받지 않는다 —
+    검사를 한 겹 건너뛰는 통로다.
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SourceError(f"{PYTHON_REQUIREMENTS} 가 UTF-8 이 아닙니다.") from exc
+    # 줄 이음(\)을 풀어 패키지 하나를 한 줄로 본다.
+    joined = re.sub(r"\\\r?\n", " ", text)
+    for number, line in enumerate(joined.splitlines(), start=1):
+        body = line.split("#", 1)[0].strip()
+        if not body:
+            continue
+        if body.startswith("-"):
+            raise SourceError(
+                f"{PYTHON_REQUIREMENTS} {number}번째 줄: 옵션(`{body.split()[0]}`)은 받지 않습니다."
+            )
+        spec = body.split()[0]
+        # 줄 전체를 본다. `pkg @ https://…` 는 첫 단어만 보면 놓친다.
+        if "://" in body or "/" in spec or "\\" in body or "@" in body:
+            raise SourceError(
+                f"{PYTHON_REQUIREMENTS} {number}번째 줄: 경로·URL 참조는 받지 않습니다."
+            )
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9.+!-]+$", spec):
+            raise SourceError(
+                f"{PYTHON_REQUIREMENTS} {number}번째 줄: `패키지==버전` 으로 고정하세요."
+            )
+        if "--hash=sha256:" not in body:
+            raise SourceError(
+                f"{PYTHON_REQUIREMENTS} {number}번째 줄: `--hash=sha256:...` 가 없습니다"
+                "(`pip-compile --generate-hashes` 로 만듭니다)."
+            )
+
+
 def validate_git_source(repository_url: str, release_ref: str) -> tuple[str, str]:
     """`(정규화한 URL, 태그)`. 공개 HTTPS GitHub 와 **불변 태그**만 받는다.
 

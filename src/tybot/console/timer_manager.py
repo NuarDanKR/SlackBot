@@ -30,6 +30,13 @@ TIMERS = {
             "all-hours-hourly": "하루 종일 매시",
         },
     },
+    "tybot-bot-executor.timer": {
+        "label": "봇 배포 실행기",
+        "description": "콘솔에서 등록한 봇의 제출 버전을 가져와 빌드·시험 실행하고, "
+        "승인된 버전만 서버에서 돌게 맞춥니다. 끄면 제출·배포 요청이 대기에 머뭅니다.",
+        "default": "fixed-1m",
+        "presets": {},
+    },
     "tybot-embedding-index.timer": {
         "label": "임베딩 색인",
         "description": "켜진 워크스페이스의 원문을 30분마다 한 회차씩 벡터 색인에 넣습니다. "

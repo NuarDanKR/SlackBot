@@ -1,0 +1,10 @@
+[Unit]
+Description=TYBot 봇 배포 실행기 (1분마다)
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

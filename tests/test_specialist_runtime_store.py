@@ -171,13 +171,52 @@ def test_build_refuses_an_unknown_runtime(tmp_path):
 @needs_bash
 def test_build_fails_closed_without_a_registry_network(tmp_path):
     """인터넷 전체를 여는 것보다 실패하는 쪽이 맞다."""
-    (tmp_path / "tybot-specialist.toml").write_text('runtime = "nodejs22"\n')
+    (tmp_path / "tybot-specialist.toml").write_text('runtime = "nodejs22"\nversion = "1.0.0"\n')
     (tmp_path / "package-lock.json").write_text("{}")
 
     got = _run(BUILD, "hermes", str(tmp_path), env={"PATH": "/usr/bin:/bin"})
 
     # podman 이 없는 개발 PC 에서도 여기까지는 온다 — 둘 중 하나로 닫힌다.
     assert "dependency-denied" in got.stdout or "podman-missing" in got.stdout
+
+
+@needs_bash
+def test_a_python_build_needs_no_lockfile(tmp_path):
+    """표준 라이브러리만 쓰는 Python 봇은 lockfile 도 의존성 네트워크도 필요 없다."""
+    (tmp_path / "tybot-specialist.toml").write_text('runtime = "python312"\nversion = "1.0.0"\n')
+
+    got = _run(BUILD, "legal", str(tmp_path), env={"PATH": "/usr/bin:/bin"})
+
+    assert "lockfile-missing" not in got.stdout
+    assert "runtime-denied" not in got.stdout
+    assert "dependency-denied" in got.stdout or "podman-missing" in got.stdout \
+        or "workspace-failed" in got.stdout
+
+
+@needs_bash
+def test_a_manifest_without_a_version_is_refused(tmp_path):
+    """승인 버전을 이미지에 싣는다. 없거나 이상하면 빌드하지 않는다."""
+    (tmp_path / "tybot-specialist.toml").write_text('runtime = "python312"\nversion = "x; rm"\n')
+
+    got = _run(BUILD, "legal", str(tmp_path))
+
+    assert "manifest-invalid" in got.stdout
+
+
+def test_a_python_image_runs_the_fixed_server():
+    """매니페스트 배열을 셸에서 옮겨 적지 않는다 — 고정 CMD 만 쓴다."""
+    script = BUILD.read_text(encoding="utf-8")
+
+    assert 'CMD ["python", "-m", "tybot_bot.server"]' in script
+    assert "TYBOT_BOT_VERSION=$VERSION" in script
+
+
+def test_python_dependencies_are_hash_pinned_wheels_only():
+    """sdist 는 설치하면서 setup.py 를 실행한다 — `npm ci` 의 lifecycle script 자리다."""
+    script = BUILD.read_text(encoding="utf-8")
+
+    assert "--require-hashes" in script
+    assert "--only-binary=:all:" in script
 
 
 def test_the_builder_mounts_no_credentials():

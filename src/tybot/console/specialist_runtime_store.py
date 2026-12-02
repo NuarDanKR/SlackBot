@@ -151,12 +151,19 @@ def create_source(
     return new_id
 
 
-def set_source_status(source_id: int, status: str, *, error_code: str = "") -> None:
+def set_source_status(
+    source_id: int, status: str, *, error_code: str = "", source_commit: str = "",
+) -> None:
+    """제출물 상태. 커밋은 **가져온 쪽이 확인한 SHA** 만 적는다(비우면 그대로 둔다)."""
     if status not in SOURCE_STATES:
         raise RuntimeStoreError(f"알 수 없는 제출물 상태: {status}")
+    if source_commit and not re.fullmatch(r"[0-9a-f]{40}", source_commit):
+        raise RuntimeStoreError("커밋 SHA 형식이 올바르지 않습니다.")
     _execute(
-        "UPDATE specialist_source SET status = %s, error_code = %s WHERE id = %s",
-        (status, error_code[:80], source_id),
+        "UPDATE specialist_source SET status = %s, error_code = %s,"
+        "       source_commit = CASE WHEN %s = '' THEN source_commit ELSE %s END"
+        " WHERE id = %s",
+        (status, error_code[:80], source_commit, source_commit, source_id),
     )
 
 
@@ -236,6 +243,20 @@ def get_build(build_id: int) -> dict | None:
          WHERE b.id = %s
         """,
         (build_id,),
+    )
+
+
+def list_builds(specialist: str, limit: int = 50) -> list[dict]:
+    """한 봇의 빌드 기록. **검역 경로는 고르지 않는다** — 화면으로 나갈 값이 아니다."""
+    return _query(
+        """
+        SELECT b.id, b.source_id, b.runtime, b.status, b.image_digest, b.error_code,
+               b.started_at, b.finished_at, s.release_ref
+          FROM specialist_build b JOIN specialist_source s ON s.id = b.source_id
+         WHERE s.specialist = %s
+         ORDER BY b.started_at DESC LIMIT %s
+        """,
+        (specialist, limit),
     )
 
 
