@@ -155,7 +155,8 @@ def test_routes_are_registered():
     paths = {(m, r.path) for r in user_access_router.routes for m in r.methods}
     assert paths >= {("GET", "/api/people"), ("GET", "/api/bot-access"),
                      ("GET", "/api/bot-access/check"), ("POST", "/api/bot-access"),
-                     ("POST", "/api/bot-access/{grant_id}/revoke")}
+                     ("POST", "/api/bot-access/{grant_id}/revoke"),
+                     ("PUT", "/api/people/{emp_no}/console-role")}
 
 
 def _endpoints(audit):
@@ -184,7 +185,7 @@ def _user(role):
 def test_non_admin_is_refused_everywhere(role):
     from fastapi import HTTPException
 
-    from tybot.console.user_access_routes import GrantBody, RevokeBody
+    from tybot.console.user_access_routes import ConsoleRoleBody, GrantBody, RevokeBody
 
     ep = _endpoints(lambda **kw: None)
     calls = [
@@ -197,6 +198,8 @@ def test_non_admin_is_refused_everywhere(role):
             GrantBody(bot="vipbot", empNo="1", reason="r"), object(), user=_user(role)),
         lambda: ep[("POST", "/api/bot-access/{grant_id}/revoke")](
             1, RevokeBody(reason="r"), object(), user=_user(role)),
+        lambda: ep[("PUT", "/api/people/{emp_no}/console-role")](
+            "1", ConsoleRoleBody(role="developer"), object(), user=_user(role)),
     ]
     for call in calls:
         with pytest.raises(HTTPException) as info:
@@ -226,6 +229,39 @@ def test_grant_is_audited_and_errors_map_to_status(monkeypatch):
             5, RevokeBody(reason="r"), object(), user=_user("admin"))
     assert info.value.status_code == 409 and info.value.detail == "already_revoked"
     assert len(audits) == 1                       # 실패는 감사에 「성공」 으로 남기지 않는다
+
+
+def test_slack_person_role_change_is_audited_and_reloads_accounts(monkeypatch):
+    from tybot.console import account_store
+    from tybot.console import user_access_routes as routes
+
+    audits = []
+    reloads = []
+    from tybot.console import app as console_app
+
+    router = routes.build_router(
+        current_user=console_app.current_user,
+        require_admin=console_app._require_admin,
+        check_write_request=lambda request: None,
+        audit_event=lambda **kw: audits.append(kw),
+        reload_accounts=lambda: reloads.append(True),
+    )
+    ep = {(next(iter(r.methods)), r.path): r.endpoint for r in router.routes}
+    result = {"email": "staff@ty.co.kr", "empNo": "S1", "name": "최사원",
+              "role": "developer", "created": False, "workspaces": ["tyit"]}
+    monkeypatch.setattr(account_store, "set_employee_role", lambda **kw: result)
+
+    got = ep[("PUT", "/api/people/{emp_no}/console-role")](
+        "S1", routes.ConsoleRoleBody(role="developer"), object(), user=_user("admin")
+    )
+
+    assert got is result and reloads == [True]
+    assert audits == [{
+        "actor": "who@ty.co.kr", "category": "console-user", "action": "role-change",
+        "target_type": "console-user", "target_id": "staff@ty.co.kr",
+        "outcome": "succeeded",
+        "metadata": {"emp_no": "S1", "role": "developer", "created": False},
+    }]
 
 
 @pytest.mark.parametrize("role", ["guest", "developer"])
