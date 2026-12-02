@@ -123,7 +123,7 @@ def test_status_never_returns_digest_text():
 
 
 def test_the_menu_and_route_exist():
-    from pathlib import Path
+    from console_web_path import console_src_or_skip
 
-    app_tsx = (Path(__file__).resolve().parents[1] / "console-web/src/App.tsx").read_text(encoding="utf-8")
+    app_tsx = (console_src_or_skip() / "App.tsx").read_text(encoding="utf-8")
     assert "'/manage/channel-digest'" in app_tsx and "<ChannelDigestPage" in app_tsx

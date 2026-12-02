@@ -75,7 +75,9 @@ def _recorded_codes() -> set[str]:
 def test_the_console_names_every_code_the_recorder_can_write():
     codes = _recorded_codes()
     assert codes == {"exhaustive", "index", "scan_no_index", "scan_index_empty"}
-    page = (ROOT / "console-web/src/pages/AnswerRecords.tsx").read_text(encoding="utf-8")
+    from console_web_path import console_src_or_skip
+
+    page = (console_src_or_skip() / "pages/AnswerRecords.tsx").read_text(encoding="utf-8")
     block = page[page.index("SEARCH_PATH_LABEL") :]
     block = block[: block.index("}")]
     named = set(re.findall(r"^\s*([a-z_]+):", block, flags=re.MULTILINE))
