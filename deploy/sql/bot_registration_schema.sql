@@ -56,11 +56,34 @@ CREATE TABLE IF NOT EXISTS bot_registration (
 COMMENT ON TABLE bot_registration IS
     '봇 등록(개발자·저장소·실행 형태). 정체성은 bot_catalog, 런타임은 specialist_* 가 정본.';
 
+-- ---------------------------------------------------------------------------
+-- 비공개 저장소 읽기 열쇠 (2단계, 2026-12-02)
+-- ---------------------------------------------------------------------------
+-- 서버가 키 쌍을 **직접 만든다.** 사람이 개인 토큰이나 키를 붙여 넣게 하면 그 값이
+-- 화면·클립보드·메신저를 거친다. 공개 키만 화면에 나가고, 개발자는 그것을 GitHub
+-- 저장소의 Deploy key(읽기 전용)로 등록한다.
+--
+-- 개인 키는 Fernet 암호문으로만 둔다. **복호화 API 를 만들지 않는다** — 읽는 쪽은
+-- 3단계의 빌드 실행기(root helper)뿐이다. 교체하면 행을 덮는다(이전 공개 키는
+-- GitHub 에서 지우라고 화면이 말한다). 감사 기록에는 지문만 남는다.
+CREATE TABLE IF NOT EXISTS bot_repository_key (
+    bot_key            text PRIMARY KEY REFERENCES bot_registration(bot_key),
+    public_key         text NOT NULL CHECK (public_key ~ '^ssh-ed25519 [A-Za-z0-9+/=]+( .*)?$'),
+    fingerprint        text NOT NULL CHECK (fingerprint ~ '^SHA256:[A-Za-z0-9+/]+$'),
+    private_ciphertext bytea NOT NULL,
+    created_by         text NOT NULL CHECK (btrim(created_by) <> ''),
+    created_at         timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE bot_repository_key IS
+    '비공개 저장소 읽기 열쇠. 개인 키는 암호문만. 콘솔에는 공개 키와 지문만 나간다.';
+
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
-        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON TABLE bot_registration TO tyslackai';
-        EXECUTE 'REVOKE DELETE ON TABLE bot_registration FROM tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON TABLE bot_registration, bot_repository_key'
+                ' TO tyslackai';
+        EXECUTE 'REVOKE DELETE ON TABLE bot_registration, bot_repository_key FROM tyslackai';
     END IF;
 END
 $$;

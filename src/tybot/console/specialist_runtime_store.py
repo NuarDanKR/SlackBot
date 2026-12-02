@@ -239,6 +239,20 @@ def get_build(build_id: int) -> dict | None:
     )
 
 
+def list_builds(specialist: str, limit: int = 50) -> list[dict]:
+    """한 봇의 빌드 기록. **검역 경로는 고르지 않는다** — 화면으로 나갈 값이 아니다."""
+    return _query(
+        """
+        SELECT b.id, b.source_id, b.runtime, b.status, b.image_digest, b.error_code,
+               b.started_at, b.finished_at, s.release_ref
+          FROM specialist_build b JOIN specialist_source s ON s.id = b.source_id
+         WHERE s.specialist = %s
+         ORDER BY b.started_at DESC LIMIT %s
+        """,
+        (specialist, limit),
+    )
+
+
 # --- 배포 ---------------------------------------------------------------------
 def create_deployment(*, specialist: str, build_id: int, deployed_by: str) -> int:
     """후보를 `standby` 로 만든다. **바로 active 로 가지 않는다** — smoke 가 남았다."""

@@ -387,3 +387,61 @@ def test_the_module_never_extracts_or_executes():
 
     for leaked in ("extractall", "extract(", "subprocess", "os.system", "eval(", "exec("):
         assert leaked not in source, f"검역이 {leaked} 를 쓴다"
+
+
+# --- Python 런타임 (2026-12-02 오너 결정) ---------------------------------------
+PY_MANIFEST = (
+    MANIFEST.replace('runtime = "nodejs22"', 'runtime = "python312"')
+    .replace('entrypoint = ["node", "dist/server.js"]', 'entrypoint = ["python", "-m", "tybot_bot.server"]')
+)
+PIN = "requests==2.32.3 --hash=sha256:" + "a" * 64
+
+
+def _py_bundle(**extra) -> bytes:
+    files = {"tybot-specialist.toml": PY_MANIFEST, "service/src/tybot_bot/server.py": "pass"}
+    files.update(extra)
+    return _zip(files)
+
+
+def test_a_python_bundle_without_dependencies_passes():
+    """의존성이 없으면 lockfile 도 필요 없다. 표준 라이브러리만 쓰는 뼈대가 그렇다."""
+    got = src.inspect_zip(_py_bundle(), "bot.zip")
+
+    assert got.manifest.runtime == "python312"
+
+
+def test_hash_pinned_requirements_pass():
+    src.inspect_zip(_py_bundle(**{"requirements.txt": PIN + "\n# 주석\n"}), "bot.zip")
+
+
+def test_line_continuations_are_read_as_one_requirement():
+    pinned = "requests==2.32.3 " + chr(92) + "\n    --hash=sha256:" + "b" * 64 + "\n"
+    src.inspect_zip(_py_bundle(**{"requirements.txt": pinned}), "bot.zip")
+
+
+@pytest.mark.parametrize(("line", "why"), [
+    ("requests==2.32.3", "--hash"),
+    ("requests>=2.0 --hash=sha256:" + "a" * 64, "고정"),
+    ("--index-url https://evil.example/simple", "옵션"),
+    ("-r other.txt", "옵션"),
+    ("-e .", "옵션"),
+    ("git+https://github.com/x/y --hash=sha256:" + "a" * 64, "경로"),
+    ("./local.whl --hash=sha256:" + "a" * 64, "경로"),
+    ("pkg @ https://evil.example/p.whl", "경로"),
+])
+def test_loose_requirements_are_refused(line, why):
+    """해시 없이 설치하면 승인한 digest 와 다음 빌드가 다른 패키지를 받는다."""
+    with pytest.raises(src.SourceError, match=why):
+        src.inspect_zip(_py_bundle(**{"requirements.txt": line + "\n"}), "bot.zip")
+
+
+def test_a_python_runtime_must_start_with_python():
+    bad = PY_MANIFEST.replace('["python", "-m", "tybot_bot.server"]', '["node", "x.js"]')
+
+    with pytest.raises(src.SourceError, match="`python`"):
+        src.inspect_zip(_zip({"tybot-specialist.toml": bad}), "bot.zip")
+
+
+def test_a_node_runtime_still_needs_its_lockfile():
+    with pytest.raises(src.SourceError, match=r"package-lock\.json"):
+        src.inspect_zip(_zip({"tybot-specialist.toml": MANIFEST, "a.js": "1"}), "bot.zip")

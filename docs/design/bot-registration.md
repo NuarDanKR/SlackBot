@@ -47,8 +47,20 @@ SQL 재적용뿐이라, 봇 하나 늘리는 데 서버 작업자가 필요하�
 
 1. **등록** (이번) — `bot_registration` 표, `POST /api/bots`, `GET /api/bot-developers`,
    콘솔 「봇 추가」
-2. **버전 제출·빌드 상태** — 기존 `/api/specialist-runtime/sources/git` 을 화면에 붙인다.
-   비공개 저장소 읽기 열쇠(deploy key) 보관, Python 빌드 이미지 추가
+2. **버전 제출·빌드 상태** (구현, `bot_versions.py`)
+   - `POST /api/bots/{key}/versions` — **태그만** 받는다. 주소는 등록한 것을 쓴다(제출 때
+     주소를 받으면 승인한 저장소와 빌드하는 저장소가 갈린다). 움직이는 ref·같은 태그 재제출 거절.
+     결과는 `specialist_source` 한 행(`uploaded`)뿐이다
+   - 권한: **관리자, 또는 그 봇의 담당 개발자.** 개발자는 콘솔에서 「내 봇」(`GET /api/my-bots`)을 본다
+   - 비공개 저장소 읽기 열쇠: `POST /api/bots/{key}/deploy-key` — 서버가 ed25519 키 쌍을
+     만들고 **공개 키만** 돌려준다. 개인 키는 Fernet 암호문(`bot_repository_key`), 복호화
+     API 없음. 개발자는 공개 키를 GitHub Deploy key(읽기 전용)로 등록한다. 열쇠 없이는
+     비공개 저장소 버전을 받지 않는다
+   - Python 런타임 `python312`: entrypoint 는 `python` 으로 시작. 의존성은 `requirements.txt`
+     가 있을 때만, **모든 줄이 `==` + `--hash`**. 빌드는 `pip --require-hashes
+     --only-binary=:all:`(wheel 만 — sdist 는 설치 중 코드를 실행한다), PyPI 전용 네트워크
+     `TYBOT_PYPI_NETWORK`. 의존성이 없으면 네트워크를 열지 않는다
+   - 화면은 `executorReady=false` 동안 「제출해도 아직 빌드·실행되지 않는다」 를 맨 위에 말한다
 3. **실행 배선** — 콘솔은 요청 파일만 쓰고, path 유닛이 root helper
    (`tybot-specialist-build`·`-deploy`)를 부른다. 기존 배포(`deploy-request.json`)와 같은
    모양. 요청자 ≠ 승인자, 잠금, 쿨다운, 감사 기록. 독립 봇 Slack 토큰은 봇별 SECURITY

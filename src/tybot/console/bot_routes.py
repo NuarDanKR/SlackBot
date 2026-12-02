@@ -36,7 +36,13 @@ from pydantic import BaseModel, Field
 
 from ..managed_env import request_restart
 from . import bot_admin
-from .app import _audit_event, _check_write_request, _require_admin, current_user
+from .app import (
+    _audit_event,
+    _check_write_request,
+    _require_admin,
+    _require_developer,
+    current_user,
+)
 from .auth import ConsoleUser
 from .workspace_store import WorkspaceStoreError
 
@@ -174,6 +180,104 @@ def post_bot(body: RegistrationBody, request: Request, user: User) -> dict:
         metadata={"reason": body.reason, "runtimeKind": body.runtimeKind},
     )
     return detail
+
+
+# ---------------------------------------------------------------------------
+# 2단계 — 버전 제출 · 읽기 열쇠 (관리자 또는 그 봇의 담당 개발자)
+# ---------------------------------------------------------------------------
+
+class VersionBody(BaseModel):
+    releaseRef: str = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=1)
+
+
+class ReasonBody(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+def _viewer(user: ConsoleUser):
+    from . import bot_versions
+
+    _require_developer(user)
+    return bot_versions.Viewer(email=user.email, is_admin=user.is_admin)
+
+
+def _version_call(fn):
+    """버전 API 의 거절을 HTTP 로. 권한은 403, 판단 거절은 422, 저장소는 503."""
+    from . import specialist_runtime_store
+
+    try:
+        return fn()
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except bot_admin.BotAdminRefused as exc:
+        status = 404 if "등록한 봇이 아닙니다" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except (WorkspaceStoreError, specialist_runtime_store.RuntimeStoreError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/api/my-bots")
+def get_my_bots(user: User) -> dict:
+    """내가 담당 개발자인 봇. 개발자는 봇 목록(관리자 전용) 대신 이것을 본다."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    return {"bots": _version_call(lambda: bot_versions.my_bots(viewer, bot_versions.default_repo()))}
+
+
+@router.get("/api/bots/{bot_key}/versions")
+def get_bot_versions(bot_key: str, user: User) -> dict:
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    key = bot_key.strip().lower()
+    return _version_call(
+        lambda: bot_versions.versions(key, viewer=viewer, repo=bot_versions.default_repo())
+    )
+
+
+@router.post("/api/bots/{bot_key}/versions")
+def post_bot_version(bot_key: str, body: VersionBody, request: Request, user: User) -> dict:
+    """태그 하나를 제출한다. **가져오지도 빌드하지도 않는다**(3단계)."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.submit_version(
+        key, body.releaseRef.strip(), viewer=viewer, actor=actor,
+        repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_version_submit",
+        target_type="specialist-source", target_id=str(result["sourceId"]), workspace="",
+        outcome="requested", metadata={"bot": key, "releaseRef": result["releaseRef"]},
+    )
+    return result
+
+
+@router.post("/api/bots/{bot_key}/deploy-key")
+def post_bot_deploy_key(bot_key: str, body: ReasonBody, request: Request, user: User) -> dict:
+    """비공개 저장소 읽기 열쇠를 만들거나 바꾼다. **공개 키만 돌려준다.**"""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.issue_deploy_key(
+        key, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_deploy_key",
+        target_type="bot_repository_key", target_id=key, workspace="",
+        outcome="succeeded",
+        metadata={"fingerprint": result["deployKey"]["fingerprint"],
+                  "replaced": result["replacedFingerprint"]},
+    )
+    return result
 
 
 @router.get("/api/bots/{bot_key}")

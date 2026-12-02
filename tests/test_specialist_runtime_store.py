@@ -180,6 +180,27 @@ def test_build_fails_closed_without_a_registry_network(tmp_path):
     assert "dependency-denied" in got.stdout or "podman-missing" in got.stdout
 
 
+@needs_bash
+def test_a_python_build_needs_no_lockfile(tmp_path):
+    """표준 라이브러리만 쓰는 Python 봇은 lockfile 도 의존성 네트워크도 필요 없다."""
+    (tmp_path / "tybot-specialist.toml").write_text('runtime = "python312"\n')
+
+    got = _run(BUILD, "legal", str(tmp_path), env={"PATH": "/usr/bin:/bin"})
+
+    assert "lockfile-missing" not in got.stdout
+    assert "runtime-denied" not in got.stdout
+    assert "dependency-denied" in got.stdout or "podman-missing" in got.stdout \
+        or "workspace-failed" in got.stdout
+
+
+def test_python_dependencies_are_hash_pinned_wheels_only():
+    """sdist 는 설치하면서 setup.py 를 실행한다 — `npm ci` 의 lifecycle script 자리다."""
+    script = BUILD.read_text(encoding="utf-8")
+
+    assert "--require-hashes" in script
+    assert "--only-binary=:all:" in script
+
+
 def test_the_builder_mounts_no_credentials():
     """빌드는 임의 코드 실행이다. /etc/tybot·아카이브·DB·Podman 소켓이 붙으면
     업로드한 사람이 우리 프로세스의 권한을 그대로 갖는다."""
