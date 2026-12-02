@@ -23,6 +23,8 @@ class FakeBotRepo:
         self.specialist_rows: list[dict] = []
         self.legacy_rows: list[dict] = []
         self.audit_rows: list[dict] = []
+        self.registration_rows: list[dict] = []
+        self.workspace_rows: set[str] = {"archi", "civil", "invest", "mgmt", "pilot", "tyit"}
         self.saved_connections: list[dict] = []
         self.locked: list[str] = []
         self.transaction_count = 0
@@ -89,6 +91,7 @@ class FakeBotRepo:
     def transaction(self):
         before = deepcopy((
             self.connection_rows, self.secret_rows, self.route_rows, self.audit_rows,
+            self.catalog_rows, self.registration_rows,
         ))
         self.transaction_count += 1
         try:
@@ -96,6 +99,7 @@ class FakeBotRepo:
         except Exception:
             (
                 self.connection_rows, self.secret_rows, self.route_rows, self.audit_rows,
+                self.catalog_rows, self.registration_rows,
             ) = before
             raise
 
@@ -253,3 +257,20 @@ class FakeBotRepo:
 
     def add_audit(self, row: dict) -> None:
         self.audit_rows.append(dict(row))
+
+    # -- 등록 -----------------------------------------------------------
+    def registrations(self) -> list[dict]:
+        return [dict(row) for row in self.registration_rows]
+
+    def workspace_keys(self) -> list[str]:
+        return sorted(self.workspace_rows)
+
+    def register_bot(self, catalog_row: dict, registration_row: dict) -> None:
+        if any(row["key"] == catalog_row["key"] for row in self.catalog_rows):
+            raise AssertionError("PRIMARY KEY 충돌 — 판단이 먼저 막았어야 한다")
+        self.catalog_rows.append({**catalog_row, "state": "active"})
+        row = dict(registration_row)
+        actor = row.pop("actor")
+        self.registration_rows.append({
+            **row, "registered_by": actor, "updated_by": actor, "registered_at": None,
+        })

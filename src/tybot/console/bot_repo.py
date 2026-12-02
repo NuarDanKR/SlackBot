@@ -27,13 +27,18 @@ from .workspace_store import _connect
 
 #: 변경 이력 화면이 걷는 주어들. 연결·라우트·옛 서비스가 한 줄기로 보여야
 #: 「언제 무엇으로 옮겼나」 를 한 화면에서 읽는다.
-AUDIT_SUBJECTS = ("bot_connection", "specialist_route", "workspace_service")
+AUDIT_SUBJECTS = (
+    "bot_connection", "specialist_route", "workspace_service", "bot_registration",
+)
 
 
 class BotRepo(Protocol):
     """저장소가 할 수 있는 일. 시험은 이걸 흉내 낸다."""
 
     def catalog(self) -> list[dict]: ...
+    def registrations(self) -> list[dict]: ...
+    def workspace_keys(self) -> list[str]: ...
+    def register_bot(self, catalog_row: dict, registration_row: dict) -> None: ...
     def connections(self, workspace: str = "") -> list[dict]: ...
     def connection(self, workspace: str, bot_key: str) -> dict | None: ...
     def save_connection(self, row: dict) -> int: ...
@@ -98,6 +103,56 @@ class PostgresBotRepo:
                 """
             )
             return [dict(row) for row in cur.fetchall()]
+
+    # -- 등록 -----------------------------------------------------------
+    def registrations(self) -> list[dict]:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                SELECT bot_key, runtime_kind, developer_email, repository_url,
+                       repository_private, description, target_workspaces,
+                       registered_by, registered_at, updated_by, updated_at
+                  FROM bot_registration
+                 ORDER BY bot_key
+                """
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    def workspace_keys(self) -> list[str]:
+        with self._cursor() as cur:
+            cur.execute("SELECT key FROM workspace ORDER BY key")
+            return [str(row["key"]) for row in cur.fetchall()]
+
+    def register_bot(self, catalog_row: dict, registration_row: dict) -> None:
+        """정체성과 등록을 **같은 트랜잭션**으로 넣는다.
+
+        이미 있는 key 면 아무것도 덮지 않는다 — `ON CONFLICT DO NOTHING` 으로
+        조용히 넘기면 화면은 「등록됐다」 고 말하는데 실제로는 남의 봇이 남는다.
+        중복 판단은 `bot_admin` 이 먼저 하고, 경합은 PRIMARY KEY 가 막는다.
+        """
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO bot_catalog
+                    (key, display_name, category, owner_team,
+                     slack_connectable, internally_invokable)
+                VALUES (%(key)s, %(display_name)s, %(category)s, %(owner_team)s,
+                        %(slack_connectable)s, %(internally_invokable)s)
+                """,
+                catalog_row,
+            )
+            cur.execute(
+                """
+                INSERT INTO bot_registration
+                    (bot_key, runtime_kind, developer_email, repository_url,
+                     repository_private, description, target_workspaces,
+                     registered_by, updated_by)
+                VALUES (%(bot_key)s, %(runtime_kind)s, %(developer_email)s,
+                        %(repository_url)s, %(repository_private)s, %(description)s,
+                        %(target_workspaces)s, %(actor)s, %(actor)s)
+                """,
+                registration_row,
+            )
 
     # -- Slack 연결 -----------------------------------------------------
     def connections(self, workspace: str = "") -> list[dict]:

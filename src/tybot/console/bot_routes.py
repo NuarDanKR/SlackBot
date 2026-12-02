@@ -80,6 +80,19 @@ class ManifestAttestationBody(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class RegistrationBody(BaseModel):
+    key: str = Field(min_length=2, max_length=32)
+    displayName: str = Field(min_length=1, max_length=60)
+    runtimeKind: Literal["master_dependent", "independent"]
+    developerEmail: str = Field(min_length=3, max_length=200)
+    repositoryUrl: str = Field(min_length=1, max_length=300)
+    repositoryPrivate: bool = False
+    targetWorkspaces: list[str] = Field(min_length=1, max_length=50)
+    ownerTeam: str = Field(default="", max_length=60)
+    description: str = Field(default="", max_length=500)
+    reason: str = Field(min_length=1)
+
+
 class RouteBody(BaseModel):
     mode: Literal["disabled", "shadow", "active"]
     fallbackBotKey: str = "master"
@@ -98,6 +111,69 @@ def get_bots(user: User) -> dict:
         return bot_admin.bots()
     except WorkspaceStoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _active_developers() -> list[dict]:
+    """담당 개발자로 고를 수 있는 사람 — **활성 콘솔 사용자**.
+
+    게스트도 넣는다. 역할은 봇 담당과 별개이고, 개발자 역할을 주는 일은
+    콘솔 사용자 관리의 몫이다.
+    """
+    from .account_store import AccountStoreError, list_users
+
+    try:
+        rows = list_users()
+    except AccountStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return [
+        {"email": str(row["email"]).lower(), "name": row.get("name") or "",
+         "role": row.get("role") or ""}
+        for row in rows if row.get("active")
+    ]
+
+
+@router.get("/api/bot-developers")
+def get_bot_developers(user: User) -> dict:
+    """봇 추가 화면의 담당 개발자 목록. 이메일·이름·역할만 나간다."""
+    _require_admin(user)
+    return {"developers": _active_developers()}
+
+
+@router.post("/api/bots")
+def post_bot(body: RegistrationBody, request: Request, user: User) -> dict:
+    """새 봇을 **등록만** 한다. 연결·배포는 켜지 않는다.
+
+    Slack 연결은 워크스페이스 연결 탭의 신원 검사를, Master 호출은 배정·런타임
+    승인을 따로 거친다.
+    """
+    _require_admin(user)
+    _check_write_request(request)
+    actor = _actor(user, body.reason)
+    known = {row["email"] for row in _active_developers()}
+    try:
+        detail = bot_admin.register_bot(
+            bot_admin.Registration(
+                key=body.key, display_name=body.displayName,
+                runtime_kind=body.runtimeKind, developer_email=body.developerEmail,
+                repository_url=body.repositoryUrl,
+                repository_private=body.repositoryPrivate,
+                target_workspaces=tuple(body.targetWorkspaces),
+                owner_team=body.ownerTeam, description=body.description,
+            ),
+            actor=actor, known_developers=known,
+        )
+    except bot_admin.BotAdminRefused as exc:
+        status = 409 if "이미 있는 봇 키" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except WorkspaceStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    _audit_event(
+        actor=user.email, category="workspace", action="bot_registration",
+        target_type="bot_catalog", target_id=detail["key"], workspace="",
+        outcome="succeeded",
+        metadata={"reason": body.reason, "runtimeKind": body.runtimeKind},
+    )
+    return detail
 
 
 @router.get("/api/bots/{bot_key}")
