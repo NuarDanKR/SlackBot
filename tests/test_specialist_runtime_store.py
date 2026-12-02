@@ -9,6 +9,7 @@ DB 를 부르는 부분은 여기서 돌리지 않는다(운영 DB 를 만지게
 실제 Podman 격리·빌드 파이프라인은 Rocky staging 통합 테스트 몫이다
 (`docs/verification/specialist-runtime-v2-checklist.md`).
 """
+
 from __future__ import annotations
 
 import shutil
@@ -39,8 +40,12 @@ def _run(script: Path, *args: str, env: dict[str, str] | None = None):
     # 인코딩을 명시한다 — 기본 로캘로 읽으면 한글 오류 문구가 None 이 된다.
     return subprocess.run(
         [BASH, str(script), *args],
-        capture_output=True, timeout=60, check=False,
-        encoding="utf-8", errors="replace", env=env,
+        capture_output=True,
+        timeout=60,
+        check=False,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
     )
 
 
@@ -182,15 +187,32 @@ def test_build_fails_closed_without_a_registry_network(tmp_path):
 
 @needs_bash
 def test_a_python_build_needs_no_lockfile(tmp_path):
-    """표준 라이브러리만 쓰는 Python 봇은 lockfile 도 의존성 네트워크도 필요 없다."""
+    """Python 봇은 package-lock.json 없이 제출물 검사를 지난다.
+
+    requirements.txt 를 두어 **컨테이너 단계 전에** 닫히게 한다. 표준 라이브러리만
+    쓰는 소스로 돌리면, root 로 테스트하고 podman 이 있는 서버(배포 테스트)에서는
+    실제 빌드 컨테이너가 떠서 결과가 환경마다 달라진다(2026-12-02 배포 중단).
+    """
     (tmp_path / "tybot-specialist.toml").write_text('runtime = "python312"\nversion = "1.0.0"\n')
+    (tmp_path / "requirements.txt").write_text("")
 
     got = _run(BUILD, "legal", str(tmp_path), env={"PATH": "/usr/bin:/bin"})
 
     assert "lockfile-missing" not in got.stdout
     assert "runtime-denied" not in got.stdout
-    assert "dependency-denied" in got.stdout or "podman-missing" in got.stdout \
-        or "workspace-failed" in got.stdout
+    # PyPI 네트워크 승인이 없으니 작업공간·컨테이너 전에 닫힌다.
+    assert "dependency-denied" in got.stdout or "podman-missing" in got.stdout
+
+
+def test_a_stdlib_python_build_asks_for_no_network():
+    """의존성 네트워크는 requirements.txt 가 있을 때만 요구한다 — 실행하지 않고 본다."""
+    script = BUILD.read_text(encoding="utf-8")
+
+    assert 'if [[ "$RUNTIME" == "python312" && -f "$SRC/requirements.txt" ]]; then' in script
+    assert (
+        'elif ((HAS_PY_DEPS)); then\n  [[ -n "$PYPI_NETWORK" ]] || die "dependency-denied"'
+        in script
+    )
 
 
 @needs_bash
@@ -225,12 +247,18 @@ def test_the_builder_mounts_no_credentials():
     # **주석은 빼고 본다.** 주석에는 "무엇을 마운트하지 않는지" 가 적혀 있고,
     # 그것까지 금지어로 세면 이유를 적을수록 테스트가 깨진다.
     code = chr(10).join(
-        line for line in BUILD.read_text(encoding="utf-8").splitlines()
+        line
+        for line in BUILD.read_text(encoding="utf-8").splitlines()
         if not line.lstrip().startswith("#")
     )
 
-    for forbidden in ("/etc/tybot", "/var/lib/tybot/archive", "podman.sock",
-                      "/var/run/postgresql", ".ssh"):
+    for forbidden in (
+        "/etc/tybot",
+        "/var/lib/tybot/archive",
+        "podman.sock",
+        "/var/run/postgresql",
+        ".ssh",
+    ):
         assert forbidden not in code, forbidden
 
 
@@ -254,7 +282,7 @@ def test_the_builder_never_accepts_a_dockerfile():
 
     assert "Containerfile" in script, "우리가 쓴 것을 써야 한다"
     assert "$SRC/Dockerfile" not in script
-    assert "--file \"$SRC" not in script
+    assert '--file "$SRC' not in script
 
 
 def test_the_candidate_tag_is_removed():
@@ -274,12 +302,15 @@ def test_deploy_refuses_unknown_actions(action):
 
 
 @needs_bash
-@pytest.mark.parametrize("digest", [
-    "latest",
-    "sha256:short",
-    "sha256:" + "g" * 64,
-    "; rm -rf /",
-])
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "latest",
+        "sha256:short",
+        "sha256:" + "g" * 64,
+        "; rm -rf /",
+    ],
+)
 def test_deploy_refuses_a_bad_digest(digest):
     """태그는 움직인다. 움직이는 것을 배포하면 승인한 것과 도는 것이 갈린다."""
     got = _run(DEPLOY, "stage", "hermes", digest)
@@ -298,7 +329,7 @@ def test_deploy_refuses_a_bad_key():
 def test_staging_never_touches_the_running_deployment():
     """후보 실패가 현재 active 를 내리면, 새 버전을 시험할 때마다 서비스가 끊긴다."""
     script = DEPLOY.read_text(encoding="utf-8")
-    stage = script[script.index("stage)"):script.index("activate)")]
+    stage = script[script.index("stage)") : script.index("activate)")]
 
     assert "기존 배포를 유지" in stage
     assert "smoke" in stage
@@ -307,7 +338,7 @@ def test_staging_never_touches_the_running_deployment():
 def test_disable_says_the_db_already_closed_routing():
     """컨테이너 정리를 먼저 하면 그것이 실패했을 때 라우팅이 열린 채 남는다."""
     script = DEPLOY.read_text(encoding="utf-8")
-    disable = script[script.index("disable)"):script.index("rollback)")]
+    disable = script[script.index("disable)") : script.index("rollback)")]
 
     assert "DB 는 이미" in disable
 
@@ -335,7 +366,7 @@ def test_both_helpers_are_installed_as_root():
     install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
 
     for name in ("tybot-specialist-build", "tybot-specialist-deploy"):
-        assert f"-o root -g root -m 0755 \"$APP_DIR/deploy/{name}\"" in install, name
+        assert f'-o root -g root -m 0755 "$APP_DIR/deploy/{name}"' in install, name
 
 
 # --- 코드가 아는 값을 DB 가 거부하면 안 된다 (2026-09-11) --------------------
@@ -345,12 +376,8 @@ def test_the_schema_allows_every_execution_mode_the_code_knows():
     스키마를 안 올린 설치에서 나는 일이고, 오류 문구는 「제약 위반」 이라
     **무엇을 적용해야 하는지 말해 주지 않는다.** 목록이 갈리는 것을 여기서 막는다.
     """
-    sql = (ROOT / "deploy" / "sql" / "specialist_runtime_schema.sql").read_text(
-        encoding="utf-8"
-    )
-    line = next(
-        row for row in sql.splitlines() if "execution_mode IN" in row
-    )
+    sql = (ROOT / "deploy" / "sql" / "specialist_runtime_schema.sql").read_text(encoding="utf-8")
+    line = next(row for row in sql.splitlines() if "execution_mode IN" in row)
 
     for mode in store.EXECUTION_MODES:
         assert f"'{mode}'" in line, f"스키마가 {mode} 를 거부한다"
@@ -371,8 +398,6 @@ def test_the_adapter_factory_knows_the_same_modes():
 def test_the_constraint_is_replaced_not_added():
     """`ADD CONSTRAINT` 만 있으면 이미 있는 설치에서 적용이 실패하고, 그러면
     아무도 다시 적용하지 않는다."""
-    sql = (ROOT / "deploy" / "sql" / "specialist_runtime_schema.sql").read_text(
-        encoding="utf-8"
-    )
+    sql = (ROOT / "deploy" / "sql" / "specialist_runtime_schema.sql").read_text(encoding="utf-8")
 
     assert "DROP CONSTRAINT IF EXISTS specialist_bot_execution_mode" in sql
