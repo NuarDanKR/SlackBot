@@ -61,10 +61,34 @@ SQL 재적용뿐이라, 봇 하나 늘리는 데 서버 작업자가 필요하�
      --only-binary=:all:`(wheel 만 — sdist 는 설치 중 코드를 실행한다), PyPI 전용 네트워크
      `TYBOT_PYPI_NETWORK`. 의존성이 없으면 네트워크를 열지 않는다
    - 화면은 `executorReady=false` 동안 「제출해도 아직 빌드·실행되지 않는다」 를 맨 위에 말한다
-3. **실행 배선** — 콘솔은 요청 파일만 쓰고, path 유닛이 root helper
-   (`tybot-specialist-build`·`-deploy`)를 부른다. 기존 배포(`deploy-request.json`)와 같은
-   모양. 요청자 ≠ 승인자, 잠금, 쿨다운, 감사 기록. 독립 봇 Slack 토큰은 봇별 SECURITY
-   DEFINER 함수로만 런타임에 건넨다
+3. **실행 배선** (구현, `bot_executor.py` + `deploy/tybot-bot-executor`)
+
+   ```
+   tybot-bot-executor.timer (1분, 콘솔 배치 관리에서 켜고 끈다)
+     └ root: deploy/tybot-bot-executor
+         ├ runuser tybot: bot_executor prepare   DB·Fernet·Git — 지시 파일(*.job)·desired 만 쓴다
+         ├ root: 지시 값을 정규식으로 다시 검사 → 고정 helper
+         │     build → tybot-specialist-build <key> <root 소유로 복사한 소스(-P, 링크 거절)>
+         │     stage → tybot-specialist-deploy stage → 시험 실행 → 승인된 상태로 복원
+         ├ root: desired 대로 reconcile(승인 digest) / disable(승인 없음)
+         └ runuser tybot: bot_executor record    결과를 DB 로
+   ```
+
+   - **root 는 tybot 이 쓸 수 있는 Python 을 root 로 돌리지 않는다.** spool 파일은 신뢰하지
+     않는 입력이다
+   - 가져오기: 태그 하나 `--depth 1`, 훅·서브모듈 없음. 비공개는 deploy key + **GitHub 호스트 키
+     고정**(TOFU 안 함). 트리 검사는 ZIP 검역과 같은 기준(링크·`.env`·키·`node_modules` 거절)
+   - 독립 실행: v2 매니페스트 key = 등록 key, version = 태그. Python entrypoint 는
+     `python -m tybot_bot.server` 고정(이미지 CMD 로 박는다 — 셸이 배열을 옮겨 적지 않는다)
+   - Master 종속: v1 계약 검사까지(`source_verified`). Master 에 적용하는 것은 B-53
+   - 배포: 담당자 「배포 요청」(standby) → 실행기 시험 실행(health ok|error) → **다른 관리자**
+     「승인·실행」(`check_separation`) → reconcile 로 서버에서 돈다. 중지는 담당자도 할 수 있다
+   - 배포마다 HMAC 키를 새로 만든다: DB 에는 Fernet 암호문(Master 용), root 에는 0600 파일
+   - **콘솔에서 등록한 독립 실행 봇만** 다룬다. Hermes 등 기존 전문 봇은 desired 에 없다
+
+   **아직 없는 것:** Master 가 사용자 질문을 이 런타임에 보내는 연결(`execution_mode='http'`
+   어댑터, B-38). 지금은 배포·실행·상태 확인까지다. 화면은 `masterCallsRuntime=false` 로 그것을 말한다.
+   독립 봇의 Slack 직접 연결도 런타임 쪽 토큰 전달·Slack egress 가 없어 아직이다
 
 ## 하지 않는 것
 

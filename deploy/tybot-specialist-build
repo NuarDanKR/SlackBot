@@ -65,6 +65,9 @@ HAS_PY_DEPS=0
 if [[ "$RUNTIME" == "python312" && -f "$SRC/requirements.txt" ]]; then
   HAS_PY_DEPS=1
 fi
+# 승인 버전. 컨테이너가 응답에 싣고 Master 가 승인 digest 의 버전과 대조한다.
+VERSION=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([0-9A-Za-z.+-]*\)".*/\1/p' "$MANIFEST" | head -1)
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] || die "manifest-invalid"
 
 # **제출물 검사가 먼저다.** 환경 문제(podman 없음)를 먼저 보면, lockfile 을
 # 빠뜨린 개발자에게 `podman-missing` 이 돌아간다 — 자기가 고칠 수 없는 코드다.
@@ -155,7 +158,13 @@ WORKDIR /app
 COPY --chown=10001:10001 . /app
 ENV NODE_ENV=production
 ENV PYTHONPATH=/app/service/src:/app/.deps PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV TYBOT_BOT_VERSION=$VERSION
 CONTAINERFILE
+# Python 은 실행 명령이 고정이다(specialist_source.PYTHON_ENTRYPOINT). 매니페스트의
+# 배열을 옮겨 적지 않는다 — 셸에서 옮겨 적는 순간 그 한 줄이 임의 명령이 된다.
+if [[ "$RUNTIME" == "python312" ]]; then
+  printf 'CMD ["python", "-m", "tybot_bot.server"]\n' >> "$WORK/Containerfile"
+fi
 
 IMAGE="localhost/tybot-specialist/$KEY"
 "$PODMAN" build \

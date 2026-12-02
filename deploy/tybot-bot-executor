@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# 봇 배포 실행기 — 봇 등록 3단계의 **root 절반**. 1분마다 tybot-bot-executor.timer 가 부른다.
+#
+# 설계: docs/design/bot-registration.md §3단계
+#
+#   tybot-bot-executor            (인자 없음)
+#
+# ## 무엇을 하나
+#
+#   1) tybot 으로 내려가 `prepare` — DB·Git 작업, spool 에 작업 지시 파일(*.job)·desired 를 쓴다
+#   2) 지시 파일마다 값을 **다시 검사**하고 고정 helper 를 정해진 인자로 부른다
+#        build  → tybot-specialist-build <key> <복사한 소스>
+#        stage  → tybot-specialist-deploy stage <key> <digest>   (시험 실행 후 원래대로 돌린다)
+#   3) desired 목록대로 맞춘다 — 승인된 digest 는 reconcile, 승인이 없으면 disable
+#   4) 결과 파일을 쓰고 tybot 으로 내려가 `record`
+#
+# ## 지키는 것
+#
+# - **root 는 tybot 이 쓸 수 있는 코드를 root 로 실행하지 않는다.** Python 은 runuser 로
+#   tybot 권한에서만 돈다
+# - spool 의 파일은 tybot 이 쓴 것이다 — **신뢰하지 않는 입력**으로 본다. 모르는 이름·
+#   형식이 어긋난 값이면 그 지시를 버린다
+# - 소스는 root 소유 디렉터리로 **링크를 따라가지 않고** 복사한 뒤 빌드한다
+# - 콘솔에서 등록한 봇(desired 에 있는 key)만 건드린다. Hermes 같은 다른 전문 봇은 모른다
+set -uo pipefail
+
+APP_DIR=/opt/tybot
+PY="$APP_DIR/.venv/bin/python"
+ENV_FILE=${TYBOT_ENV_FILE:-/etc/tybot/tybot.env}
+SPOOL=/var/lib/tybot/bot-executor
+BUILD_SRC=/var/lib/tybot-subbots/build-src
+SECRETS=/var/lib/tybot/specialist-secrets
+SUBBOTS_STATE=/var/lib/tybot-subbots
+BUILD=/usr/local/libexec/tybot-specialist-build
+DEPLOY=/usr/local/libexec/tybot-specialist-deploy
+LOCK=/run/tybot-bot-executor.lock
+
+KEY_RE='^[a-z][a-z0-9-]{1,31}$'
+ID_RE='^[0-9]{1,12}$'
+DIGEST_RE='^sha256:[0-9a-f]{64}$'
+NET_RE='^(none|anthropic-only)$'
+
+log() { echo "tybot-bot-executor: $*" >&2; }
+
+[[ $# -eq 0 ]] || { log "인자를 받지 않습니다"; exit 2; }
+[[ $EUID -eq 0 ]] || { log "root 로 실행합니다"; exit 2; }
+
+exec 9>"$LOCK"
+flock -n 9 || { log "이전 실행이 아직 돕니다"; exit 0; }
+
+as_tybot() {
+  runuser -u tybot -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+    TYBOT_ENV_FILE="$ENV_FILE" TYBOT_BOT_SPOOL="$SPOOL" \
+    "$PY" -m tybot.console.bot_executor "$@"
+}
+
+install -o tybot -g tybot -d -m 0700 "$SPOOL"
+install -o root -g root -d -m 0700 "$BUILD_SRC"
+
+as_tybot prepare || log "prepare 실패 — 이번 차례는 지시만 처리합니다"
+
+RESULTS="$SPOOL/.results-$$"
+: > "$RESULTS"
+result() { printf '%s\n' "$*" >> "$RESULTS"; }
+
+# 지시 파일 한 개를 읽어 연관 배열 J 에 넣는다. 모르는 이름이 있으면 실패.
+declare -A J
+read_job() {
+  J=()
+  local line k v
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^([a-z]+)=([A-Za-z0-9:._-]*)$ ]] || return 1
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    case "$k" in action|key|id|dir|digest|network|secret) J[$k]=$v ;; *) return 1 ;; esac
+  done < "$1"
+  [[ "${J[key]:-}" =~ $KEY_RE && "${J[id]:-}" =~ $ID_RE ]] || return 1
+  [[ "${J[network]:-none}" =~ $NET_RE ]] || return 1
+}
+
+ensure_user() {
+  # 봇마다 다른 시스템 사용자. unit 의 User=specialist-%i 가 이 이름을 쓴다.
+  id "specialist-$1" &>/dev/null \
+    || useradd --system --no-create-home --shell /sbin/nologin "specialist-$1"
+}
+
+do_build() {
+  local key=${J[key]} id=${J[id]} dir=${J[dir]:-}
+  [[ "$dir" =~ ^src-[0-9]{1,12}$ ]] || { result "build $id build_failed - - job-invalid"; return; }
+  local src="$SPOOL/$dir"
+  if [[ -L "$src" || ! -d "$src" ]]; then result "build $id build_failed - - source-missing"; return; fi
+  local copy="$BUILD_SRC/$id"
+  rm -rf "$copy"
+  # -P: 링크를 따라가지 않는다. 그래도 링크가 있으면 거절한다(prepare 가 이미 거절했어야 한다).
+  cp -RP --no-preserve=ownership "$src" "$copy" || { result "build $id build_failed - - copy-failed"; return; }
+  chown -R root:root "$copy"
+  if [[ -n "$(find "$copy" -type l -print -quit)" ]]; then
+    rm -rf "$copy" "$src"; result "build $id build_failed - - symlink-denied"; return
+  fi
+  local out status digest sbom code
+  out=$("$BUILD" "$key" "$copy" 2>/dev/null | tail -1)
+  rm -rf "$copy" "$src"
+  status=$(sed -n 's/.*"status":"\([a-z_]*\)".*/\1/p' <<<"$out")
+  if [[ "$status" == "image_ready" ]]; then
+    digest=$(sed -n 's/.*"image_digest":"\(sha256:[0-9a-f]\{64\}\)".*/\1/p' <<<"$out")
+    sbom=$(sed -n 's/.*"sbom_sha256":"\([0-9a-f]\{64\}\)".*/\1/p' <<<"$out")
+    if [[ "$digest" =~ $DIGEST_RE && "$sbom" =~ ^[0-9a-f]{64}$ ]]; then
+      # 마지막 칸은 network_profile 이다. 기록 쪽이 빌드 기록(checks)에 남겨 배포 때 쓴다.
+      result "build $id image_ready $digest $sbom ${J[network]:-none}"
+      return
+    fi
+    result "build $id build_failed - - digest-missing"; return
+  fi
+  code=$(sed -n 's/.*"error_code":"\([a-z0-9-]*\)".*/\1/p' <<<"$out")
+  result "build $id build_failed - - ${code:-build-failed}"
+}
+
+# desired: "<key> <digest|-> <network>" — 승인된 상태로 되돌릴 때 쓴다.
+declare -A WANT WANT_NET
+if [[ -f "$SPOOL/desired" && ! -L "$SPOOL/desired" ]]; then
+  while read -r k d n; do
+    [[ "$k" =~ $KEY_RE ]] || continue
+    [[ "$d" == "-" || "$d" =~ $DIGEST_RE ]] || continue
+    [[ "$n" =~ $NET_RE ]] || n=none
+    WANT[$k]=$d; WANT_NET[$k]=$n
+  done < "$SPOOL/desired"
+fi
+
+write_network() {
+  install -o root -g root -d -m 0750 "$SUBBOTS_STATE/$1"
+  printf '%s\n' "$2" > "$SUBBOTS_STATE/$1/network-profile"
+}
+
+restore() {
+  # 시험 실행이 끝나면 **승인된 상태로** 돌린다. 승인 전 후보가 계속 돌면 안 된다.
+  local key=$1
+  if [[ "${WANT[$key]:--}" != "-" ]]; then
+    write_network "$key" "${WANT_NET[$key]:-none}"
+    "$DEPLOY" reconcile "$key" "${WANT[$key]}" >/dev/null 2>&1 || log "$key 복원 실패"
+  else
+    "$DEPLOY" disable "$key" >/dev/null 2>&1 || true
+  fi
+}
+
+do_stage() {
+  local key=${J[key]} id=${J[id]} digest=${J[digest]:-} secret=${J[secret]:-}
+  [[ "$digest" =~ $DIGEST_RE ]] || { result "stage $id error - - job-invalid"; return; }
+  [[ "$secret" =~ ^secret-${key}-${id}$ ]] || { result "stage $id error - - job-invalid"; return; }
+  local secret_src="$SPOOL/$secret"
+  if [[ -L "$secret_src" || ! -s "$secret_src" ]]; then result "stage $id error - - secret-missing"; return; fi
+  ensure_user "$key"
+  install -o root -g root -d -m 0700 "$SECRETS/$key"
+  install -o root -g root -m 0600 "$secret_src" "$SECRETS/$key/hmac"
+  rm -f "$secret_src"
+  write_network "$key" "${J[network]:-none}"
+  if "$DEPLOY" stage "$key" "$digest" >/dev/null 2>&1; then
+    result "stage $id ok"
+  else
+    result "stage $id error - - smoke-failed"
+  fi
+  restore "$key"
+}
+
+shopt -s nullglob
+for job in "$SPOOL"/*.job; do
+  [[ -L "$job" ]] && { rm -f "$job"; continue; }
+  if ! read_job "$job"; then log "형식이 어긋난 지시를 버립니다: $(basename "$job")"; rm -f "$job"; continue; fi
+  case "${J[action]:-}" in
+    build) do_build ;;
+    stage) do_stage ;;
+    *) log "모르는 동작을 버립니다" ;;
+  esac
+  rm -f "$job"
+done
+
+# 승인된 대로 맞춘다. 같은 digest 면 reconcile 은 smoke 만 본다.
+for key in "${!WANT[@]}"; do
+  if [[ "${WANT[$key]}" == "-" ]]; then
+    if systemctl is-active --quiet "tybot-specialist@$key.service" \
+       || systemctl is-enabled --quiet "tybot-specialist@$key.service" 2>/dev/null; then
+      "$DEPLOY" disable "$key" >/dev/null 2>&1 || log "$key 중지 실패"
+    fi
+  else
+    write_network "$key" "${WANT_NET[$key]}"
+    "$DEPLOY" reconcile "$key" "${WANT[$key]}" >/dev/null 2>&1 || log "$key reconcile 실패"
+  fi
+done
+
+FINAL="$SPOOL/results-$(date +%s)-$$"
+mv "$RESULTS" "$FINAL"
+chown tybot:tybot "$FINAL"
+chmod 0600 "$FINAL"
+as_tybot record "$FINAL" || log "record 실패 — 결과 파일을 남겨 둡니다: $FINAL"

@@ -1,0 +1,15 @@
+[Unit]
+# 봇 배포 실행기 — 콘솔에서 등록한 봇의 가져오기·빌드·시험 실행·승인된 digest 유지.
+# 설계: docs/design/bot-registration.md §3단계
+#
+# root 로 돈다. Podman·systemd 를 다루는 고정 helper 를 부르기 때문이다. DB·Git 작업은
+# 스크립트 안에서 runuser 로 tybot 권한에 내려가서 한다.
+Description=TYBot 봇 배포 실행기
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/tybot-bot-executor
+# 빌드 한 번이 몇 분이다. 넘으면 다음 차례로 넘긴다.
+TimeoutStartSec=1800
+Nice=10

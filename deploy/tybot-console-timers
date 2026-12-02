@@ -4,6 +4,7 @@ set -euo pipefail
 
 UNITS=(
   tybot-account-sync.timer
+  tybot-bot-executor.timer
   tybot-collect.timer
   tybot-channel-digest.timer
   tybot-convert-alert.timer

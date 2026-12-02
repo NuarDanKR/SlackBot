@@ -63,6 +63,7 @@ LOCKFILE_NAME = "package-lock.json"
 ALLOWED_RUNTIMES = frozenset({"nodejs22", "python312"})
 RUNTIME_INTERPRETER = {"nodejs22": "node", "python312": "python"}
 PYTHON_REQUIREMENTS = "requirements.txt"
+PYTHON_ENTRYPOINT = ("python", "-m", "tybot_bot.server")
 MAX_REQUIREMENTS_BYTES = 256 * 1024
 ALLOWED_NETWORK_PROFILES = frozenset({"none", "anthropic-only"})
 ALLOWED_RELEASE_TYPES = frozenset({"http-service"})
@@ -294,6 +295,13 @@ def parse_manifest(raw: bytes) -> Manifest:
     interpreter = RUNTIME_INTERPRETER[runtime]
     if entrypoint[0] != interpreter:
         raise SourceError(f"entrypoint 는 `{interpreter}` 로 시작해야 합니다.")
+    # Python 은 **템플릿 서버 하나로 고정**한다. 빌드 helper 가 이 값을 이미지 CMD 로
+    # 박는데, 셸 스크립트가 매니페스트의 배열을 안전하게 옮겨 적을 방법이 없다 —
+    # 고정하면 옮겨 적을 것이 없다. 봇의 일은 `answer.py` 에 쓴다.
+    if runtime == "python312" and list(entrypoint) != list(PYTHON_ENTRYPOINT):
+        raise SourceError(
+            f"Python 봇의 entrypoint 는 {list(PYTHON_ENTRYPOINT)} 로 고정입니다."
+        )
     for arg in entrypoint:
         if any(ch in arg for ch in ";|&`$><\n"):
             raise SourceError(f"entrypoint 인자에 셸 문자가 있습니다: {arg!r}")

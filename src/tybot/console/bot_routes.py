@@ -258,6 +258,70 @@ def post_bot_version(bot_key: str, body: VersionBody, request: Request, user: Us
     return result
 
 
+@router.post("/api/bots/{bot_key}/builds/{build_id}/deploy")
+def post_bot_deploy_request(
+    bot_key: str, build_id: int, body: ReasonBody, request: Request, user: User,
+) -> dict:
+    """빌드를 시험 실행 대기로 올린다(담당자·관리자). **켜지 않는다** — 승인이 따로다."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.request_deploy(
+        key, build_id, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_deploy_request",
+        target_type="specialist-deployment", target_id=str(result["deploymentId"]),
+        workspace="", outcome="requested", metadata={"bot": key, "buildId": build_id},
+    )
+    return result
+
+
+@router.post("/api/bots/{bot_key}/deployments/{deployment_id}/approve")
+def post_bot_deploy_approve(
+    bot_key: str, deployment_id: int, body: ReasonBody, request: Request, user: User,
+) -> dict:
+    """시험 실행을 통과한 배포를 운영으로. **관리자 · 요청자와 다른 사람.**"""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.approve_deploy(
+        key, deployment_id, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_deploy_approve",
+        target_type="specialist-deployment", target_id=str(deployment_id),
+        workspace="", outcome="succeeded", metadata={"bot": key},
+    )
+    return result
+
+
+@router.post("/api/bots/{bot_key}/stop")
+def post_bot_stop(bot_key: str, body: ReasonBody, request: Request, user: User) -> dict:
+    """운영 중인 배포를 내린다(담당자·관리자). 실행기가 다음 차례에 컨테이너를 멈춘다."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.stop(
+        key, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_stop",
+        target_type="specialist", target_id=key, workspace="", outcome="succeeded",
+        metadata={"reason": body.reason},
+    )
+    return result
+
+
 @router.post("/api/bots/{bot_key}/deploy-key")
 def post_bot_deploy_key(bot_key: str, body: ReasonBody, request: Request, user: User) -> dict:
     """비공개 저장소 읽기 열쇠를 만들거나 바꾼다. **공개 키만 돌려준다.**"""

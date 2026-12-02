@@ -27,6 +27,7 @@ from typing import Protocol
 
 from . import specialist_runtime_store as runtime_store
 from .bot_admin import Actor, BotAdminRefused
+from .bot_executor import executor_ready
 from .specialist_source import SourceError, validate_git_source
 from .workspace_store import _connect, _fernet
 
@@ -154,6 +155,98 @@ def submit_version(
     return {"sourceId": source_id, "releaseRef": ref}
 
 
+# --- 배포 (3단계) ----------------------------------------------------------------
+#
+#   빌드 완료(image_ready) ──담당자「배포 요청」──▶ standby·health unknown
+#        ──실행기 시험 실행──▶ standby·health ok|error
+#        ──다른 관리자「승인·실행」──▶ active  ──실행기 reconcile──▶ 서버에서 돈다
+#
+# 요청한 사람과 승인한 사람이 같으면 승인이 형식이 된다(`check_separation`).
+
+def _independent(registration: dict) -> None:
+    if registration.get("runtime_kind") != "independent":
+        raise BotAdminRefused(
+            "Master 종속 봇은 서버에서 따로 실행하지 않습니다. 배포는 독립 실행 봇만 합니다."
+        )
+
+
+def request_deploy(
+    bot_key: str, build_id: int, *, viewer: Viewer, actor: Actor, repo: VersionRepo,
+    store=runtime_store,
+) -> dict:
+    """빌드 하나를 시험 실행 대기로 올린다. **켜지 않는다.**"""
+    registration = _registration(repo, bot_key)
+    require_owner(viewer, registration)
+    _independent(registration)
+    if any(
+        str(d.get("state")) == "standby" and str(d.get("health")) == "unknown"
+        for d in store.list_deployments(bot_key)
+    ):
+        raise BotAdminRefused("시험 실행을 기다리는 배포 요청이 이미 있습니다.")
+    try:
+        deployment_id = store.create_deployment(
+            specialist=bot_key, build_id=build_id, deployed_by=actor.name,
+        )
+    except runtime_store.RuntimeStoreError as exc:
+        raise BotAdminRefused(str(exc)) from exc
+    repo.add_audit({
+        "actor": actor.name, "subject": SUBJECT, "workspace": "",
+        "field": f"bot.{bot_key}.deploy_request", "old_value": "",
+        "new_value": f"build={build_id} deployment={deployment_id}", "reason": actor.reason,
+    })
+    return {"deploymentId": deployment_id}
+
+
+def approve_deploy(
+    bot_key: str, deployment_id: int, *, viewer: Viewer, actor: Actor, repo: VersionRepo,
+    store=runtime_store,
+) -> dict:
+    """시험 실행을 통과한 배포를 운영으로. **관리자이고 요청자가 아니어야 한다.**"""
+    if not viewer.is_admin:
+        raise PermissionError("배포 승인은 관리자만 합니다.")
+    registration = _registration(repo, bot_key)
+    _independent(registration)
+    row = next(
+        (d for d in store.list_deployments(bot_key) if int(d["id"]) == deployment_id), None,
+    )
+    if row is None:
+        raise BotAdminRefused("이 봇의 배포 기록이 아닙니다.")
+    if str(row.get("state")) != "standby":
+        raise BotAdminRefused(f"승인할 수 있는 상태가 아닙니다(현재 {row.get('state')}).")
+    if str(row.get("health")) != "ok":
+        # 시험 실행을 통과하지 않은 것을 켜면, 첫 질문이 곧 시험이 된다.
+        raise BotAdminRefused("시험 실행을 통과한 배포만 승인할 수 있습니다.")
+    try:
+        store.check_separation(str(row.get("deployed_by") or ""), actor.name)
+        store.activate(deployment_id, actor=actor.name)
+    except runtime_store.RuntimeStoreError as exc:
+        raise BotAdminRefused(str(exc)) from exc
+    repo.add_audit({
+        "actor": actor.name, "subject": SUBJECT, "workspace": "",
+        "field": f"bot.{bot_key}.deploy", "old_value": "",
+        "new_value": f"active deployment={deployment_id} {row.get('image_digest') or ''}",
+        "reason": actor.reason,
+    })
+    return {"deploymentId": deployment_id}
+
+
+def stop(bot_key: str, *, viewer: Viewer, actor: Actor, repo: VersionRepo, store=runtime_store) -> dict:
+    """운영 중인 배포를 내린다. 담당자도 할 수 있다 — **끄는 쪽은 막지 않는다.**"""
+    registration = _registration(repo, bot_key)
+    require_owner(viewer, registration)
+    _independent(registration)
+    try:
+        store.disable(bot_key, actor=actor.name)
+    except runtime_store.RuntimeStoreError as exc:
+        raise BotAdminRefused(str(exc)) from exc
+    repo.add_audit({
+        "actor": actor.name, "subject": SUBJECT, "workspace": "",
+        "field": f"bot.{bot_key}.deploy", "old_value": "active", "new_value": "stopped",
+        "reason": actor.reason,
+    })
+    return {"stopped": True}
+
+
 def versions(bot_key: str, *, viewer: Viewer, repo: VersionRepo, store=runtime_store) -> dict:
     """한 봇의 제출·빌드·배포 기록과 읽기 열쇠(공개 키만)."""
     registration = _registration(repo, bot_key)
@@ -166,9 +259,12 @@ def versions(bot_key: str, *, viewer: Viewer, repo: VersionRepo, store=runtime_s
         "repositoryPrivate": bool(registration.get("repository_private")),
         "deployKey": _key_view(repo.deploy_key(bot_key)),
         "runtimeReady": ready,
-        # 3단계(가져오기·빌드 실행기)가 붙기 전까지 제출물은 대기에 머문다.
+        # 실행기가 최근 5분 안에 돌았나. 안 돌면 제출물은 대기에 머문다 —
         # 화면이 그 사실을 말하게 서버가 같이 준다.
-        "executorReady": False,
+        "executorReady": executor_ready(),
+        # Master 가 질문에 이 봇을 부르는 연결(http 실행 방식)은 아직 없다(B-38).
+        # 서버에서 돌아도 사용자 질문은 받지 않는다는 것을 화면이 말해야 한다.
+        "masterCallsRuntime": False,
         "sources": [_source_view(r) for r in store.list_sources(bot_key)] if ready else [],
         "builds": [_build_view(r) for r in store.list_builds(bot_key)] if ready else [],
         "deployments": [_deployment_view(r) for r in store.list_deployments(bot_key)]
@@ -215,6 +311,7 @@ def _deployment_view(row: dict) -> dict:
         "id": row.get("id"), "state": row.get("state"), "health": row.get("health"),
         "releaseRef": row.get("release_ref") or "", "imageDigest": row.get("image_digest") or "",
         "deployedBy": row.get("deployed_by") or "", "deployedAt": row.get("deployed_at"),
+        "errorCode": row.get("error_code") or "",
     }
 
 
