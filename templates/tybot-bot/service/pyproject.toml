@@ -1,0 +1,17 @@
+[project]
+name = "tybot-bot"
+version = "0.1.0"
+description = "TYBot 서브봇 — 독립 실행형"
+requires-python = ">=3.12"
+# 표준 라이브러리만으로 돕니다. 의존성을 더하려면 버전을 고정하고 관리자와 먼저 상의하세요.
+dependencies = []
+
+[project.scripts]
+tybot-bot = "tybot_bot.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -40,6 +40,8 @@ class VersionRepo(Protocol):
     def deploy_key(self, bot_key: str) -> dict | None: ...
     def save_deploy_key(self, row: dict) -> None: ...
     def add_audit(self, row: dict) -> None: ...
+    def master_link(self, bot_key: str) -> dict: ...
+    def save_master_link(self, row: dict, workspaces: list[str]) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -247,6 +249,65 @@ def stop(bot_key: str, *, viewer: Viewer, actor: Actor, repo: VersionRepo, store
     return {"stopped": True}
 
 
+# --- Master 연결 (4단계) -----------------------------------------------------------
+#
+# 서버에서 돌고 있어도 **Master 가 부르기 전까지는 아무 질문도 받지 않는다.** 연결은
+# 관리자가 워크스페이스를 골라 따로 켠다 — 배포 승인과 같은 손잡이로 묶으면, 돌려
+# 보려고 승인한 버전이 그 순간부터 사용자 질문에 답한다.
+#
+#   specialist_bot(execution_mode='http', state=enabled) + specialist_workspace(고른 곳)
+#     → Master 라우터의 후보(`specialist_router.available`)
+#     → `specialist_runtime_adapter.RuntimeSpecialist` 가 v2 규격으로 부른다
+#
+# v2 라우팅을 켠 워크스페이스(`TYBOT_MASTER_V2_WORKSPACES`)는 라우팅 탭에서 그림자 →
+# 실제 호출 순서를 한 번 더 거친다. 그래서 연결할 때 `internally_invokable` 도 켠다.
+
+def set_master_link(
+    bot_key: str, workspaces: list[str], *, viewer: Viewer, actor: Actor, repo: VersionRepo,
+    store=runtime_store,
+) -> dict:
+    """Master 가 이 봇을 부를 워크스페이스. 빈 목록이면 끈다."""
+    if not viewer.is_admin:
+        raise PermissionError("Master 연결은 관리자만 바꿉니다.")
+    registration = _registration(repo, bot_key)
+    _independent(registration)
+    picked = sorted({w.strip().lower() for w in workspaces if w.strip()})
+    allowed = set(registration.get("target_workspaces") or [])
+    outside = sorted(set(picked) - allowed)
+    if outside:
+        raise BotAdminRefused(
+            f"등록한 범위 밖의 워크스페이스입니다: {', '.join(outside)}. 범위는 등록 정보에서 정합니다."
+        )
+    active = next(
+        (d for d in store.list_deployments(bot_key)
+         if str(d.get("state")) == "active" and str(d.get("health")) == "ok"),
+        None,
+    )
+    if picked and active is None:
+        # 돌지 않는 봇을 후보로 올리면 그 워크스페이스의 질문이 매번 실패 후 Master 로 간다.
+        raise BotAdminRefused("서버에서 실행 중인 배포가 있어야 Master 에 연결할 수 있습니다.")
+    previous = repo.master_link(bot_key)
+    release = str((active or {}).get("release_ref") or "")
+    description = str(registration.get("description") or "").strip()
+    name = str(registration.get("display_name") or bot_key)
+    repo.save_master_link({
+        "key": bot_key, "name": name[:80],
+        "domain": (description or name)[:80],
+        "routing_hint": description[:300],
+        "state": "enabled" if picked else "disabled",
+        "version": release.removeprefix("v"),
+        "repository_url": registration.get("repository_url") or "",
+        "release_ref": release, "actor": actor.name,
+    }, picked)
+    repo.add_audit({
+        "actor": actor.name, "subject": SUBJECT, "workspace": "",
+        "field": f"bot.{bot_key}.master_link",
+        "old_value": ",".join(previous.get("workspaces") or []),
+        "new_value": ",".join(picked) or "off", "reason": actor.reason,
+    })
+    return {"workspaces": picked}
+
+
 def versions(bot_key: str, *, viewer: Viewer, repo: VersionRepo, store=runtime_store) -> dict:
     """한 봇의 제출·빌드·배포 기록과 읽기 열쇠(공개 키만)."""
     registration = _registration(repo, bot_key)
@@ -257,14 +318,16 @@ def versions(bot_key: str, *, viewer: Viewer, repo: VersionRepo, store=runtime_s
         "runtimeKind": registration.get("runtime_kind"),
         "repositoryUrl": registration.get("repository_url") or "",
         "repositoryPrivate": bool(registration.get("repository_private")),
+        "targetWorkspaces": list(registration.get("target_workspaces") or []),
         "deployKey": _key_view(repo.deploy_key(bot_key)),
         "runtimeReady": ready,
         # 실행기가 최근 5분 안에 돌았나. 안 돌면 제출물은 대기에 머문다 —
         # 화면이 그 사실을 말하게 서버가 같이 준다.
         "executorReady": executor_ready(),
-        # Master 가 질문에 이 봇을 부르는 연결(http 실행 방식)은 아직 없다(B-38).
-        # 서버에서 돌아도 사용자 질문은 받지 않는다는 것을 화면이 말해야 한다.
-        "masterCallsRuntime": False,
+        # Master 가 질문에 이 봇을 부르는 연결(http 실행 방식)이 있다. 실제로 부르는지는
+        # 워크스페이스마다 켠 masterLink 가 정한다.
+        "masterCallsRuntime": True,
+        "masterLink": repo.master_link(bot_key),
         "sources": [_source_view(r) for r in store.list_sources(bot_key)] if ready else [],
         "builds": [_build_view(r) for r in store.list_builds(bot_key)] if ready else [],
         "deployments": [_deployment_view(r) for r in store.list_deployments(bot_key)]
@@ -376,6 +439,59 @@ class PostgresVersionRepo:
         from .bot_repo import PostgresBotRepo
 
         PostgresBotRepo().add_audit(row)
+
+    def master_link(self, bot_key: str) -> dict:
+        rows = self._rows(
+            """
+            SELECT s.state, coalesce(array_agg(w.workspace ORDER BY w.workspace)
+                     FILTER (WHERE w.workspace IS NOT NULL), '{}') AS workspaces
+              FROM specialist_bot s
+              LEFT JOIN specialist_workspace w ON w.specialist = s.key
+             WHERE s.key = %s AND s.execution_mode = 'http'
+             GROUP BY s.state
+            """,
+            (bot_key,),
+        )
+        if not rows or rows[0]["state"] != "enabled":
+            return {"enabled": False, "workspaces": []}
+        return {"enabled": True, "workspaces": list(rows[0]["workspaces"] or [])}
+
+    def save_master_link(self, row: dict, workspaces: list[str]) -> None:
+        """레지스트리 행·배정·카탈로그를 **한 트랜잭션**으로 바꾼다."""
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO specialist_bot
+                    (key, name, domain, adapter, state, health, version, contract_version,
+                     repository_url, release_ref, source_type, execution_mode, routing_hint,
+                     created_by, updated_by)
+                VALUES (%(key)s, %(name)s, %(domain)s, %(key)s, %(state)s, 'ok', %(version)s,
+                        'v2', %(repository_url)s, %(release_ref)s, 'git', 'http',
+                        %(routing_hint)s, %(actor)s, %(actor)s)
+                ON CONFLICT (key) DO UPDATE
+                   SET name = EXCLUDED.name, domain = EXCLUDED.domain,
+                       state = EXCLUDED.state, health = 'ok',
+                       version = EXCLUDED.version, contract_version = 'v2',
+                       repository_url = EXCLUDED.repository_url,
+                       release_ref = EXCLUDED.release_ref, source_type = 'git',
+                       execution_mode = 'http', routing_hint = EXCLUDED.routing_hint,
+                       updated_by = EXCLUDED.updated_by, updated_at = now()
+                 WHERE specialist_bot.execution_mode = 'http'
+                    OR specialist_bot.adapter = EXCLUDED.adapter
+                """,
+                row,
+            )
+            cur.execute("DELETE FROM specialist_workspace WHERE specialist = %s", (row["key"],))
+            for workspace in workspaces:
+                cur.execute(
+                    "INSERT INTO specialist_workspace (specialist, workspace) VALUES (%s, %s)",
+                    (row["key"], workspace),
+                )
+            cur.execute(
+                "UPDATE bot_catalog SET internally_invokable = %s, updated_at = now()"
+                " WHERE key = %s",
+                (bool(workspaces), row["key"]),
+            )
 
 
 def default_repo() -> PostgresVersionRepo:

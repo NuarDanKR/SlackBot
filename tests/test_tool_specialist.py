@@ -32,9 +32,18 @@ class FakeRouter:
         return response
 
 
-def test_http_mode_is_refused_instead_of_silently_becoming_prompt():
+def test_http_mode_builds_the_runtime_adapter_not_a_prompt():
+    """http 는 격리 런타임 어댑터다. 프롬프트로 조용히 내려가지 않는다."""
+    from tybot.specialist_runtime_adapter import RuntimeSpecialist
+
+    adapter = adapters.build("legal", FakeRouter(_answer("답")), execution_mode="http")
+
+    assert isinstance(adapter, RuntimeSpecialist)
+
+
+def test_an_unknown_mode_is_refused_instead_of_silently_becoming_prompt():
     with pytest.raises(adapters.AdapterError, match="unsupported-execution-mode"):
-        adapters.build("hermes", FakeRouter(_answer("답")), execution_mode="http")
+        adapters.build("hermes", FakeRouter(_answer("답")), execution_mode="rpc")
 
 
 def test_search_instructions_allow_bounded_synonym_retry():

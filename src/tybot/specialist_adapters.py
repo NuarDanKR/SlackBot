@@ -535,6 +535,12 @@ def build(
         )
     if execution_mode == "prompt":
         return PromptSpecialist(key, router, model=model, rules=rules)
+    if execution_mode == "http":
+        # 콘솔에서 등록·배포한 독립 실행 봇. 격리 런타임을 서명된 v2 규격으로 부른다.
+        # 프롬프트로 내려가지 않는다 — 선언(http)과 실제가 갈리면 안 된다.
+        from .specialist_runtime_adapter import RuntimeSpecialist
+
+        return RuntimeSpecialist(key)
     raise AdapterError(
         f"unsupported-execution-mode: 지원하지 않는 실행 방식입니다({execution_mode})"
     )

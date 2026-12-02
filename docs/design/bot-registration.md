@@ -86,9 +86,27 @@ SQL 재적용뿐이라, 봇 하나 늘리는 데 서버 작업자가 필요하�
    - 배포마다 HMAC 키를 새로 만든다: DB 에는 Fernet 암호문(Master 용), root 에는 0600 파일
    - **콘솔에서 등록한 독립 실행 봇만** 다룬다. Hermes 등 기존 전문 봇은 desired 에 없다
 
-   **아직 없는 것:** Master 가 사용자 질문을 이 런타임에 보내는 연결(`execution_mode='http'`
-   어댑터, B-38). 지금은 배포·실행·상태 확인까지다. 화면은 `masterCallsRuntime=false` 로 그것을 말한다.
-   독립 봇의 Slack 직접 연결도 런타임 쪽 토큰 전달·Slack egress 가 없어 아직이다
+   독립 봇의 Slack 직접 연결은 런타임 쪽 토큰 전달·Slack egress 가 없어 아직이다
+4. **Master 연결** (구현, `specialist_runtime_adapter.py`, 2026-12-02)
+   - `execution_mode='http'` → `RuntimeSpecialist`: 권한 필터를 끝낸 근거와 질문만 v2 규격으로
+     보낸다(`request_from_authorized`). 응답은 서명·형식·**승인 버전**(태그 = v + 매니페스트
+     버전)을 보고, 하나라도 어긋나면 예외 → Master 가 답한다. 재시도 없음, circuit breaker 공유.
+     근거가 없으면 부르지 않는다
+   - 서명 키는 배포 때 실행기가 만든 `specialist_runtime_secret(hmac)` 를 Fernet 으로 푼다.
+     운영 중(active·ok) 배포가 없으면 부르지 않는다. 60초 캐시
+   - **연결은 배포 승인과 따로**다. 관리자가 「Master 연결」 에서 등록 범위 안의 워크스페이스를
+     고르면 `specialist_bot(execution_mode='http', enabled)` + `specialist_workspace` 가 생기고
+     `bot_catalog.internally_invokable` 이 켜진다. 같은 key 의 프롬프트형 행은 덮지 않는다.
+     v2 라우팅 워크스페이스는 라우팅 탭에서 그림자 → 실제 호출을 한 번 더 거친다. 중지하면
+     `specialist_bot.state='disabled'` 라 즉시 후보에서 빠진다
+   - 소켓 접근: 실행기가 tybot 을 `specialist-<key>` 그룹에 넣는다. **tybot 이 다음에 시작할 때**
+     적용된다(새 봇마다 한 번). 소켓 파일은 0666, 디렉터리 0750 이 막는다 + HMAC
+
+## 템플릿
+
+`templates/tybot-bot/` 가 정본이다. 콘솔이 `GET /api/bot-template.zip[?key=]` 로 내려준다
+(관리자·개발자, `key` 는 그 봇의 담당자만). `key` 를 주면 두 매니페스트의 key·name·domain 을
+채운다. 규격 상수가 Master 와 같은지 `tests/test_bot_runtime_calls.py` 가 고정한다
 
 ## 하지 않는 것
 

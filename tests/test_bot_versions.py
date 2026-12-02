@@ -66,6 +66,14 @@ class FakeVersionRepo:
     def add_audit(self, row):
         self.audit_rows.append(row)
 
+    def master_link(self, bot_key):
+        return getattr(self, "links", {}).get(bot_key, {"enabled": False, "workspaces": []})
+
+    def save_master_link(self, row, workspaces):
+        self.links = getattr(self, "links", {})
+        self.saved_link = (row, list(workspaces))
+        self.links[row["key"]] = {"enabled": row["state"] == "enabled", "workspaces": list(workspaces)}
+
 
 class FakeStore:
     def __init__(self) -> None:
