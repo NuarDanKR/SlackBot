@@ -10,9 +10,9 @@ GitHub 템플릿 저장소를 따로 두면 그 저장소와 서버의 규격(`s
 
 ## 등록한 봇이면 채워서 준다
 
-`key` 를 주면 매니페스트의 `key`·`name`·`domain` 을 그 봇 것으로 바꾼다. 개발자가 손으로
-고치다 틀리면 실행기가 `manifest-key-mismatch` 로 거절하는데, 그 실패는 빌드 대기
-뒤에야 보인다.
+`key` 를 주면 매니페스트의 `key`·`name`·`domain` 을 그 봇 것으로 바꾼다. 실행 형태가
+독립 실행이면 루트 매니페스트도 v2로 골라 준다. 개발자가 파일을 복사하다 틀리는 일을
+템플릿 생성 단계에서 없앤다.
 """
 from __future__ import annotations
 
@@ -62,6 +62,12 @@ def build_zip(bot: dict | None = None, *, root: Path = TEMPLATE_DIR) -> tuple[st
             if path.is_symlink() or not path.is_file() or SKIP_PARTS & set(rel.parts):
                 continue
             data = path.read_bytes()
+            if (
+                bot
+                and str(bot.get("runtime_kind") or "") == "independent"
+                and rel.as_posix() == "tybot-specialist.toml"
+            ):
+                data = (root / "service" / "tybot-specialist.independent.toml").read_bytes()
             if bot and path.name.endswith(".toml") and path.name.startswith("tybot-specialist"):
                 data = personalize(
                     data.decode("utf-8"), key=key,

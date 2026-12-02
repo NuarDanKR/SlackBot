@@ -1,11 +1,26 @@
-# TYBot 서브봇 기본 뼈대
+# TYBot 서브봇 개발 템플릿
 
-TYBot 에 붙일 봇을 만들 때 이 저장소에서 시작합니다. GitHub 에서
-**「Use this template」** 를 눌러 자기 저장소를 만드세요.
+콘솔에서 내려받은 이 폴더를 Codex·Claude Code 같은 AI 개발 에이전트로 수정해 TYBot에
+붙이는 템플릿입니다. 먼저 개인 [GitHub 계정](https://github.com/signup)을 만들고, 이 폴더를
+자기 GitHub 저장소에 올립니다. 회사 공용 계정이나 회사 Git 조직 초대는 필요하지 않습니다.
+
+AI 에이전트에게 첫 요청을 보낼 때는 이렇게 시작하세요.
+
+```text
+AGENTS.md와 README.md를 먼저 읽어 줘.
+내가 만들 봇은 <업무 설명>이야. 규칙을 지키면서 필요한 파일만 수정하고,
+검사와 테스트를 실행한 뒤 변경 내용을 보여 줘. 아직 커밋과 push는 하지 마.
+```
+
+`AGENTS.md`는 모든 AI 에이전트의 공통 규칙이고, `CLAUDE.md`는 Claude Code가 처음 읽는
+안내입니다. 두 파일은 SlackBot 본 프로젝트의 원문·권한·시크릿 원칙을 이 템플릿에 맞게
+옮긴 것이므로 삭제하지 않습니다.
 
 ## 먼저 — 봇 등록
 
-관리자가 콘솔 **운영 > 봇 관리 > 봇 추가** 에서 봇을 등록해야 합니다. 등록할 때 정하는 것:
+개발자는 콘솔 **운영 > 봇 관리 > 봇 추가** 에서 자신이 개발할 봇을 직접 등록합니다.
+담당자는 본인으로 고정되고, 본인에게 허용된 워크스페이스만 고를 수 있습니다. 관리자는
+다른 개발자를 담당자로 지정할 수도 있습니다. 등록할 때 정하는 것:
 
 | 항목 | 뜻 |
 |---|---|
@@ -35,6 +50,8 @@ TYBot 에 붙일 봇을 만들 때 이 저장소에서 시작합니다. GitHub �
 ## 구성
 
 ```
+AGENTS.md                    Codex 등 AI 에이전트 공통 규칙
+CLAUDE.md                    Claude Code 시작 규칙
 tybot-specialist.toml        봇 정보(키·이름·분야·버전). 필드를 더하거나 빼지 않습니다
 contract/prompts/system.md   봇의 역할과 제한
 contract/tests/cases.json    계약 시험 사례(실제 업무 내용 넣지 않기)
@@ -49,14 +66,15 @@ service/                     (독립 실행만) Python 서비스
 
 ## 개발 순서
 
-1. `tybot-specialist.toml` 의 `key`·`name`·`domain`·`version` 을 고칩니다
-2. `contract/prompts/system.md` 에 역할과 제한을 씁니다
-3. `contract/tests/cases.json` 에 시험 사례를 넣습니다 — **실제 업무 내용·개인정보는 넣지 않습니다**
-4. (독립 실행) `service/tybot-specialist.independent.toml` 을 맨 위 `tybot-specialist.toml` 로
-   덮어쓰고 `key`·`name`·`domain`·`version` 을 고친 뒤, `service/src/tybot_bot/answer.py` 를 고칩니다
-5. 검사:
+1. AI 에이전트가 `AGENTS.md`·`CLAUDE.md`·이 README를 읽게 합니다
+2. `tybot-specialist.toml` 의 `key`·`name`·`domain`·`version` 을 확인합니다. 콘솔에서
+   「이 봇용 템플릿」을 받았다면 실행 형태까지 이미 맞춰져 있습니다
+3. `contract/prompts/system.md` 에 역할과 제한을 씁니다
+4. `contract/tests/cases.json` 에 시험 사례를 넣습니다 — **실제 업무 내용·개인정보는 넣지 않습니다**
+5. 독립 실행 봇은 `service/src/tybot_bot/answer.py` 를 고칩니다
+6. 검사:
    ```bash
-   python scripts/validate_contract.py          # Master 종속(v1 매니페스트)일 때
+   python scripts/validate_contract.py          # Master 종속(v1)·독립 실행(v2) 공통
    python -m unittest discover -s service/tests
    ```
    개발 PC 에서 직접 띄워 보려면(127.0.0.1 에만 열림):
@@ -64,11 +82,11 @@ service/                     (독립 실행만) Python 서비스
    mkdir credentials && echo dev-only-secret > credentials/hmac
    CREDENTIALS_DIRECTORY=credentials TYBOT_BOT_DEV_PORT=8790 PYTHONPATH=service/src python -m tybot_bot.server
    ```
-6. 커밋하고 **버전 태그**를 붙입니다(`v0.1.0` — `tybot-specialist.toml` 의 `version` 과 같게).
+7. 커밋하고 **버전 태그**를 붙입니다(`v0.1.0` — `tybot-specialist.toml` 의 `version` 과 같게).
    태그는 한 번 붙이면 옮기지 않습니다. 고치려면 새 버전을 냅니다
-7. 콘솔 **운영 > 봇 관리**(개발자에게는 「내 봇」)에서 봇을 골라 「버전 제출」 에 태그를 넣습니다
-8. 서버 실행기가 1분 안에 저장소를 가져와 검사·빌드합니다. 「빌드 완료」 가 되면 **배포 요청**
-9. 실행기가 시험 실행(상태 확인 `/v1/health`)을 합니다. 통과하면 **다른 관리자**가 승인하고,
+8. 콘솔 **운영 > 봇 관리**(개발자에게는 「내 봇」)에서 봇을 골라 「버전 제출」 에 태그를 넣습니다
+9. 서버 실행기가 1분 안에 저장소를 가져와 검사·빌드합니다. 「빌드 완료」 가 되면 **배포 요청**
+10. 실행기가 시험 실행(상태 확인 `/v1/health`)을 합니다. 통과하면 **다른 관리자**가 승인하고,
    그때부터 서버에서 돕니다. 끄려면 「중지」
 
 > Master 종속 봇은 8번에서 계약 검사까지 합니다(서버에서 따로 돌지 않습니다).

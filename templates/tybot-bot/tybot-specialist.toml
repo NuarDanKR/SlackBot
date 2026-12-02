@@ -1,3 +1,6 @@
+# TYBot 봇 Manifest — 저장소 루트에 이 이름 그대로 둡니다.
+# 콘솔에서 「이 봇용 템플릿」을 받으면 key/name/domain이 채워집니다.
+# 필드를 추가·삭제하지 말고 값만 수정하세요. version 0.1.0은 Git 태그 v0.1.0과 같습니다.
 schema = "tybot-specialist/v1"
 key = "example-specialist"
 name = "예시 전문 봇"

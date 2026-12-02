@@ -141,8 +141,34 @@ def _active_developers() -> list[dict]:
 @router.get("/api/bot-developers")
 def get_bot_developers(user: User) -> dict:
     """봇 추가 화면의 담당 개발자 목록. 이메일·이름·역할만 나간다."""
-    _require_admin(user)
-    return {"developers": _active_developers()}
+    _require_developer(user)
+    rows = _active_developers()
+    if not user.is_admin:
+        rows = [row for row in rows if row["email"] == user.email.lower()]
+    return {"developers": rows}
+
+
+@router.get("/api/bot-registration-workspaces")
+def get_bot_registration_workspaces(user: User) -> dict:
+    """봇 추가에서 고를 수 있는 최소 워크스페이스 목록.
+
+    관리자용 `/api/workspaces` 는 토큰 mask·비용 설정까지 담으므로 개발자에게 재사용하지
+    않는다. 개발자는 자기 콘솔 계정에 배정된 key·label만 본다.
+    """
+    from . import workspace_store
+
+    _require_developer(user)
+    try:
+        rows = workspace_store.list_workspaces()
+    except WorkspaceStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "workspaces": [
+            {"key": str(row["key"]), "label": str(row.get("label") or row["key"])}
+            for row in rows
+            if user.is_admin or user.may_see(str(row["key"]))
+        ]
+    }
 
 
 @router.post("/api/bots")
@@ -152,10 +178,22 @@ def post_bot(body: RegistrationBody, request: Request, user: User) -> dict:
     Slack 연결은 워크스페이스 연결 탭의 신원 검사를, Master 호출은 배정·런타임
     승인을 따로 거친다.
     """
-    _require_admin(user)
+    _require_developer(user)
     _check_write_request(request)
+    if not user.is_admin:
+        if body.developerEmail.strip().lower() != user.email.lower():
+            raise HTTPException(status_code=403, detail="개발자는 자신을 담당자로만 등록할 수 있습니다.")
+        outside = sorted({key for key in body.targetWorkspaces if not user.may_see(key)})
+        if outside:
+            raise HTTPException(
+                status_code=403,
+                detail="담당 워크스페이스 밖에는 봇을 등록할 수 없습니다.",
+            )
     actor = _actor(user, body.reason)
-    known = {row["email"] for row in _active_developers()}
+    known = (
+        {row["email"] for row in _active_developers()}
+        if user.is_admin else {user.email.lower()}
+    )
     try:
         detail = bot_admin.register_bot(
             bot_admin.Registration(
@@ -338,7 +376,12 @@ def get_bot_template(user: User, key: str = "") -> Response:
             bot_versions.require_owner(viewer, registration)
             description = str(registration.get("description") or "").strip()
             name = str(registration.get("display_name") or wanted)
-            return {"key": wanted, "name": name, "domain": description or name}
+            return {
+                "key": wanted,
+                "name": name,
+                "domain": description or name,
+                "runtime_kind": str(registration.get("runtime_kind") or "master_dependent"),
+            }
 
         bot = _version_call(lookup)
     try:

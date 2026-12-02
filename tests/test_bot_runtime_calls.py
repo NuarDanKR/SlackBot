@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -244,7 +245,7 @@ def test_the_template_zip_has_the_skeleton():
     names = _names(data)
     for required in ("tybot-specialist.toml", "service/src/tybot_bot/server.py",
                      "service/src/tybot_bot/answer.py", "service/tybot-specialist.independent.toml",
-                     "README.md"):
+                     "AGENTS.md", "CLAUDE.md", "README.md"):
         assert f"tybot-bot-template/{required}" in names
     assert not any("__pycache__" in n for n in names)
 
@@ -265,6 +266,39 @@ def test_a_registered_bot_gets_its_own_key_in_both_manifests():
     assert (manifest.key, manifest.name, manifest.domain) == ("legal", "법무 봇", "계약서 검토")
     v1 = archive.read("tybot-bot-legal/tybot-specialist.toml").decode("utf-8")
     assert 'key = "legal"' in v1
+
+
+def test_an_independent_bot_gets_the_v2_manifest_at_the_repository_root():
+    import tomllib
+
+    _name, data = bot_template.build_zip({
+        "key": "legal", "name": "법무 봇", "domain": "계약서 검토",
+        "runtime_kind": "independent",
+    })
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    root_manifest = archive.read("tybot-bot-legal/tybot-specialist.toml")
+
+    parsed = tomllib.loads(root_manifest.decode("utf-8"))
+    assert parsed["schema"] == "tybot-specialist/v2"
+    assert parsed["key"] == "legal"
+
+
+def test_the_independent_template_validator_accepts_its_v2_manifest(tmp_path):
+    _name, data = bot_template.build_zip({
+        "key": "legal", "name": "법무 봇", "domain": "계약서 검토",
+        "runtime_kind": "independent",
+    })
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        archive.extractall(tmp_path)
+
+    result = subprocess.run(
+        [sys.executable, "scripts/validate_contract.py"],
+        cwd=tmp_path / "tybot-bot-legal",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_quotes_in_a_name_cannot_break_the_manifest():

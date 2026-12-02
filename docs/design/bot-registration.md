@@ -13,22 +13,22 @@ SQL 재적용뿐이라, 봇 하나 늘리는 데 서버 작업자가 필요하�
 
 | 항목 | 결정 |
 |---|---|
-| 누가 등록하나 | **관리자.** 담당 개발자(활성 콘솔 사용자)를 지정한다 |
+| 누가 등록하나 | **개발자·관리자.** 개발자는 본인/허용 워크스페이스만, 관리자는 담당 개발자를 지정한다 |
 | 실행 형태 | 등록 때 고른다: `master_dependent` / `independent` |
 | 저장소 | github.com HTTPS. 공개·비공개 둘 다 받는다(비공개는 표시만, 읽기 열쇠는 빌드 단계) |
 | 독립 봇 언어 | **Python 하나로 시작.** Node 는 기존 Hermes 용으로만 남긴다 |
-| 시작 뼈대 | 별도 템플릿 저장소(`tybot-bot-template`)에서 받는다 |
+| 시작 뼈대 | 콘솔의 개인화 ZIP(`templates/tybot-bot/` 정본)에서 받는다 |
 
 ### 실행 형태
 
 | | Master 종속 | 독립 |
 |---|---|---|
 | 런타임 | 없음 — Master 가 계약(프롬프트·규칙)을 불러 쓴다 | 격리 컨테이너 |
-| Slack | 직접 안 붙음 (`slack_connectable=false`) | 자기 Slack 앱으로 붙을 수 있음 |
+| Slack | 직접 안 붙음 (`slack_connectable=false`) | 현재 직접 붙지 않음 — Master가 질문을 전달 |
 | Master 내부 호출 | 대상 (`internally_invokable=true`) | 대상 아님 |
 | 아카이브·DB | 접근 없음 — Master 가 권한 필터한 근거만 받는다 | **접근 없음.** 사내 자료가 필요하면 Master 에 묻는다 |
 
-독립 봇이 Slack 에 직접 답하더라도 **아카이브·DB 를 직접 읽게 하지 않는다**(절대 원칙 3).
+독립 봇도 Slack 에 직접 답하지 않고 Master가 권한 필터를 마친 질문·근거만 받는다.
 그 경계를 열면 권한 판정이 봇마다 따로 생기고, 하나만 느슨해도 전체가 샌다.
 
 ## 등록은 기록이지 켜는 것이 아니다
@@ -46,7 +46,8 @@ SQL 재적용뿐이라, 봇 하나 늘리는 데 서버 작업자가 필요하�
 ## 단계
 
 1. **등록** (이번) — `bot_registration` 표, `POST /api/bots`, `GET /api/bot-developers`,
-   콘솔 「봇 추가」
+   `GET /api/bot-registration-workspaces`, 콘솔 「봇 추가」. 개발자는 자기 이메일과 배정된
+   워크스페이스로만 등록하고, 관리자는 다른 활성 개발자를 지정할 수 있다
 2. **버전 제출·빌드 상태** (구현, `bot_versions.py`)
    - `POST /api/bots/{key}/versions` — **태그만** 받는다. 주소는 등록한 것을 쓴다(제출 때
      주소를 받으면 승인한 저장소와 빌드하는 저장소가 갈린다). 움직이는 ref·같은 태그 재제출 거절.
@@ -105,8 +106,10 @@ SQL 재적용뿐이라, 봇 하나 늘리는 데 서버 작업자가 필요하�
 ## 템플릿
 
 `templates/tybot-bot/` 가 정본이다. 콘솔이 `GET /api/bot-template.zip[?key=]` 로 내려준다
-(관리자·개발자, `key` 는 그 봇의 담당자만). `key` 를 주면 두 매니페스트의 key·name·domain 을
-채운다. 규격 상수가 Master 와 같은지 `tests/test_bot_runtime_calls.py` 가 고정한다
+(관리자·개발자, `key` 는 그 봇의 담당자만). `key` 를 주면 key·name·domain 을 채우고,
+등록된 실행 형태에 맞는 v1 또는 v2 Manifest를 루트 `tybot-specialist.toml` 로 제공한다.
+`AGENTS.md`·`CLAUDE.md`에는 SlackBot의 원문·권한·시크릿 규칙을 서브봇 경계에 맞게 담는다.
+규격 상수가 Master 와 같은지 `tests/test_bot_runtime_calls.py` 가 고정한다
 
 ## 하지 않는 것
 

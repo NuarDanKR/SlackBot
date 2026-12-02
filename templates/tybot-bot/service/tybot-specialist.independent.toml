@@ -1,7 +1,7 @@
-# 독립 실행 봇용 매니페스트(v2).
+# 독립 실행 봇용 Manifest(v2).
 #
-# 독립 실행 봇으로 만들 때는 이 파일을 저장소 맨 위의 `tybot-specialist.toml` 로
-# **덮어써서** 씁니다(Master 종속용 v1 매니페스트를 대신합니다).
+# 콘솔에서 「이 봇용 템플릿」을 받으면 이 내용이 저장소 맨 위의
+# `tybot-specialist.toml` 에 자동으로 들어갑니다. 이 파일을 따로 복사할 필요가 없습니다.
 # 필드를 더하거나 빼지 마세요 — 서버가 모르는 값은 거절합니다.
 schema = "tybot-specialist/v2"
 key = "example-specialist"

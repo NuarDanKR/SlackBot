@@ -11,9 +11,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KEY_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$")
-REQUIRED = {
+V1_REQUIRED = {
     "schema", "key", "name", "domain", "release_type",
     "contract_version", "version", "artifacts",
+}
+V2_REQUIRED = {
+    "schema", "key", "name", "domain", "release_type", "contract_version", "version",
+    "runtime", "entrypoint", "health_path", "complete_path", "network_profile",
 }
 FORBIDDEN_PROMPT_TEXT = ("출처:", "slack.com/archives/", "file://", "DATABASE_URL")
 
@@ -59,26 +63,42 @@ def validate_cases(path: Path) -> None:
 def main() -> int:
     manifest_path = ROOT / "tybot-specialist.toml"
     manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    if set(manifest) != REQUIRED:
-        fail(f"매니페스트 필드가 계약과 다릅니다: {sorted(set(manifest) ^ REQUIRED)}")
-    if manifest["schema"] != "tybot-specialist/v1":
+    schema = manifest.get("schema")
+    if schema not in {"tybot-specialist/v1", "tybot-specialist/v2"}:
         fail("지원하지 않는 매니페스트 스키마입니다.")
+    required = V1_REQUIRED if schema == "tybot-specialist/v1" else V2_REQUIRED
+    if set(manifest) != required:
+        fail(f"매니페스트 필드가 계약과 다릅니다: {sorted(set(manifest) ^ required)}")
     if not isinstance(manifest["key"], str) or not KEY_RE.fullmatch(manifest["key"]):
         fail("key는 영문 소문자로 시작하는 2~32자의 소문자·숫자·하이픈이어야 합니다.")
-    if manifest["release_type"] != "prompt-contract" or manifest["contract_version"] != "v1":
-        fail("현재는 prompt-contract의 v1 계약만 지원합니다.")
     if not isinstance(manifest["version"], str) or not VERSION_RE.fullmatch(manifest["version"]):
         fail("version은 SemVer 형식이어야 합니다.")
     if not all(isinstance(manifest[key], str) and manifest[key].strip() for key in ("name", "domain")):
         fail("name과 domain은 비어 있을 수 없습니다.")
-    if not isinstance(manifest["artifacts"], list) or not manifest["artifacts"]:
-        fail("artifact가 하나 이상 필요합니다.")
-
-    files = [artifact_path(value) for value in manifest["artifacts"]]
     prompt = ROOT / "contract" / "prompts" / "system.md"
     cases = ROOT / "contract" / "tests" / "cases.json"
-    if prompt not in files or cases not in files:
-        fail("system.md와 cases.json은 필수 artifact입니다.")
+    if schema == "tybot-specialist/v1":
+        if manifest["release_type"] != "prompt-contract" or manifest["contract_version"] != "v1":
+            fail("v1은 prompt-contract 계약이어야 합니다.")
+        if not isinstance(manifest["artifacts"], list) or not manifest["artifacts"]:
+            fail("artifact가 하나 이상 필요합니다.")
+        files = [artifact_path(value) for value in manifest["artifacts"]]
+        if prompt not in files or cases not in files:
+            fail("system.md와 cases.json은 필수 artifact입니다.")
+    else:
+        if manifest["release_type"] != "http-service" or manifest["contract_version"] != "v2":
+            fail("v2는 http-service 계약이어야 합니다.")
+        if manifest["runtime"] != "python312":
+            fail("현재 독립 실행 봇 runtime은 python312만 지원합니다.")
+        if manifest["entrypoint"] != ["python", "-m", "tybot_bot.server"]:
+            fail("독립 실행 봇 entrypoint는 python -m tybot_bot.server로 고정됩니다.")
+        if manifest["health_path"] != "/v1/health" or manifest["complete_path"] != "/v1/complete":
+            fail("독립 실행 봇의 health/complete 경로가 계약과 다릅니다.")
+        if manifest["network_profile"] not in {"none", "anthropic-only"}:
+            fail("지원하지 않는 network_profile입니다.")
+        files = [prompt, cases]
+        if not all(path.is_file() and not path.is_symlink() for path in files):
+            fail("system.md와 cases.json이 필요합니다.")
     prompt_text = prompt.read_text(encoding="utf-8")
     found = [value for value in FORBIDDEN_PROMPT_TEXT if value in prompt_text]
     if found:

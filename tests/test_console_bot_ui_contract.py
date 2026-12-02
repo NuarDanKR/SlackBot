@@ -541,3 +541,25 @@ def test_the_manifest_tab_is_kept(bots_page):
     """전체 catalog 와 대조 이력은 탭에 남는다(요구 5)."""
     assert "Slack 앱 Manifest" in bots_page
     assert "/manage/bots/manifests" in bots_page
+
+
+# --- 개발자 셀프 등록·AI 에이전트 가이드 (B-104) ------------------------------
+
+def test_a_developer_can_open_bot_registration():
+    versions = (WEB / "pages" / "BotVersions.tsx").read_text(encoding="utf-8")
+    register = (WEB / "pages" / "BotRegister.tsx").read_text(encoding="utf-8")
+
+    assert "navigate('/manage/bots?add=1')" in versions
+    assert "query.get('add') === '1'" in BOTS.read_text(encoding="utf-8")
+    assert "/api/bot-registration-workspaces" in register
+    assert "개발자는 본인만 선택" in register
+
+
+def test_the_bot_guide_starts_from_personal_github_and_ai_rules():
+    guide = (WEB / "pages" / "BotGuide.tsx").read_text(encoding="utf-8")
+
+    assert "https://github.com/signup" in guide
+    assert "AGENTS.md" in guide and "CLAUDE.md" in guide
+    assert "tybot-specialist.toml" in guide
+    assert "AI 에이전트" in guide
+    assert "Slack 앱 Manifest는 만들지 않습니다" in guide

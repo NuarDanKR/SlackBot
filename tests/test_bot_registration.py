@@ -10,7 +10,7 @@
 3. **토큰이 붙은 저장소 주소가 저장되는 것.** DB·감사·화면에 남는다
 4. **이미 있는 봇을 덮는 것.** 조용히 넘기면 화면은 「등록됐다」 고 말한다
 5. **콘솔에 없는 사람을 담당 개발자로 적는 것.** 배포를 요청할 사람이 없다
-6. **admin·CSRF 없이 쓰는 것**
+6. **guest·CSRF 없이 쓰는 것.** 개발자는 자기 계정·담당 워크스페이스로만 등록한다
 
 가짜 저장소를 쓴다(`fake_bot_repo`).
 """
@@ -38,6 +38,7 @@ from tybot.console import app as console_app
 from tybot.console import bot_admin as admin
 
 DEV = "dev.one@example.com"
+LOGIN_DEV = "sh.kim@taeyoung.com"
 REPO_URL = "https://github.com/example-org/tybot-legal-bot"
 
 
@@ -214,17 +215,37 @@ def api_repo(monkeypatch, repo) -> FakeBotRepo:
     monkeypatch.setattr(admin, "default_repo", lambda: repo)
     monkeypatch.setattr(account_store, "list_users", lambda: [
         {"email": DEV, "name": "개발자", "role": "developer", "active": True},
+        {"email": LOGIN_DEV, "name": "김개발", "role": "developer", "active": True},
         {"email": "gone@example.com", "name": "퇴사자", "role": "developer", "active": False},
     ])
+    repo.workspace_rows.add("fin")
     return repo
 
 
-def test_registering_needs_admin(client, api_repo):
-    response = client.post("/api/bots", json=BODY, headers={**member(client), **CSRF})
-    assert response.status_code == 403
+def test_guest_cannot_register(client, api_repo):
     response = client.post("/api/bots", json=BODY, headers={**guest(client), **CSRF})
     assert response.status_code == 403
     assert api_repo.registrations() == []
+
+
+def test_developer_registers_self_inside_own_workspace(client, api_repo):
+    body = {**BODY, "developerEmail": LOGIN_DEV, "targetWorkspaces": ["fin"]}
+    response = client.post("/api/bots", json=body, headers={**member(client), **CSRF})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["registration"]["developerEmail"] == LOGIN_DEV
+
+
+def test_developer_cannot_assign_another_person_or_workspace(client, api_repo):
+    other = client.post("/api/bots", json=BODY, headers={**member(client), **CSRF})
+    assert other.status_code == 403
+    outside = client.post(
+        "/api/bots",
+        json={**BODY, "key": "tax", "developerEmail": LOGIN_DEV,
+              "targetWorkspaces": ["mgmt"]},
+        headers={**member(client), **CSRF},
+    )
+    assert outside.status_code == 403
 
 
 def test_registering_needs_csrf(client, api_repo):
@@ -260,9 +281,26 @@ def test_an_inactive_developer_is_refused(client, api_repo):
     assert response.status_code == 422
 
 
-def test_developer_list_has_only_active_users_and_needs_admin(client, api_repo):
-    assert client.get("/api/bot-developers", headers=member(client)).status_code == 403
+def test_developer_list_is_self_only_and_admin_sees_active_users(client, api_repo):
+    mine = client.get("/api/bot-developers", headers=member(client)).json()["developers"]
+    assert [row["email"] for row in mine] == [LOGIN_DEV]
 
     rows = client.get("/api/bot-developers", headers=owner(client)).json()["developers"]
-    assert [row["email"] for row in rows] == [DEV]
+    assert [row["email"] for row in rows] == [DEV, LOGIN_DEV]
     assert set(rows[0]) == {"email", "name", "role"}
+
+
+def test_registration_workspace_list_is_scoped_for_developer(client, api_repo, monkeypatch):
+    from tybot.console import workspace_store
+
+    monkeypatch.setattr(workspace_store, "list_workspaces", lambda: [
+        {"key": "fin", "label": "재무"},
+        {"key": "mgmt", "label": "경영"},
+    ])
+
+    mine = client.get("/api/bot-registration-workspaces", headers=member(client))
+    assert mine.status_code == 200
+    assert mine.json() == {"workspaces": [{"key": "fin", "label": "재무"}]}
+    all_rows = client.get("/api/bot-registration-workspaces", headers=owner(client))
+    assert [row["key"] for row in all_rows.json()["workspaces"]] == ["fin", "mgmt"]
+    assert client.get("/api/bot-registration-workspaces", headers=guest(client)).status_code == 403
