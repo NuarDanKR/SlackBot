@@ -1,0 +1,18 @@
+# 독립 실행 봇용 매니페스트(v2).
+#
+# 독립 실행 봇으로 만들 때는 이 파일을 저장소 맨 위의 `tybot-specialist.toml` 로
+# **덮어써서** 씁니다(Master 종속용 v1 매니페스트를 대신합니다).
+# 필드를 더하거나 빼지 마세요 — 서버가 모르는 값은 거절합니다.
+schema = "tybot-specialist/v2"
+key = "example-specialist"
+name = "예시 전문 봇"
+domain = "전문 분야를 입력하세요"
+release_type = "http-service"
+contract_version = "v2"
+version = "0.1.0"
+runtime = "python312"
+entrypoint = ["python", "-m", "tybot_bot.server"]
+health_path = "/v1/health"
+complete_path = "/v1/complete"
+# none: 바깥 인터넷에 나가지 않음 / anthropic-only: Claude API 만
+network_profile = "none"

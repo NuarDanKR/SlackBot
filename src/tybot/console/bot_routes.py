@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..managed_env import request_restart
@@ -318,6 +318,64 @@ def post_bot_stop(bot_key: str, body: ReasonBody, request: Request, user: User) 
         actor=user.email, category="specialist-runtime", action="bot_stop",
         target_type="specialist", target_id=key, workspace="", outcome="succeeded",
         metadata={"reason": body.reason},
+    )
+    return result
+
+
+@router.get("/api/bot-template.zip")
+def get_bot_template(user: User, key: str = "") -> Response:
+    """봇 기본 뼈대 ZIP. `key` 를 주면 그 봇의 키·이름으로 채운다(관리자·담당 개발자)."""
+    from . import bot_template, bot_versions
+
+    viewer = _viewer(user)
+    bot = None
+    wanted = key.strip().lower()
+    if wanted:
+        repo = bot_versions.default_repo()
+
+        def lookup() -> dict:
+            registration = bot_versions._registration(repo, wanted)
+            bot_versions.require_owner(viewer, registration)
+            description = str(registration.get("description") or "").strip()
+            name = str(registration.get("display_name") or wanted)
+            return {"key": wanted, "name": name, "domain": description or name}
+
+        bot = _version_call(lookup)
+    try:
+        filename, data = bot_template.build_zip(bot)
+    except bot_template.TemplateMissing as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+class MasterLinkBody(BaseModel):
+    workspaces: list[str] = Field(default_factory=list, max_length=50)
+    reason: str = Field(min_length=1)
+
+
+@router.post("/api/bots/{bot_key}/master-link")
+def post_bot_master_link(bot_key: str, body: MasterLinkBody, request: Request, user: User) -> dict:
+    """Master 가 이 봇을 부를 워크스페이스(관리자). 빈 목록이면 끈다."""
+    from . import bot_versions
+
+    viewer = _viewer(user)
+    _check_write_request(request)
+    key = bot_key.strip().lower()
+    actor = _actor(user, body.reason)
+    result = _version_call(lambda: bot_versions.set_master_link(
+        key, body.workspaces, viewer=viewer, actor=actor, repo=bot_versions.default_repo(),
+    ))
+    _audit_event(
+        actor=user.email, category="specialist-runtime", action="bot_master_link",
+        target_type="specialist", target_id=key, workspace="", outcome="succeeded",
+        metadata={"workspaces": result["workspaces"], "reason": body.reason},
     )
     return result
 

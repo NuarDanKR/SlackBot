@@ -81,6 +81,11 @@ ensure_user() {
   # 봇마다 다른 시스템 사용자. unit 의 User=specialist-%i 가 이 이름을 쓴다.
   id "specialist-$1" &>/dev/null \
     || useradd --system --no-create-home --shell /sbin/nologin "specialist-$1"
+  # Master(tybot)가 소켓 디렉터리(0750, 그룹 specialist-<key>)에 들어가야 부를 수 있다.
+  # 새 그룹은 tybot 서비스가 **다음에 시작할 때** 적용된다.
+  if ! id -nG tybot 2>/dev/null | tr ' ' '\n' | grep -qx "specialist-$1"; then
+    usermod -a -G "specialist-$1" tybot && log "tybot 을 specialist-$1 그룹에 넣었습니다 — tybot 재시작 후 Master 가 부를 수 있습니다"
+  fi
 }
 
 do_build() {

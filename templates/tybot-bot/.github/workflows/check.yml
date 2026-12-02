@@ -1,0 +1,26 @@
+name: bot-check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 계약 검사 (Master 종속 · v1 매니페스트일 때)
+        run: |
+          if grep -q '^schema = "tybot-specialist/v1"' tybot-specialist.toml; then
+            python scripts/validate_contract.py
+          else
+            echo "v2(독립 실행) 매니페스트 — 계약 검사는 서버 빌드에서 합니다"
+          fi
+      - name: 서비스 시험
+        run: python -m unittest discover -s service/tests -v
