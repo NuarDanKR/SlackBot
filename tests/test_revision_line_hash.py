@@ -244,13 +244,17 @@ class _Store:
     def __init__(self, root: Path, docs):
         self.root = root
         self._docs = docs
+        self.scopes: list[str] = []
 
     def audit_docs(self, *, dm_scope=""):
-        return self._docs
+        # 실제 저장소처럼 dm_scope 가 비면 DM 을 주지 않는다.
+        self.scopes.append(dm_scope)
+        return [d for d in self._docs if dm_scope or not d.dm_user]
 
 
-def _doc(lines, *, workspace=WS, channel_id=CH):
-    return SimpleNamespace(workspace=workspace, channel_id=channel_id, raw_lines=lines)
+def _doc(lines, *, workspace=WS, channel_id=CH, dm_user=None):
+    return SimpleNamespace(workspace=workspace, channel_id=channel_id, raw_lines=lines,
+                           dm_user=dm_user)
 
 
 def _store(tmp_path, lines, **kw):
@@ -338,3 +342,38 @@ def test_backfill_refuses_without_the_line_table(tmp_path):
 
     with pytest.raises(backfill.LineTableMissing):
         backfill.apply(plan, actor="a", connect=lambda: _Conn(_Cursor({"present": False})))
+
+
+# --- 5. DM 은 본인만의 기록이다 ----------------------------------------------------
+
+def test_the_console_scan_never_opens_dm_records(tmp_path):
+    """DM 은 exec·root 도 예외가 아니다. 콘솔 경로(기본값)는 DM 을 읽지도 세지도 않는다."""
+    store = _store(tmp_path, _edited(MULTILINE), channel_id="D0SELF", dm_user="U0SELF")
+
+    plan = backfill.scan(store, workspace=WS, fetch=lambda *_: {("D0SELF", TS): _latest()})
+
+    assert store.scopes == [""]
+    assert plan.mismatched == 0 and plan.fixes == []
+
+
+def test_even_a_leaky_store_does_not_put_dm_into_the_console_scan(tmp_path):
+    """저장소가 DM 을 섞어 줘도 여기서 한 번 더 막는다."""
+    store = _store(tmp_path, _edited(MULTILINE), channel_id="D0SELF", dm_user="U0SELF")
+    store.audit_docs = lambda **_: store._docs
+
+    plan = backfill.scan(store, workspace=WS, fetch=lambda *_: {("D0SELF", TS): _latest()})
+
+    assert plan.fixes == []
+
+
+def test_the_cli_can_fill_dm_but_never_lists_dm_coordinates(tmp_path):
+    store = _store(tmp_path, _edited(MULTILINE), channel_id="D0SELF", dm_user="U0SELF")
+
+    plan = backfill.scan(store, workspace=WS, include_dm=True,
+                         fetch=lambda *_: {("D0SELF", TS): _latest()})
+
+    assert store.scopes == ["*"]
+    assert len(plan.fixes) == 1 and plan.fixes[0].dm is True
+    summary = plan.summary()
+    assert summary["dmFixable"] == 1 and summary["samples"] == []
+    assert "D0SELF" not in str(summary)

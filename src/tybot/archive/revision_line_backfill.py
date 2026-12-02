@@ -26,6 +26,9 @@ revision 을 남기므로 그 줄이 가장 나중에 쓴 것이다.
 - 원문 MD 는 읽기만 한다
 - 본문은 어디에도 남기지 않는다. 결과에는 좌표와 개수만 든다
 - 먼저 센다(`scan`). 쓰는 것(`apply`)은 따로 부른다
+- **DM 은 기본으로 보지 않는다.** DM 은 본인만의 기록이고 exec·root 도 예외가
+  아니다(DM 작업공간 결정, 2026-09-18). 콘솔은 DM 을 열지 않는다. 서버 CLI 가
+  `--include-dm` 을 줄 때만 세고 채우며, 그때도 DM 좌표는 결과 표본에 넣지 않는다
 """
 
 from __future__ import annotations
@@ -48,6 +51,8 @@ class Fix:
     message_ts: str
     revision_no: int
     line_sha256: str
+    #: DM 좌표. 채우기는 하지만 사람에게 보이는 표본에는 넣지 않는다.
+    dm: bool = False
 
 
 @dataclass
@@ -70,9 +75,10 @@ class Plan:
             "fixable": len(self.fixes),
             "unresolved": len(self.unresolved),
             "unresolvedReasons": reasons,
+            "dmFixable": sum(1 for fix in self.fixes if fix.dm),
             "samples": [
                 {"channelId": fix.channel_id, "messageTs": fix.message_ts}
-                for fix in self.fixes[:sample]
+                for fix in [fix for fix in self.fixes if not fix.dm][:sample]
             ],
         }
 
@@ -96,8 +102,12 @@ def _rel(path, root: Path) -> str:
         return ""
 
 
-def scan(store, *, workspace: str, channel_id: str = "", fetch=None) -> Plan:
+def scan(
+    store, *, workspace: str, channel_id: str = "", fetch=None, include_dm: bool = False
+) -> Plan:
     """채울 것을 센다. **아무것도 쓰지 않는다.**
+
+    `include_dm` 은 서버 CLI 만 준다. 콘솔은 DM 을 열지 않는다(모듈 설명 참고).
 
     `fetch(workspace, coordinates)` 는 `{(channel_id, message_ts): _Latest}` 를
     돌려준다. 테스트가 갈아 끼운다.
@@ -106,8 +116,12 @@ def scan(store, *, workspace: str, channel_id: str = "", fetch=None) -> Plan:
     fetch = fetch or fetch_latest
     root = Path(store.root)
     seen: set[tuple[str, str]] = set()
-    for doc in store.audit_docs(dm_scope="*"):
+    for doc in store.audit_docs(dm_scope="*" if include_dm else ""):
         if str(doc.workspace or "") != workspace:
+            continue
+        is_dm = bool(getattr(doc, "dm_user", None))
+        if is_dm and not include_dm:
+            # 저장소가 DM 을 섞어 주더라도 여기서 한 번 더 막는다.
             continue
         doc_channel = str(doc.channel_id or "")
         if channel_id and doc_channel != channel_id:
@@ -128,11 +142,15 @@ def scan(store, *, workspace: str, channel_id: str = "", fetch=None) -> Plan:
         latest = fetch(workspace, [(doc_channel, ts) for ts in marked])
         for ts, members in marked.items():
             seen.add((doc_channel, ts))
-            _plan_one(plan, root, doc_channel, ts, members, latest.get((doc_channel, ts)))
+            _plan_one(
+                plan, root, doc_channel, ts, members, latest.get((doc_channel, ts)), dm=is_dm
+            )
     return plan
 
 
-def _plan_one(plan: Plan, root: Path, channel_id: str, ts: str, members, latest) -> None:
+def _plan_one(
+    plan: Plan, root: Path, channel_id: str, ts: str, members, latest, *, dm: bool = False
+) -> None:
     if latest is None:
         plan.mismatched += 1
         plan.unresolved.append((channel_id, ts, REASON_NO_RECORD))
@@ -167,7 +185,7 @@ def _plan_one(plan: Plan, root: Path, channel_id: str, ts: str, members, latest)
     if not digest:
         plan.unresolved.append((channel_id, ts, REASON_LINE_MISSING))
         return
-    plan.fixes.append(Fix(channel_id, ts, latest.revision_no, digest))
+    plan.fixes.append(Fix(channel_id, ts, latest.revision_no, digest, dm=dm))
 
 
 def fetch_latest(workspace: str, coordinates) -> dict:

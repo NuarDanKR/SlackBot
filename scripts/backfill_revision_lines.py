@@ -28,6 +28,10 @@ def main() -> int:
     parser.add_argument("--archive", default=None, help="기본: ARCHIVE_DIR")
     parser.add_argument("--apply", action="store_true", help="실제로 남긴다")
     parser.add_argument("--actor", default="cli", help="감사용 실행자")
+    parser.add_argument(
+        "--include-dm", action="store_true",
+        help="DM 개인 기록도 채운다(콘솔은 DM 을 열지 않는다). DM 좌표는 출력하지 않는다",
+    )
     args = parser.parse_args()
 
     with contextlib.suppress(Exception):
@@ -46,14 +50,15 @@ def main() -> int:
     store = ArchiveStore(args.archive or archive_dir())
     try:
         plan = backfill.scan(
-            store, workspace=args.workspace.strip().lower(), channel_id=args.channel.strip()
+            store, workspace=args.workspace.strip().lower(), channel_id=args.channel.strip(),
+            include_dm=args.include_dm,
         )
     except backfill.LineTableMissing as exc:
         print(exc)
         return 2
     summary = plan.summary()
     print(f"맞지 않던 좌표: {summary['mismatched']}건")
-    print(f"채울 수 있음: {summary['fixable']}건")
+    print(f"채울 수 있음: {summary['fixable']}건 (그중 DM {summary['dmFixable']}건)")
     print(f"채울 수 없음: {summary['unresolved']}건 {summary['unresolvedReasons'] or ''}")
     for item in summary["samples"]:
         print(f"  · {item['channelId']} {item['messageTs']}")
