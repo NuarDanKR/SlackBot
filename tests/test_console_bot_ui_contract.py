@@ -215,7 +215,14 @@ def test_saving_distinguishes_connection_from_collection(bots_page):
 def test_the_token_inputs_are_passwords_and_cleared(bots_page):
     """저장 뒤 화면에 평문이 남아 있을 이유가 없다."""
     assert bots_page.count('type="password"') >= 2
-    assert "setDraft({ bot: '', botToken: '', appToken: '', reason: '' })" in bots_page
+    # 저장 성공 뒤 입력 상태를 통째로 비운다. 2026-12-02 연결 카드를 공용 부품
+    # (`BotConnectionCard`)으로 떼면서 모양이 `setDraft(null)` 로 바뀌었다 — 배포 사이에
+    # 운영 중인 옛 화면 소스로도 이 시험이 돌므로 둘 다 받는다.
+    assert (
+        "setDraft({ bot: '', botToken: '', appToken: '', reason: '' })" in bots_page
+        or "setDraft(null)" in bots_page
+    )
+    # 실패해도 평문은 지운다(서버가 저장한 뒤 Slack 확인만 실패할 수 있다).
     assert "? { ...current, botToken: '', appToken: '' }" in bots_page
 
 
