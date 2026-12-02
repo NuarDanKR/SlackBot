@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 
 from tybot import bot_access
+from tybot.console import account_store
 from tybot.console import user_directory as store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +103,33 @@ def test_list_people_filters(connect):
     assert [p["empNo"] for p in store.list_people(q="전산", connect=connect)["people"]] == ["S1"]
     page = store.list_people(view="all", limit=1, offset=1, connect=connect)
     assert page["total"] == 3 and len(page["people"]) == 1
+
+
+def test_slack_person_role_change_creates_scoped_account_and_protects_admin(connect):
+    made = account_store.set_employee_role(
+        actor_email="staff@ty.co.kr", emp_no="E1", role="developer", connect=connect,
+    )
+    assert made == {
+        "email": "exec1@ty.co.kr", "empNo": "E1", "name": "김임원",
+        "role": "developer", "created": True, "workspaces": ["mgmt", "tyit"],
+    }
+    person = {p["empNo"]: p for p in store.list_people(connect=connect)["people"]}["E1"]
+    assert person["console"]["role"] == "developer"
+
+    promoted = account_store.set_employee_role(
+        actor_email="staff@ty.co.kr", emp_no="E1", role="admin", connect=connect,
+    )
+    assert promoted["created"] is False and promoted["workspaces"] == []
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT workspace FROM console_user_workspace WHERE email = 'exec1@ty.co.kr'"
+        ).fetchall()
+    assert rows == []
+
+    with pytest.raises(account_store.AccountStoreError, match="자신의 권한"):
+        account_store.set_employee_role(
+            actor_email="exec1@ty.co.kr", emp_no="E1", role="guest", connect=connect,
+        )
 
 
 def test_grant_allows_every_workspace_of_that_person(connect):

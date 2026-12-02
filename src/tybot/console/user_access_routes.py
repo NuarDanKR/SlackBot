@@ -9,6 +9,7 @@
 | 메서드 | 경로 | 하는 일 |
 |---|---|---|
 | GET  | `/api/people` | 사람 목록(view=slack·granted·all, q, workspace, bot) |
+| PUT  | `/api/people/{emp_no}/console-role` | Slack 사용자 콘솔 역할 변경 |
 | GET  | `/api/bot-access` | 한 봇의 부여·회수 이력 |
 | GET  | `/api/bot-access/check` | 봇이 내릴 판정 그대로(사번 또는 워크스페이스+Slack 사용자) |
 | POST | `/api/bot-access` | 부여 |
@@ -28,11 +29,12 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from . import account_sync, password_issue
+from . import account_store, account_sync, password_issue
 from . import user_directory as store
 from .auth import ConsoleUser
 
@@ -72,6 +74,10 @@ class PasswordResetBody(BaseModel):
 
 class InitialPasswordBody(BaseModel):
     apply: bool = False
+
+
+class ConsoleRoleBody(BaseModel):
+    role: Literal["guest", "developer", "admin"]
 
 
 #: 계정 동기화 실패 코드 → HTTP 상태
@@ -126,6 +132,35 @@ def build_router(
             return store.list_grants(bot=bot, emp_no=empNo)
         except store.UserDirectoryError as exc:
             raise _refused(exc) from exc
+
+    @router.put("/api/people/{emp_no}/console-role")
+    def put_person_console_role(
+        emp_no: str,
+        body: ConsoleRoleBody,
+        request: Request,
+        user: ConsoleUser = user_dependency,
+    ) -> dict:
+        """Slack 사용자 행에서 콘솔 역할만 변경한다.
+
+        비밀번호·활성 상태를 함께 덮어쓰는 일반 계정 수정 API와 분리해, 목록에서 역할을
+        바꿨다가 다른 계정 설정이 유실되지 않게 한다.
+        """
+        require_admin(user)
+        check_write_request(request)
+        try:
+            result = account_store.set_employee_role(
+                actor_email=user.email, emp_no=emp_no, role=body.role,
+            )
+            reload_accounts()
+        except account_store.AccountStoreError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        audit_event(
+            actor=user.email, category="console-user", action="role-change",
+            target_type="console-user", target_id=result["email"], outcome="succeeded",
+            metadata={"emp_no": result["empNo"], "role": result["role"],
+                      "created": result["created"]},
+        )
+        return result
 
     @router.get("/api/bot-access/check")
     def get_bot_access_check(
@@ -317,5 +352,5 @@ def build_router(
     return router
 
 
-__all__ = ["AccountSyncBody", "GrantBody", "InitialPasswordBody", "PasswordResetBody",
+__all__ = ["AccountSyncBody", "ConsoleRoleBody", "GrantBody", "InitialPasswordBody", "PasswordResetBody",
            "RevokeBody", "SourceChannel", "SourcesBody", "build_router"]
