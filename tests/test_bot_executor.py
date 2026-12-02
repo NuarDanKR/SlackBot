@@ -13,6 +13,7 @@
 
 Git·Podman·systemd 는 부르지 않는다. 가져오기는 가짜 함수, DB 는 가짜 저장소다.
 """
+
 from __future__ import annotations
 
 import os
@@ -59,12 +60,15 @@ def _tree(root: Path, manifest: str = V2, **files: str) -> Path:
 
 # --- 트리 검사 ---------------------------------------------------------------------
 
+
 def test_a_clean_tree_passes(tmp_path):
     bot_executor.check_tree(_tree(tmp_path / "src"))
 
 
-@pytest.mark.parametrize("name", [".env", ".env.local", "id_ed25519", "certs/server.pem",
-                                  "node_modules/x/index.js", ".npmrc"])
+@pytest.mark.parametrize(
+    "name",
+    [".env", ".env.local", "id_ed25519", "certs/server.pem", "node_modules/x/index.js", ".npmrc"],
+)
 def test_forbidden_files_are_refused(tmp_path, name):
     root = _tree(tmp_path / "src", **{name: "x"})
 
@@ -94,6 +98,7 @@ def test_a_symlink_is_refused(tmp_path):
 
 
 # --- 매니페스트 ---------------------------------------------------------------------
+
 
 def test_an_independent_bot_matches_its_key_and_tag(tmp_path):
     got = bot_executor.inspect_independent(_tree(tmp_path / "src"), bot_key="legal", tag="v1.0.0")
@@ -134,20 +139,36 @@ def test_a_master_dependent_contract_is_checked(tmp_path):
 
 # --- 지시 · 결과 ----------------------------------------------------------------------
 
+
 def test_a_job_carries_only_known_well_formed_fields(tmp_path):
-    path = bot_executor.write_job(tmp_path, "build-7", {
-        "action": "build", "key": "legal", "id": "7", "dir": "src-3", "network": "none",
-    })
+    path = bot_executor.write_job(
+        tmp_path,
+        "build-7",
+        {
+            "action": "build",
+            "key": "legal",
+            "id": "7",
+            "dir": "src-3",
+            "network": "none",
+        },
+    )
 
     assert path.read_text(encoding="ascii") == (
         "action=build\nkey=legal\nid=7\ndir=src-3\nnetwork=none\n"
     )
 
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("key", "../etc"), ("dir", "/etc"), ("dir", "src-1;rm"), ("digest", "sha256:zz"),
-    ("network", "host"), ("command", "x"),
-])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("key", "../etc"),
+        ("dir", "/etc"),
+        ("dir", "src-1;rm"),
+        ("digest", "sha256:zz"),
+        ("network", "host"),
+        ("command", "x"),
+    ],
+)
 def test_a_job_with_a_bad_value_is_not_written(tmp_path, field, value):
     fields = {"action": "build", "key": "legal", "id": "7", field: value}
 
@@ -167,14 +188,17 @@ def test_results_are_parsed_strictly():
     )
 
     assert [(r["action"], r["id"], r["status"]) for r in rows] == [
-        ("build", "7", "image_ready"), ("build", "8", "build_failed"),
-        ("stage", "9", "ok"), ("stage", "10", "error"),
+        ("build", "7", "image_ready"),
+        ("build", "8", "build_failed"),
+        ("stage", "9", "ok"),
+        ("stage", "10", "error"),
     ]
     assert rows[0]["digest"] == DIGEST and rows[0]["code"] == "none"
     assert rows[3]["code"] == "smoke-failed"
 
 
 # --- prepare · record -------------------------------------------------------------------
+
 
 class FakeRepo:
     def __init__(self) -> None:
@@ -227,9 +251,14 @@ class FakeStore:
 
 
 def _source(**over):
-    row = {"id": 1, "specialist": "legal", "release_ref": "v1.0.0",
-           "repository_url": "https://github.com/example-org/legal",
-           "repository_private": False, "runtime_kind": "independent"}
+    row = {
+        "id": 1,
+        "specialist": "legal",
+        "release_ref": "v1.0.0",
+        "repository_url": "https://github.com/example-org/legal",
+        "repository_private": False,
+        "runtime_kind": "independent",
+    }
     row.update(over)
     return row
 
@@ -316,8 +345,14 @@ def test_a_master_dependent_submission_is_verified_without_a_build(tmp_path):
 
 def test_prepare_writes_a_stage_job_with_a_fresh_secret(tmp_path):
     repo, st = FakeRepo(), FakeStore()
-    repo.stages = [{"id": 5, "specialist": "legal", "image_digest": DIGEST,
-                    "checks": [{"id": "network_profile", "detail": "anthropic-only"}]}]
+    repo.stages = [
+        {
+            "id": 5,
+            "specialist": "legal",
+            "image_digest": DIGEST,
+            "checks": [{"id": "network_profile", "detail": "anthropic-only"}],
+        }
+    ]
 
     bot_executor.prepare(repo, tmp_path, st=st)
 
@@ -380,18 +415,25 @@ def test_without_a_heartbeat_the_executor_is_not_ready(tmp_path):
 
 # --- 배포 요청 · 승인 · 중지 ---------------------------------------------------------------
 
+
 class VersionRepo:
     def __init__(self) -> None:
         self.audit_rows: list[dict] = []
         self.rows = {
-            "legal": {"bot_key": "legal", "runtime_kind": "independent",
-                      "developer_email": "dev@example.com",
-                      "repository_url": "https://github.com/example-org/legal",
-                      "repository_private": False},
-            "rules": {"bot_key": "rules", "runtime_kind": "master_dependent",
-                      "developer_email": "dev@example.com",
-                      "repository_url": "https://github.com/example-org/rules",
-                      "repository_private": False},
+            "legal": {
+                "bot_key": "legal",
+                "runtime_kind": "independent",
+                "developer_email": "dev@example.com",
+                "repository_url": "https://github.com/example-org/legal",
+                "repository_private": False,
+            },
+            "rules": {
+                "bot_key": "rules",
+                "runtime_kind": "master_dependent",
+                "developer_email": "dev@example.com",
+                "repository_url": "https://github.com/example-org/rules",
+                "repository_private": False,
+            },
         }
 
     def registration(self, key):
@@ -413,8 +455,14 @@ class DeployStore:
         return [d for d in self.deployments if d["specialist"] == key]
 
     def create_deployment(self, *, specialist, build_id, deployed_by):
-        row = {"id": len(self.deployments) + 1, "specialist": specialist, "state": "standby",
-               "health": "unknown", "deployed_by": deployed_by, "build_id": build_id}
+        row = {
+            "id": len(self.deployments) + 1,
+            "specialist": specialist,
+            "state": "standby",
+            "health": "unknown",
+            "deployed_by": deployed_by,
+            "build_id": build_id,
+        }
         self.deployments.append(row)
         return row["id"]
 
@@ -449,8 +497,9 @@ def test_the_owner_requests_a_deploy_and_nothing_turns_on():
 
 def test_a_master_dependent_bot_has_no_server_deploy():
     with pytest.raises(bot_admin.BotAdminRefused, match="Master 종속"):
-        bot_versions.request_deploy("rules", 1, viewer=DEV, actor=_act(), repo=VersionRepo(),
-                                    store=DeployStore())
+        bot_versions.request_deploy(
+            "rules", 1, viewer=DEV, actor=_act(), repo=VersionRepo(), store=DeployStore()
+        )
 
 
 def test_a_second_pending_request_is_refused():
@@ -466,12 +515,14 @@ def test_only_a_passed_smoke_can_be_approved():
     bot_versions.request_deploy("legal", 101, viewer=DEV, actor=_act(), repo=repo, store=st)
 
     with pytest.raises(bot_admin.BotAdminRefused, match="시험 실행"):
-        bot_versions.approve_deploy("legal", 1, viewer=ADMIN, actor=_act("admin@example.com"),
-                                    repo=repo, store=st)
+        bot_versions.approve_deploy(
+            "legal", 1, viewer=ADMIN, actor=_act("admin@example.com"), repo=repo, store=st
+        )
 
     st.deployments[0]["health"] = "ok"
-    bot_versions.approve_deploy("legal", 1, viewer=ADMIN, actor=_act("admin@example.com"),
-                                repo=repo, store=st)
+    bot_versions.approve_deploy(
+        "legal", 1, viewer=ADMIN, actor=_act("admin@example.com"), repo=repo, store=st
+    )
     assert st.activated == [1]
 
 
@@ -486,13 +537,15 @@ def test_a_developer_cannot_approve():
 
 def test_the_requester_cannot_approve_their_own_deploy():
     repo, st = VersionRepo(), DeployStore()
-    bot_versions.request_deploy("legal", 101, viewer=ADMIN, actor=_act("admin@example.com"),
-                                repo=repo, store=st)
+    bot_versions.request_deploy(
+        "legal", 101, viewer=ADMIN, actor=_act("admin@example.com"), repo=repo, store=st
+    )
     st.deployments[0]["health"] = "ok"
 
     with pytest.raises(bot_admin.BotAdminRefused, match="스스로"):
-        bot_versions.approve_deploy("legal", 1, viewer=ADMIN, actor=_act("admin@example.com"),
-                                    repo=repo, store=st)
+        bot_versions.approve_deploy(
+            "legal", 1, viewer=ADMIN, actor=_act("admin@example.com"), repo=repo, store=st
+        )
     assert st.activated == []
 
 
@@ -506,9 +559,13 @@ def test_the_owner_can_stop_their_bot():
 
 # --- root 쪽 스크립트 ---------------------------------------------------------------------
 
+
 def _code(path: Path) -> list[str]:
-    return [line for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip() and not line.lstrip().startswith("#")]
+    return [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
 
 
 def test_root_never_runs_python_as_root():
@@ -519,7 +576,7 @@ def test_root_never_runs_python_as_root():
     assert py_lines, "Python 을 부르는 줄이 없다"
     as_tybot = "\n".join(lines)
     start = as_tybot.index("as_tybot() {")
-    body = as_tybot[start:as_tybot.index("}", start)]
+    body = as_tybot[start : as_tybot.index("}", start)]
     assert "runuser -u tybot" in body
     for line in py_lines:
         assert line in body, f"as_tybot 밖에서 Python 을 부른다: {line}"
@@ -530,6 +587,33 @@ def test_root_copies_sources_without_following_links():
 
     assert "cp -RP" in script
     assert "-type l" in script
+
+
+def test_root_never_writes_or_chowns_inside_the_spool():
+    """spool 은 tybot 소유 디렉터리 아래다. 이름을 링크로 바꿔 두면 root 가 링크 끝을
+    덮어쓰거나 넘겨준다(2026-12-02 보안 검토). 결과는 root 전용 RUN_DIR 에서 모으고,
+    spool 로 넘기는 것은 tybot 권한의 O_EXCL 쓰기다."""
+    code = "\n".join(_code(HELPER))
+
+    assert 'RESULTS=$(mktemp "$RUN_DIR/' in code
+    assert 'chown tybot:tybot "$FINAL"' not in code
+    assert 'mv "$RESULTS"' not in code
+    assert 'runuser -u tybot -- /usr/bin/dd of="$FINAL" conv=excl' in code
+    # 있는 spool 에 install -o tybot 을 하면 링크 끝의 소유자가 바뀐다.
+    assert 'install -o tybot -g tybot -d -m 0700 "$SPOOL"' not in code
+    assert 'chown -h tybot:tybot "$SPOOL"' in code
+
+
+def test_root_reads_the_secret_as_tybot_and_writes_it_relative():
+    """확인 뒤 복사하는 틈에 링크로 바꿔치기하면 root 파일을 빼낼 수 있었다."""
+    code = "\n".join(_code(HELPER))
+
+    assert 'runuser -u tybot -- /usr/bin/cat -- "$secret_src"' in code
+    assert 'install -o root -g root -m 0600 "$secret_src"' not in code
+    body = code[code.index("install_secret() {") : code.index("do_stage() {")]
+    assert 'cd -P -- "$SECRETS"' in body
+    assert '"$(pwd -P)" == "$SECRETS"' in body
+    assert '"$SECRETS/' not in body  # 들어간 뒤에는 상대 경로만
 
 
 def test_root_only_calls_fixed_helpers():

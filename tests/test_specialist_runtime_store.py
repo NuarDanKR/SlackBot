@@ -204,6 +204,21 @@ def test_a_python_build_needs_no_lockfile(tmp_path):
     assert "dependency-denied" in got.stdout or "podman-missing" in got.stdout
 
 
+def test_the_networked_python_deps_stage_sees_no_submitted_code():
+    """의존성 단계만 네트워크가 열린다. 그 안에서 제출물의 sitecustomize.py 등이
+    import 되면 안 된다 — requirements.txt 만 읽기 전용으로 걸고 `python -I` 로 부른다."""
+    script = BUILD.read_text(encoding="utf-8")
+    body = script[
+        script.index("run_py_deps() {") : script.index("\n}\n", script.index("run_py_deps() {"))
+    ]
+
+    assert "python -I -m pip install" in body
+    assert '"$SRC/requirements.txt:/req/requirements.txt:ro' in body
+    assert '"$SRC:/work' not in body
+    assert "PYTHONPATH" not in body
+    assert "run_stage deps python" not in script
+
+
 def test_a_stdlib_python_build_asks_for_no_network():
     """의존성 네트워크는 requirements.txt 가 있을 때만 요구한다 — 실행하지 않고 본다."""
     script = BUILD.read_text(encoding="utf-8")

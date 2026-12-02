@@ -21,6 +21,11 @@
 # - spool 의 파일은 tybot 이 쓴 것이다 — **신뢰하지 않는 입력**으로 본다. 모르는 이름·
 #   형식이 어긋난 값이면 그 지시를 버린다
 # - 소스는 root 소유 디렉터리로 **링크를 따라가지 않고** 복사한 뒤 빌드한다
+# - **spool 안의 경로를 root 로 만들거나 열지 않는다.** /var/lib/tybot 은 tybot 소유라
+#   tybot 이 어느 이름이든 링크로 바꿔 둘 수 있다. spool 을 읽고 쓰는 것은 runuser 로
+#   tybot 에 내려가서 한다(결과 파일·시크릿). root 의 작업 파일은 RUN_DIR 에 둔다
+# - 시크릿 디렉터리도 /var/lib/tybot 아래다. 경로로 다루지 않고 **그 디렉터리로 들어가
+#   root 소유인지 확인한 뒤** 상대 경로로만 쓴다(cd 한 뒤에는 이름을 바꿔치기해도 무관)
 # - 콘솔에서 등록한 봇(desired 에 있는 key)만 건드린다. Hermes 같은 다른 전문 봇은 모른다
 set -uo pipefail
 
@@ -34,6 +39,8 @@ SUBBOTS_STATE=/var/lib/tybot-subbots
 BUILD=/usr/local/libexec/tybot-specialist-build
 DEPLOY=/usr/local/libexec/tybot-specialist-deploy
 LOCK=/run/tybot-bot-executor.lock
+# root 전용 작업 디렉터리. 결과·시크릿을 여기서 모은다 — tybot 이 손댈 수 없다.
+RUN_DIR=/run/tybot-bot-executor
 
 KEY_RE='^[a-z][a-z0-9-]{1,31}$'
 ID_RE='^[0-9]{1,12}$'
@@ -54,13 +61,20 @@ as_tybot() {
     "$PY" -m tybot.console.bot_executor "$@"
 }
 
-install -o tybot -g tybot -d -m 0700 "$SPOOL"
+# spool 이 없을 때만 만든다. 있는 경로에 `install -o tybot` 을 하면, 그 이름이 링크일 때
+# 링크 끝(예: /etc)의 소유자가 tybot 으로 바뀐다. mkdir 은 이미 있으면(링크여도) 실패하고,
+# chown -h 는 링크를 따라가지 않는다.
+if [[ ! -e "$SPOOL" && ! -L "$SPOOL" ]]; then
+  mkdir -m 0700 "$SPOOL" && chown -h tybot:tybot "$SPOOL"
+fi
+[[ -d "$SPOOL" && ! -L "$SPOOL" ]] || { log "spool 이 디렉터리가 아닙니다"; exit 2; }
 install -o root -g root -d -m 0700 "$BUILD_SRC"
+install -o root -g root -d -m 0700 "$RUN_DIR"
 
 as_tybot prepare || log "prepare 실패 — 이번 차례는 지시만 처리합니다"
 
-RESULTS="$SPOOL/.results-$$"
-: > "$RESULTS"
+RESULTS=$(mktemp "$RUN_DIR/results.XXXXXXXX") || { log "작업 파일을 만들지 못했습니다"; exit 1; }
+trap 'rm -f "$RESULTS"' EXIT
 result() { printf '%s\n' "$*" >> "$RESULTS"; }
 
 # 지시 파일 한 개를 읽어 연관 배열 J 에 넣는다. 모르는 이름이 있으면 실패.
@@ -146,16 +160,40 @@ restore() {
   fi
 }
 
+install_secret() {
+  # $SECRETS 의 부모(/var/lib/tybot)는 tybot 소유다. 경로로 쓰면 그 사이 tybot 이
+  # specialist-secrets 를 링크로 바꿔 root 가 엉뚱한 곳에 쓰게 할 수 있다.
+  # 그래서 **들어간 뒤** 실제 위치와 소유자를 확인하고, 상대 경로로만 쓴다.
+  local key=$1 src=$2
+  (
+    cd -P -- "$SECRETS" 2>/dev/null || exit 1
+    [[ "$(pwd -P)" == "$SECRETS" && "$(stat -c '%u:%a' .)" == "0:700" ]] || exit 1
+    if [[ -L "$key" ]]; then exit 1; fi
+    install -o root -g root -d -m 0700 "./$key" || exit 1
+    install -o root -g root -m 0600 "$src" "./$key/hmac.new" || exit 1
+    mv -f -- "./$key/hmac.new" "./$key/hmac"
+  )
+}
+
 do_stage() {
   local key=${J[key]} id=${J[id]} digest=${J[digest]:-} secret=${J[secret]:-}
   [[ "$digest" =~ $DIGEST_RE ]] || { result "stage $id error - - job-invalid"; return; }
   [[ "$secret" =~ ^secret-${key}-${id}$ ]] || { result "stage $id error - - job-invalid"; return; }
   local secret_src="$SPOOL/$secret"
-  if [[ -L "$secret_src" || ! -s "$secret_src" ]]; then result "stage $id error - - secret-missing"; return; fi
+  # **tybot 권한으로** 읽는다. 확인과 복사 사이에 링크로 바꿔치기해도, 따라간 끝은
+  # tybot 이 원래 읽을 수 있는 파일뿐이다(root 파일을 빼내는 통로가 되지 않는다).
+  local secret_tmp
+  secret_tmp=$(mktemp "$RUN_DIR/secret.XXXXXXXX") || { result "stage $id error - - secret-missing"; return; }
+  if ! runuser -u tybot -- /usr/bin/cat -- "$secret_src" > "$secret_tmp" 2>/dev/null \
+     || [[ ! -s "$secret_tmp" ]]; then
+    rm -f "$secret_tmp"; result "stage $id error - - secret-missing"; return
+  fi
+  runuser -u tybot -- /usr/bin/rm -f -- "$secret_src"
   ensure_user "$key"
-  install -o root -g root -d -m 0700 "$SECRETS/$key"
-  install -o root -g root -m 0600 "$secret_src" "$SECRETS/$key/hmac"
-  rm -f "$secret_src"
+  if ! install_secret "$key" "$secret_tmp"; then
+    rm -f "$secret_tmp"; result "stage $id error - - secret-missing"; return
+  fi
+  rm -f "$secret_tmp"
   write_network "$key" "${J[network]:-none}"
   if "$DEPLOY" stage "$key" "$digest" >/dev/null 2>&1; then
     result "stage $id ok"
@@ -190,8 +228,11 @@ for key in "${!WANT[@]}"; do
   fi
 done
 
+# 결과를 spool 에 넘기는 것도 **tybot 권한으로** 한다. root 로 spool 안 이름에 쓰거나
+# chown 하면, 그 이름이 링크일 때 root 가 링크 끝을 덮어쓰거나 넘겨준다.
+# conv=excl 은 O_CREAT|O_EXCL 이다 — 이미 있는 이름(링크 포함)이면 실패한다.
 FINAL="$SPOOL/results-$(date +%s)-$$"
-mv "$RESULTS" "$FINAL"
-chown tybot:tybot "$FINAL"
-chmod 0600 "$FINAL"
+if ! (umask 077; runuser -u tybot -- /usr/bin/dd of="$FINAL" conv=excl status=none) < "$RESULTS"; then
+  log "결과 파일을 넘기지 못했습니다"; exit 1
+fi
 as_tybot record "$FINAL" || log "record 실패 — 결과 파일을 남겨 둡니다: $FINAL"
