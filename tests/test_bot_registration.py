@@ -87,7 +87,7 @@ def test_a_registered_bot_appears_with_its_registration(repo, actor):
 
 def test_registering_turns_nothing_on(repo, actor):
     """**이 시험이 이 기능의 경계다.** 등록만으로 연결·라우트·런타임이 생기지 않는다."""
-    _register(repo, actor, runtime_kind="independent")
+    _register(repo, actor, runtime_kind="master_dependent")
 
     detail = admin.bot_detail("legal", repo)
     assert detail["bindings"] == []
@@ -102,15 +102,19 @@ def test_initial_bots_have_no_registration(repo):
     assert rows["master"]["registration"] is None
 
 
-@pytest.mark.parametrize(("kind", "slack", "internal"), [
-    ("master_dependent", False, True),
-    ("independent", True, False),
-])
-def test_runtime_kind_decides_how_the_bot_connects(repo, actor, kind, slack, internal):
+def test_a_master_dependent_bot_connects_only_through_master(repo, actor):
     """Master 종속 봇은 Slack 에 직접 붙지 않는다 — 권한 판정 자리를 지킨다."""
-    detail = _register(repo, actor, runtime_kind=kind)
+    detail = _register(repo, actor, runtime_kind="master_dependent")
 
-    assert (detail["slackConnectable"], detail["internallyInvokable"]) == (slack, internal)
+    assert (detail["slackConnectable"], detail["internallyInvokable"]) == (False, True)
+
+
+def test_an_independent_runtime_can_no_longer_be_registered(repo, actor):
+    """B-105: 봇별 독립 런타임은 새로 만들지 않는다. 등록 단계에서 막고 아무것도 남기지 않는다."""
+    with pytest.raises(admin.BotAdminRefused, match="독립 실행 봇은 더 이상 등록하지 않습니다"):
+        _register(repo, actor, runtime_kind="independent")
+
+    assert all(row["key"] != "legal" for row in admin.bots(repo)["bots"])
 
 
 def test_a_master_dependent_bot_cannot_get_slack_tokens(repo, actor):

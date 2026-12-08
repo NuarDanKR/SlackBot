@@ -132,7 +132,11 @@ def test_vipbot_is_built_to_prefer_canvas():
     vip = source[source.index("vip_bot = WorkspaceBot(") :]
     vip = vip[: vip.index(")\n")]
 
-    assert "prefer_canvas=True" in vip
+    # B-105: VIPBot 구성은 선언형 profile 에서 온다.
+    assert "**vip_bot_profile.workspace_bot_options()" in vip
+    from tybot.bot_profile import builtin
+
+    assert builtin("vipbot").workspace_bot_options()["prefer_canvas"] is True
     assert "prefer_canvas: bool = False" in source  # TYBot 기본값은 그대로
 
 

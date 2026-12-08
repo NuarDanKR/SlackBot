@@ -97,7 +97,7 @@ _최종 갱신: 2026-11-12_
 | [B-102](#b-102) | **Vision 처리 실패 이미지를 Slack 「재처리」 답글·콘솔 단추로 다시 보내기** | **높음** | 진행중 (Claude/2026-11-30 · 코드·시험 완료, 배포 대기) | B-81, B-100, B-101 |
 | [B-103](#b-103) | **Slack 사용자 목록에서 콘솔 역할(게스트·개발자·관리자) 변경** | **높음** | 완료 (SlackBot `676fa53` · console-web `1593d37` · 배포 대기) | B-08, B-05 |
 | [B-104](#b-104) | **개발자 셀프 봇 등록과 AI 에이전트용 봇 템플릿·가이드** | **높음** | 완료 (Codex/2026-12-03 · 코드·시험 완료, 커밋·배포 대기) | B-38, B-53, B-103 |
-| [B-105](#b-105) | **공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-104, B-38 |
+| [B-105](#b-105) | **공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 profile 검증기·독립 등록 차단·계약 시험 완료, VIPBot 이관 중) | B-104, B-38 |
 | [B-106](#b-106) | **TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-105 |
 | [B-107](#b-107) | **사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-93, B-106 |
 | [B-108](#b-108) | **부분 근거 답변(answered_partial)·채널 전체 문맥·확인 질문 재개** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-107 |
@@ -1515,6 +1515,12 @@ writer·LLM gateway 를 갖지 않는다. 공유 `WorkspaceBot` 위에서 선언
 **할 일.** `bot_profile` 표·validator(모르는 키 거절, 레지스트리 모델만, hook 은 이름 선택),
 VIPBot 을 첫 profile 로 이관(동작 불변), B-104 `independent` 신규 등록 차단(자산은 롤백용 보존),
 `deploy/*.service`·`*.timer`·`SocketModeHandler(` 허용 목록 계약 시험.
+
+**1단계(2026-12-08).** `tybot.bot_profile`(스키마 `tybot-bot-profile/v1`, 모르는 키·런타임 키·미등록 모델/hook/capability·프롬프트 문자열 거절)과 TYBot·VIPBot 기본 profile. VIPBot 의
+`WorkspaceBot` 구성은 profile 에서 온다(동작 불변). `register_bot` 이 `independent` 를 거절.
+`tests/test_shared_runtime_contract.py` 가 systemd 단위·Socket Mode 자리 허용 목록을 고정.
+**남은 것:** profile 을 DB(`bot_profile` 표)로 옮겨 콘솔에서 등록, TYBot 구성도 profile 로,
+운영 중인 독립 봇 종료와 executor·specialist 단위 제거, console-web 「봇 추가」 의 독립 선택지 제거.
 
 ## B-106
 ### TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로

@@ -698,21 +698,19 @@ def test_the_vip_branch_only_passes_configuration_to_the_common_bot():
 
     source = inspect.getsource(pilot.build_bots)
     branch = source[source.index("vip_connections = _vip_runtime_credentials") :]
-    for name in (
-        "request_context_resolver",
-        "question_transform",
-        "bot_name",
-        "realtime",
-        "autojoin",
-        "operational_owner",
-        "private_answers",
-    ):
+    for name in ("request_context_resolver", "question_transform"):
         assert name in branch, f"VIP 분기가 {name} 을 넘기지 않는다"
+    # B-105: 나머지 구성은 선언형 profile 이 정한다.
+    assert "**vip_bot_profile.workspace_bot_options()" in branch
+
+    from tybot.bot_profile import builtin
+
+    options = builtin("vipbot").workspace_bot_options()
     # 쓰는 쪽은 켜지지 않고, 전달은 DM 으로 고정된다.
-    assert "realtime=False" in branch
-    assert "autojoin=False" in branch
-    assert "operational_owner=False" in branch
-    assert "private_answers=True" in branch
+    assert options == {
+        "bot_name": "vipbot", "realtime": False, "autojoin": False,
+        "operational_owner": False, "private_answers": True, "prefer_canvas": True,
+    }
 
 
 def test_a_failed_canvas_falls_back_to_the_message_and_logs_the_slack_code(

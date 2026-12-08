@@ -584,6 +584,12 @@ def set_connection_state(
 #:   **아카이브·DB 를 직접 읽지 않는다** — 사내 자료는 Master 에 묻는다(원칙 3)
 RUNTIME_KINDS = ("master_dependent", "independent")
 
+#: **새로 등록하지 않는 실행 형태**(B-105, 2026-12-08 오너 결정). 봇마다 런타임을 두면
+#: 권한 판정·비용 원장·봇 발언 제외가 봇 수만큼 복제된다. 새 봇은 공유 런타임 위의
+#: 선언형 profile(`tybot.bot_profile`)로만 만든다. 이미 등록된 독립 봇의 기록·버전·종료
+#: 경로는 그대로 두므로 `RUNTIME_KINDS` 에서는 빼지 않는다.
+RETIRED_RUNTIME_KINDS = frozenset({"independent"})
+
 BOT_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
 MAX_DISPLAY_NAME = 60
@@ -654,6 +660,11 @@ def register_bot(
     description = request.description.strip()
     if len(description) > MAX_DESCRIPTION:
         raise BotAdminRefused(f"설명은 {MAX_DESCRIPTION}자 이하로 적어 주세요.")
+    if request.runtime_kind in RETIRED_RUNTIME_KINDS:
+        raise BotAdminRefused(
+            "독립 실행 봇은 더 이상 등록하지 않습니다. 모든 봇은 공유 런타임에서 돌고,"
+            " 봇마다 다른 것은 profile 로 정합니다. Master 종속으로 등록하세요."
+        )
     if request.runtime_kind not in RUNTIME_KINDS:
         raise BotAdminRefused(f"모르는 실행 형태입니다: {request.runtime_kind}")
     developer = request.developer_email.strip().lower()

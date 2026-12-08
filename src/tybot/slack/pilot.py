@@ -5607,8 +5607,10 @@ def build_bots() -> list[WorkspaceBot]:
         live_bots[cfg.key] = bot
         bots.append(bot)
 
+    from ..bot_profile import builtin as builtin_profile
+    from ..bot_profile import question_transform as profile_question_transform
     from ..console.workspace_store import list_workspaces
-    from ..vip_profile import load_profile, question_for_engine
+    from ..vip_profile import load_profile
     from ..vip_workspace import build_engine as build_vip_engine
     from ..vip_workspace import context_resolver
 
@@ -5630,6 +5632,7 @@ def build_bots() -> list[WorkspaceBot]:
         configs, allowed_workspaces=set(managed_labels)
     )
     if vip_connections:
+        vip_bot_profile = builtin_profile("vipbot")
         vip_profile = load_profile()
         vip_qa_log = QALog(
             os.getenv("VIPBOT_QA_LOG_DIR", "/var/lib/tybot-vipbot/qa"),
@@ -5655,6 +5658,7 @@ def build_bots() -> list[WorkspaceBot]:
                 bot_token=vip_bot_token,
                 app_token=vip_app_token,
             )
+            # B-105: 봇마다 다른 것은 선언형 profile 이 정한다. 같은 런타임·같은 엔진 코드.
             vip_bot = WorkspaceBot(
                 vip_cfg,
                 store=store,
@@ -5662,14 +5666,9 @@ def build_bots() -> list[WorkspaceBot]:
                 qa_log=vip_qa_log,
                 archive_dir=archive_dir,
                 request_context_resolver=context_resolver(vip_workspace),
-                question_transform=question_for_engine,
-                bot_name="vipbot",
-                realtime=False,
-                autojoin=False,
-                operational_owner=False,
-                private_answers=True,
+                question_transform=profile_question_transform(vip_bot_profile),
                 answer_quota=answer_quota,
-                prefer_canvas=True,
+                **vip_bot_profile.workspace_bot_options(),
             )
             vip_bot.path_problems = problems
             vip_bot.workspace_labels = managed_labels
