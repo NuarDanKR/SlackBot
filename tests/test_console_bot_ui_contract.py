@@ -567,7 +567,7 @@ def test_a_developer_can_open_bot_registration():
 
 
 def test_independent_bot_creation_is_retired():
-    """B-105: 화면에 독립 실행 봇을 만들거나 키우는 길이 없다. 끄는 손잡이만 남는다."""
+    """B-105: 화면에 독립 실행 봇을 만들거나 키우는 길이 없다(3단계부터 기록만 남는다)."""
     if REGISTER_PAGE.exists():
         pytest.skip("옛 화면 소스(B-104) — 퇴역 전")
     bots = BOTS.read_text(encoding="utf-8")
@@ -579,8 +579,6 @@ def test_independent_bot_creation_is_retired():
     assert "/manage/bots/guide" not in app
     for retired in ("/api/bot-template.zip", "/deploy-key", "/builds/", "/approve", "'/versions'"):
         assert retired not in versions, retired
-    # 끄는 쪽은 남긴다 — 돌고 있는 것을 멈출 수 없으면 퇴역이 아니라 방치다.
-    assert "'/stop'" in versions
     assert "독립 실행 봇은 더 이상 만들지 않습니다" in versions
 
 

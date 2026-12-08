@@ -33,7 +33,8 @@ from .archive.store import load_doc
 KST = timezone(timedelta(hours=9))
 
 #: 프롬프트·입력 규칙의 판. 바꾸면 모든 지문이 바뀌어 다시 만든다.
-PROMPT_REVISION = "2026-11-12.1"
+#: 2026-12-09.1 (B-107): 섹션 요약 + 항목별 원문 좌표. 입력 줄에 `[L n]`·`[A n]` 번호가 붙는다.
+PROMPT_REVISION = "2026-12-09.1"
 
 #: 첨부 한 개에서 입력으로 넣는 앞부분 상한(글자).
 ATTACHMENT_EXCERPT_CHARS = 6_000
@@ -85,6 +86,11 @@ class DayInput:
     attachments: tuple[tuple[str, str], ...] = ()  # (파일명, 본문 앞부분)
     source_files: tuple[SourceFile, ...] = ()
     source_attachments: tuple[SourceAttachment, ...] = ()
+    #: `lines` 와 같은 순서의 원문 좌표(B-107). 섹션 항목이 `[L n]` 으로 가리키면
+    #: 이 좌표를 물려받는다 — digest 가 근거가 되는 유일한 길이다(원칙 1).
+    line_refs: tuple = ()
+    #: `attachments` 와 같은 순서의 첨부 좌표(`AttachmentRef`).
+    attachment_refs: tuple = ()
 
     @property
     def empty(self) -> bool:
@@ -145,11 +151,15 @@ def collect_channel_days(root: Path | str, workspace: str, channel_id: str) -> l
     - 파일 머리의 workspace·channel_id 가 요청과 다르면 넣지 않는다. 경로만 믿으면 잘못
       놓인 파일 하나가 다른 채널 길잡이에 섞인다(원칙 3)
     """
+    from .evidence_refs import ARCHIVE_LINE, AttachmentRef, EvidenceRef, content_hash
+
     root = Path(root)
     by_day: dict[date, dict] = {}
 
     def slot(day: date) -> dict:
-        return by_day.setdefault(day, {"lines": [], "files": [], "atts": [], "texts": []})
+        return by_day.setdefault(
+            day, {"lines": [], "files": [], "atts": [], "texts": [], "refs": [], "arefs": []}
+        )
 
     channel = ""
     for path in _raw_files(root, workspace, channel_id):
@@ -159,8 +169,21 @@ def collect_channel_days(root: Path | str, workspace: str, channel_id: str) -> l
         day = date.fromisoformat(_DAY_FILE.match(path.name).group(1))
         channel = channel or doc.channel
         entry = slot(day)
+        rel = _rel(path, root)
         for line in doc.raw_lines:
             entry["lines"].append(f"{line.ts} {line.speaker}: {line.text}")
+            entry["refs"].append(
+                EvidenceRef(
+                    kind=ARCHIVE_LINE,
+                    workspace=workspace,
+                    channel_id=channel_id,
+                    document_path=rel,
+                    line_no=int(line.lineno or 0),
+                    source_ts=str(line.ts or ""),
+                    content_hash=content_hash(line.ts, line.speaker, line.text),
+                    message_ts=str(getattr(line, "message_ts", "") or ""),
+                )
+            )
         entry["files"].append(
             SourceFile(path=_rel(path, root), sha256=_sha256(path), lines=len(doc.raw_lines))
         )
@@ -181,6 +204,9 @@ def collect_channel_days(root: Path | str, workspace: str, channel_id: str) -> l
         entry["texts"].append(
             (doc.name or doc.file_id, (doc.text or "")[:ATTACHMENT_EXCERPT_CHARS])
         )
+        entry["arefs"].append(
+            AttachmentRef(workspace=workspace, channel_id=channel_id, file_id=doc.file_id)
+        )
         entry["atts"].append(
             SourceAttachment(
                 path=_rel(doc.source_path, root),
@@ -200,6 +226,8 @@ def collect_channel_days(root: Path | str, workspace: str, channel_id: str) -> l
             attachments=tuple(entry["texts"]),
             source_files=tuple(entry["files"]),
             source_attachments=tuple(entry["atts"]),
+            line_refs=tuple(entry["refs"]),
+            attachment_refs=tuple(entry["arefs"]),
         )
         for day, entry in sorted(by_day.items())
     ]
@@ -242,11 +270,14 @@ class RenderedInput:
 
 def render_input(day_input: DayInput, *, max_chars: int = DAY_INPUT_MAX_CHARS) -> RenderedInput:
     """LLM 에 줄 하루치 본문. 상한을 넘으면 **자른다고 적고** 자른다."""
+    # 줄마다 번호를 붙인다(B-107). 섹션 항목이 그 번호로 원문을 가리키고, 저장 때 번호가
+    # 원문 좌표로 바뀐다. `L`·`A` 뒤 숫자는 숫자 검사(`_NUMBER_RE`)에 걸리지 않는다 —
+    # 앞이 영문자이기 때문이다. 그래서 번호가 「입력에 있는 숫자」 로 새지 않는다.
     parts: list[str] = [f"[대화 {len(day_input.lines)}줄]"]
-    parts.extend(day_input.lines)
-    for name, text in day_input.attachments:
+    parts.extend(f"[L{i}] {line}" for i, line in enumerate(day_input.lines, start=1))
+    for i, (name, text) in enumerate(day_input.attachments, start=1):
         if text.strip():
-            parts.append(f"\n[첨부: {name}]")
+            parts.append(f"\n[A{i}] [첨부: {name}]")
             parts.append(text.strip())
     body = "\n".join(parts)
     if len(body) <= max_chars:

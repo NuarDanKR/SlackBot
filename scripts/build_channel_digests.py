@@ -12,8 +12,9 @@
     기본은 최근 3일(오늘 제외). 소급은 --since/--until 로 정하고, 먼저 dry-run 으로
     호출 수·추정 토큰을 본 뒤 --apply 한다. --max-calls 가 한 번 실행의 상한이다.
 
-대상은 `bot_source_channel` 의 그 봇 근거 채널이다(기본 vipbot). --channel 로 좁힐 수
-있지만 근거 채널 밖으로 넓힐 수는 없다.
+대상은 기본이 **수집 중(active)인 전 채널**이다(B-107). --bot vipbot 처럼 봇 이름을 주면
+그 봇의 근거 채널(`bot_source_channel`)만 본다. --channel 로 좁힐 수 있지만 대상 밖으로
+넓힐 수는 없다.
 
 종료 코드: 0 정상 · 2 입력/설정 오류 · 3 일부 날짜 거절(출력 검사 탈락)
 """
@@ -41,7 +42,11 @@ def _date(value: str) -> date:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="채널×일 다이제스트 (기본 dry-run)")
-    ap.add_argument("--bot", default="vipbot", help="근거 채널을 가져올 봇 (기본 vipbot)")
+    ap.add_argument(
+        "--bot",
+        default=batch.ACTIVE_SCOPE,
+        help="대상 범위. active(기본) = 수집 중인 전 채널, 봇 이름 = 그 봇의 근거 채널",
+    )
     ap.add_argument("--channel", action="append", default=[], help="채널 ID 로 좁히기(여러 번)")
     ap.add_argument("--since", type=_date, help="시작일 YYYY-MM-DD (KST)")
     ap.add_argument("--until", type=_date, help="종료일 YYYY-MM-DD (KST, 포함)")

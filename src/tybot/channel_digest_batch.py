@@ -63,8 +63,31 @@ def resolve_dsn() -> str:
     return url
 
 
-def source_channels(connection, bot: str = "vipbot") -> list[tuple[str, str]]:
-    """대상 채널 — 그 봇의 근거 채널(제거되지 않은 것). `(workspace, channel_id)`."""
+#: 대상 범위 — 수집 중(active)인 전 채널(B-107). 봇 이름 자리에 이 값을 주면 쓴다.
+ACTIVE_SCOPE = "active"
+
+
+def active_channels(connection) -> list[tuple[str, str]]:
+    """수집 중(`archive_channel_mode.mode='active'`)인 전 채널. `(workspace, channel_id)`.
+
+    사람 승인을 없애고 digest 를 근거로 쓰는 대신(B-107), 대상은 봇 근거 채널이 아니라
+    아카이브가 실제로 쌓이는 채널 전부다. DM 은 이 표에 없다 — 본인 DM 에서만 근거다.
+    """
+    with connection.cursor() as cur:
+        cur.execute(
+            """SELECT DISTINCT workspace, channel_id FROM archive_channel_mode
+               WHERE mode = 'active' ORDER BY workspace, channel_id"""
+        )
+        rows = cur.fetchall()
+    return [
+        (r["workspace"], r["channel_id"]) if isinstance(r, dict) else (r[0], r[1]) for r in rows
+    ]
+
+
+def source_channels(connection, bot: str = ACTIVE_SCOPE) -> list[tuple[str, str]]:
+    """대상 채널. `active` 면 수집 중인 전 채널, 아니면 그 봇의 근거 채널(제거되지 않은 것)."""
+    if bot == ACTIVE_SCOPE:
+        return active_channels(connection)
     with connection.cursor() as cur:
         cur.execute(
             """SELECT DISTINCT workspace, channel_id FROM bot_source_channel
@@ -196,6 +219,7 @@ def today_kst() -> date:
 
 
 __all__ = [
+    "ACTIVE_SCOPE",
     "DEFAULT_MAX_CALLS",
     "DIGEST_MODEL",
     "NIGHTLY_DAYS",
@@ -203,6 +227,7 @@ __all__ = [
     "DigestDsnError",
     "Plan",
     "RunStats",
+    "active_channels",
     "build_router",
     "nightly_window",
     "plan",
