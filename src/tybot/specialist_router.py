@@ -201,6 +201,9 @@ def available(workspace: str) -> list[Specialist]:
                  WHERE s.state = 'enabled'
                    AND s.health <> 'error'
                    AND w.workspace = %s
+                   -- B-105: 독립 실행(http) 봇은 퇴역했다. 고르지 않으면 마스터가 답한다.
+                   -- 고른 뒤 실패시키면 사람은 「전문가 오류」 만 본다.
+                   AND COALESCE(s.execution_mode, 'prompt') <> 'http'
                  ORDER BY s.key
                 """,
                 (workspace,),

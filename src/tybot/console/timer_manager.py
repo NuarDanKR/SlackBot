@@ -13,6 +13,7 @@ KST = timezone(timedelta(hours=9))
 HELPER_DEFAULT = "/usr/local/libexec/tybot-console-timers"
 ALLOWED_ACTIONS = frozenset({"enable", "disable", "run", "schedule"})
 
+# `tybot-bot-executor.timer` 는 B-105 에서 퇴역했다(독립 런타임 종료). 콘솔에서 켤 수 없다.
 TIMERS = {
     "tybot-account-sync.timer": {
         "label": "콘솔 계정 동기화",
@@ -29,13 +30,6 @@ TIMERS = {
             "business-30m": "업무시간 30분마다",
             "all-hours-hourly": "하루 종일 매시",
         },
-    },
-    "tybot-bot-executor.timer": {
-        "label": "봇 배포 실행기",
-        "description": "콘솔에서 등록한 봇의 제출 버전을 가져와 빌드·시험 실행하고, "
-        "승인된 버전만 서버에서 돌게 맞춥니다. 끄면 제출·배포 요청이 대기에 머뭅니다.",
-        "default": "fixed-1m",
-        "presets": {},
     },
     "tybot-embedding-index.timer": {
         "label": "임베딩 색인",

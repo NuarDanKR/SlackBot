@@ -32,7 +32,9 @@ def test_timer_snapshot_reports_real_systemd_state(monkeypatch):
 
     rows = timer_manager.snapshot()
 
-    assert len(rows) == 8
+    # 헬퍼는 퇴역한 실행기 타이머도 보고하지만, 콘솔 표에는 없다(B-105).
+    assert len(rows) == 7
+    assert all(row["unit"] != "tybot-bot-executor.timer" for row in rows)
     embedding = next(row for row in rows if row["unit"] == "tybot-embedding-index.timer")
     assert embedding["scheduleLabel"] == "30분마다(고정)" and embedding["scheduleEditable"] is False
     sync = next(row for row in rows if row["unit"] == "tybot-account-sync.timer")
@@ -53,6 +55,8 @@ def test_timer_snapshot_reports_real_systemd_state(monkeypatch):
         ("tybot-tidy.timer", "restart", None),
         ("tybot-schedule-dm.timer", "schedule", "30m"),
         ("tybot-tidy.timer", "schedule", "2m"),
+        # B-105: 독립 런타임 실행기는 퇴역했다. 콘솔에서 다시 켤 수 없다.
+        ("tybot-bot-executor.timer", "enable", None),
     ],
 )
 def test_timer_actions_reject_unapproved_input(unit, action, preset):
@@ -73,7 +77,9 @@ def test_timer_action_uses_fixed_helper_arguments(monkeypatch):
 
     assert calls[0][-3:] == ["schedule", "tybot-tidy.timer", "30m"]
     assert calls[1][-1] == "list"
-    assert len(rows) == 8
+    # 헬퍼는 퇴역한 실행기 타이머도 보고하지만, 콘솔 표에는 없다(B-105).
+    assert len(rows) == 7
+    assert all(row["unit"] != "tybot-bot-executor.timer" for row in rows)
 
 
 def test_timer_action_audit_contains_no_command_or_secret(monkeypatch, tmp_path):

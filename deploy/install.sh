@@ -524,7 +524,9 @@ install -m 0644 "$APP_DIR/deploy/tybot.service" /etc/systemd/system/tybot.servic
 # 일정 동기화·DM 알림·백필이 통째로 돌지 않는데, 오류가 나지 않으니 몇 주가 지나도
 # 모른다. 그래서 설치 끝에 어떤 것이 꺼져 있는지 이름을 대고 알린다.
 install -d -o tybot -g tybot -m 0700 "$DATA_DIR/file-audit"
-TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-review-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest tybot-bot-executor)
+TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-review-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest)
+# 퇴역한 타이머(B-105 독립 런타임). 파일은 깔되 켜지 않고, 켜져 있으면 아래에서 끈다.
+RETIRED_TIMERS=(tybot-bot-executor)
 for u in "${TIMERS[@]}"; do
   install -m 0644 "$APP_DIR/deploy/$u.service" "/etc/systemd/system/$u.service"
   install -m 0644 "$APP_DIR/deploy/$u.timer"   "/etc/systemd/system/$u.timer"
@@ -587,6 +589,10 @@ install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-specialist-deploy"     /u
 # 봇 등록 3단계 실행기. 타이머(tybot-bot-executor)는 위 TIMERS 목록으로 깔리고, 켜는 것은
 # 사람이 한다(꺼져 있으면 아래 안내에 나온다). spool 은 tybot 만 쓴다 — root 쪽은 그 내용을
 # 신뢰하지 않는 입력으로 다시 검사한다.
+for u in "${RETIRED_TIMERS[@]}"; do
+  install -m 0644 "$APP_DIR/deploy/$u.service" "/etc/systemd/system/$u.service"
+  install -m 0644 "$APP_DIR/deploy/$u.timer"   "/etc/systemd/system/$u.timer"
+done
 install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-bot-executor"     /usr/local/libexec/tybot-bot-executor
 install -o tybot -g tybot -d -m 0700 "$DATA_DIR/bot-executor"
 install -o root -g root -d -m 0700 /var/lib/tybot-subbots/build
@@ -598,6 +604,29 @@ install -o root -g root -d -m 0750 /var/lib/tybot-subbots
 install -o tybot -g tybot -d -m 0700 "$DATA_DIR/subbot-quarantine"
 
 systemctl daemon-reload
+
+# B-105(2026-12-08 오너 결정): 봇별 독립 런타임은 쓰지 않고, 운영 중인 것도 종료한다.
+# 실행기 타이머와 격리 컨테이너 인스턴스를 멈추고 끈다. 파일은 롤백용으로 남긴다 —
+# 다시 켜려면 오너 결정과 BACKLOG 번호가 필요하다(tests/test_shared_runtime_contract.py).
+# 라우팅은 코드가 먼저 닫았다(specialist_router 가 execution_mode=http 를 고르지 않는다).
+retire_independent_runtime() {
+  local unit u
+  for u in "${RETIRED_TIMERS[@]}"; do
+    if systemctl is-enabled --quiet "$u.timer" 2>/dev/null        || systemctl is-active --quiet "$u.timer" 2>/dev/null; then
+      systemctl disable --now "$u.timer" || true
+      echo "B-105: $u.timer 를 껐습니다(독립 런타임 퇴역)."
+    fi
+  done
+  while read -r unit _; do
+    [[ "$unit" == tybot-specialist@*.service ]] || continue
+    systemctl disable --now "$unit" || true
+    echo "B-105: $unit 를 멈췄습니다(독립 런타임 퇴역)."
+  done < <(systemctl list-units --all --plain --no-legend 'tybot-specialist@*.service' 2>/dev/null)
+  if systemctl is-enabled --quiet tybot-specialists.target 2>/dev/null      || systemctl is-active --quiet tybot-specialists.target 2>/dev/null; then
+    systemctl disable --now tybot-specialists.target || true
+  fi
+}
+retire_independent_runtime
 
 # 콘솔의 배포 버튼은 root 권한을 받지 않고 요청 파일만 만든다. 이 path 유닛은 파일
 # 존재만 감시하며, 실제 배포는 고정된 deploy-runner.sh -> update.sh 경로로 실행한다.

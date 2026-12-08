@@ -32,13 +32,20 @@ class FakeRouter:
         return response
 
 
-def test_http_mode_builds_the_runtime_adapter_not_a_prompt():
-    """http 는 격리 런타임 어댑터다. 프롬프트로 조용히 내려가지 않는다."""
-    from tybot.specialist_runtime_adapter import RuntimeSpecialist
+def test_http_mode_is_retired_and_never_becomes_a_prompt():
+    """http(독립 실행 봇)는 B-105 에서 퇴역했다. 부르지 않고, 프롬프트로 내려가지도 않는다."""
+    with pytest.raises(adapters.AdapterError, match="independent-runtime-retired"):
+        adapters.build("legal", FakeRouter(_answer("답")), execution_mode="http")
 
-    adapter = adapters.build("legal", FakeRouter(_answer("답")), execution_mode="http")
 
-    assert isinstance(adapter, RuntimeSpecialist)
+def test_the_route_query_never_picks_an_independent_runtime():
+    """고른 뒤 실패시키면 사람은 「전문가 오류」 만 본다. 고르지 않으면 마스터가 답한다."""
+    import inspect
+
+    from tybot import specialist_router
+
+    source = inspect.getsource(specialist_router)
+    assert "AND COALESCE(s.execution_mode, 'prompt') <> 'http'" in source
 
 
 def test_an_unknown_mode_is_refused_instead_of_silently_becoming_prompt():

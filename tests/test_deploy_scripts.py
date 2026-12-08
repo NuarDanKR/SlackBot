@@ -460,10 +460,16 @@ def test_every_timer_unit_is_actually_enabled():
     """
     install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
     line = next(row for row in install.splitlines() if row.startswith("TIMERS="))
+    # 퇴역 타이머는 깔되 켜지 않는다(B-105). 목록에 있으면 끄는 코드가 있어야 한다.
+    retired = next(row for row in install.splitlines() if row.startswith("RETIRED_TIMERS="))
+    assert "retire_independent_runtime" in install
 
     for timer in sorted((ROOT / "deploy").glob("*.timer")):
         if "@" in timer.stem:
             continue  # Instance templates are installed but never auto-enabled.
+        if timer.stem in retired:
+            assert timer.stem not in line, f"{timer.name} 은 퇴역했다 — 켜지 않는다"
+            continue
         # `tybot-deploy.path` 처럼 path 유닛은 따로 켠다. 타이머만 본다.
         assert timer.stem in line, f"{timer.name} 을 켜는 코드가 없다"
 
