@@ -43,6 +43,8 @@ def build_engine(
     specialist=None,
     specialist_factory: Callable[[Router], object] | None = None,
     workspace_labels: Mapping[str, str] | None = None,
+    summary_engine: str = "specialist",
+    summary_model: str = "",
 ) -> AnswerEngine:
     """Build the common answer engine with only VIP model/prompt/budget choices."""
     if specialist is not None and specialist_factory is not None:
@@ -70,6 +72,9 @@ def build_engine(
         max_hits=VIP_MAX_HITS,
         exhaustive_search=True,
         per_document_hits=VIP_PER_DOCUMENT_HITS,
+        # B-106: 요약 경로·모델은 봇 profile 이 정한다.
+        summary_engine=summary_engine,
+        summary_model=summary_model,
     )
 
 

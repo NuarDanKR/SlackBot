@@ -5539,11 +5539,13 @@ def _start_external_v3(configs):
 def build_bots() -> list[WorkspaceBot]:
     """설정을 읽어 워크스페이스별 봇을 만든다. 공유 자원은 한 번만 생성한다."""
     from ..answer_quota import AnswerQuota
+    from ..bot_profile import builtin as builtin_profile
     from ..gateway.budget import WorkspaceLimits
     from ..gateway.router import Router
 
     configs = load_workspaces()
     external_v3_factory = _start_external_v3(configs)
+    tybot_profile = builtin_profile("tybot")
     archive_dir = os.getenv("ARCHIVE_DIR", "./archive")
     qa_log = QALog(
         os.getenv("QA_LOG_DIR", "./qa-log"), write_md=_truthy(os.getenv("QA_LOG_MD", "1"))
@@ -5585,6 +5587,9 @@ def build_bots() -> list[WorkspaceBot]:
         per_document_hits=BOT_PER_DOCUMENT_HITS,
         exhaustive_max_lines=exhaustive_max_lines(),
         focus_terms=True,
+        # B-106: 요약 경로·모델은 봇 profile 이 정한다.
+        summary_engine=tybot_profile.summary_engine,
+        summary_model=tybot_profile.summary_model,
     )
     answer_quota = AnswerQuota.from_env()
 
@@ -5607,7 +5612,6 @@ def build_bots() -> list[WorkspaceBot]:
         live_bots[cfg.key] = bot
         bots.append(bot)
 
-    from ..bot_profile import builtin as builtin_profile
     from ..bot_profile import question_transform as profile_question_transform
     from ..console.workspace_store import list_workspaces
     from ..vip_profile import load_profile
@@ -5642,6 +5646,8 @@ def build_bots() -> list[WorkspaceBot]:
             store=store,
             profile=vip_profile,
             workspace_labels=managed_labels,
+            summary_engine=vip_bot_profile.summary_engine,
+            summary_model=vip_bot_profile.summary_model,
             specialist_factory=lambda vip_router: specialist_hook(
                 vip_router,
                 store=store,

@@ -98,7 +98,7 @@ _최종 갱신: 2026-11-12_
 | [B-103](#b-103) | **Slack 사용자 목록에서 콘솔 역할(게스트·개발자·관리자) 변경** | **높음** | 완료 (SlackBot `676fa53` · console-web `1593d37` · 배포 대기) | B-08, B-05 |
 | [B-104](#b-104) | **개발자 셀프 봇 등록과 AI 에이전트용 봇 템플릿·가이드** | **높음** | 완료 (Codex/2026-12-03 · 코드·시험 완료, 커밋·배포 대기) | B-38, B-53, B-103 |
 | [B-105](#b-105) | **공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 profile 검증기·독립 등록 차단·계약 시험 완료, VIPBot 이관 중) | B-104, B-38 |
-| [B-106](#b-106) | **TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-105 |
+| [B-106](#b-106) | **TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 요약 경로 스위치·golden eval 완료, 서버 eval 대기) | B-105 |
 | [B-107](#b-107) | **사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-93, B-106 |
 | [B-108](#b-108) | **부분 근거 답변(answered_partial)·채널 전체 문맥·확인 질문 재개** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-107 |
 | [B-109](#b-109) | **본사 조직장 일일·주간 자동 보고(Slack DM + 이메일)** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 이메일 경로 없음) | B-107 |
@@ -1532,6 +1532,16 @@ VIPBot 을 첫 profile 로 이관(동작 불변), B-104 `independent` 신규 등
 옮긴다. 모델은 TYBot `claude-sonnet-5-5`, VIPBot `claude-opus-5-5`(현행 동등). golden eval
 통과 전에는 Hermes 자산을 지우지 않는다. Hermes 외 전문봇·공통 hook·v3 브리지는 유지.
 PF 직접 Hermes 와 `gateway/hermes_review.py` 는 inventory 만. 설계 문서 §B.
+
+**1단계(2026-12-08).** `AnswerEngine(summary_engine=specialist|internal, summary_model=)` —
+`internal` 이면 전문 봇을 부르지 않고 rollout 관문(`TYBOT_MASTER_V2_WORKSPACES`)도 보지 않는다.
+TYBot·VIPBot 은 profile 에서 값을 받는다(아직 `specialist` — 동작 불변). `SUMMARY_PROMPT` 에
+Hermes 보존 규칙(합계 행·단위와 기준 시점·발언/문서 구분·정례 자료 한 줄·OCR 금액 인용 금지) 이식.
+golden eval: `tybot.summary_eval` + `scripts/summary_golden_eval.py` — QA 로그의 Hermes 요약이
+읽은 원문 좌표를 다시 열어 같은 질문으로 내부 요약을 만들고, 지어낸 숫자·날짜, 금액·날짜
+재현율, 합계 행, 분류 표지, 호출 수·비용·지연을 비교한다(본문은 남기지 않음, DM 제외).
+**다음:** 서버에서 eval(TYBot 30·VIPBot 20) → 통과 시 profile 을 `internal` 로, `/채널 상태`
+의 Hermes 필수 판정 제거, Hermes RPC 0회 시험. 안정화 뒤 Hermes 자산 제거.
 
 ## B-107
 ### 사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리

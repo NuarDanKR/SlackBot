@@ -80,6 +80,15 @@ SUMMARY_PROMPT = """그럴듯하게 지어내는 것은 모른다고 하는 것�
    "판단할 수 없다"고 답하지 않는다. 중요도를 임의로 매기지 말고, 원문에 있는 것을
    그대로 정리해 보인다 — 무엇이 중요한지는 읽는 사람이 정한다.
 9. 정리를 거부하는 것은 **원문이 이 기간에 하나도 없을 때뿐**이다. 그때는 5번을 따른다.
+10. 숫자·날짜는 **읽은 그대로**, 단위와 기준 시점을 함께 적는다.
+11. 표에 소계와 합계가 함께 있으면 **합계(총계) 행의 값**을 쓴다. 소계를 쓸 때는
+    `아파트 418세대 중` 처럼 무엇의 소계인지 밝힌다. 표를 통째로 옮겨 적지 않는다.
+12. 사람이 한 말과 문서에 적힌 것을 구분해 쓴다. 숫자가 엇갈리면 **문서를 우선하되
+    두 시점을 함께** 적는다.
+13. 정례 자료(주간보고·일보 등)는 한 건에 한 줄, 대표 숫자 서너 개까지 적는다.
+    인사·확인 응답(「네」「확인했습니다」)은 버린다. 스레드는 결론만 쓴다.
+14. `⚠️ 스캔본 OCR` 표시가 붙은 문서의 조문·금액은 인용하지 않는다 — 어떤 문서가
+    올라왔는지까지만 쓴다. 본문이 실리지 않은 첨부는 「내용은 첨부파일 안」 이라고 쓴다.
 """
 
 ADVICE_PROMPT = """너는 태영건설 사내 Slack 아카이브 봇 'TYBot'이다.
@@ -1382,6 +1391,8 @@ class AnswerEngine:
         exhaustive_max_lines: int = 0,
         focus_terms: bool = False,
         planner_model: str = "",
+        summary_engine: str = "specialist",
+        summary_model: str = "",
     ) -> None:
         self._store = store
         self._router = router
@@ -1426,6 +1437,14 @@ class AnswerEngine:
         self._focus_terms = bool(focus_terms) or self._exhaustive_search
         # 판단(분해) 모델. 비우면 intent.CLASSIFIER_MODEL(B-96).
         self._planner_model = str(planner_model or "")
+        # 요약을 누가 쓰나(B-106). `specialist` 는 전문 봇(Hermes) 경유 — 현행.
+        # `internal` 은 이 엔진 한 경로다. Hermes 를 부르지 않고, 실패해도 다른 경로로
+        # 넘어가지 않는다. 값은 봇 profile(`tybot.bot_profile`)이 정한다.
+        if summary_engine not in ("specialist", "internal"):
+            raise ValueError(f"unknown summary_engine: {summary_engine}")
+        self._summary_engine = summary_engine
+        # 내부 요약 모델. 비우면 라우터 기본 모델.
+        self._summary_model = str(summary_model or "")
 
     def _output_limit(self, default: int) -> int:
         configured = self._max_output_tokens
@@ -1953,7 +1972,7 @@ class AnswerEngine:
         # **요약도 전문가에게 먼저 묻는다.** Hermes 의 본업이 회의록·업무 진행 요약인데
         # 이 경로에만 훅이 없어서, 등록해도 전문가가 요약 질문을 받지 못했다
         # (2026-09-07 실제 발생). 근거는 아래 blocks 뿐이고 출처는 우리가 붙인다.
-        if self._specialist is not None:
+        if self._specialist is not None and self._summary_engine == "specialist":
             from .specialist_adapters import MAX_EVIDENCE_CHARS
 
             selected_blocks: list[str] = []
@@ -2046,7 +2065,8 @@ class AnswerEngine:
             if not self._may_fall_back_to_master(ctx, outcome):
                 return self._unavailable(outcome, hits=total, terms=terms, task=task)
 
-        if not self._master_answers_allowed(ctx):
+        # `internal` 은 이 경로가 **정해진 길**이라 rollout 관문을 보지 않는다(B-106).
+        if self._summary_engine != "internal" and not self._master_answers_allowed(ctx):
             return self._unavailable(
                 _Outcome("unavailable", error_code="specialist-layer-missing"),
                 hits=total,
@@ -2054,9 +2074,8 @@ class AnswerEngine:
                 task=task,
             )
 
-        # 전문 봇 계층이 **아예 없는** 설치의 길이다(단위 테스트·전문 봇 미도입).
-        # 운영 봇은 `slack/pilot.specialist_hook()` 을 항상 끼우므로 여기로 오지
-        # 않는다 — `tests/test_answer_invariants.py` 가 그것을 지킨다.
+        # 공통 요약 경로. `summary_engine=internal`(B-106) 이면 운영 봇의 길이고,
+        # 아니면 전문 봇 계층이 없는 설치(단위 테스트)나 rollout 관문을 연 경우다.
         summary_prompt = (
             "<원문>\n"
             + "\n\n".join(blocks)
@@ -2069,7 +2088,7 @@ class AnswerEngine:
         try:
             resp = self._router.complete(
                 messages,
-                model=model,
+                model=model or self._summary_model or None,
                 sensitivity=self._sensitivity,
                 max_tokens=self._output_limit(2048),
                 cache_scope=_response_cache_scope(
@@ -2085,8 +2104,9 @@ class AnswerEngine:
             return Answer(f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, total, "error")
 
         logger.info(
-            "summary ws=%s days=%d channels=%d lines=%d model=%s cost=$%.4f",
-            ctx.workspace, days, len(blocks), total, resp.model, resp.cost_usd,
+            "summary ws=%s engine=%s days=%d channels=%d lines=%d model=%s cost=$%.4f",
+            ctx.workspace, self._summary_engine, days, len(blocks), total, resp.model,
+            resp.cost_usd,
         )
         return Answer(
             _with_coverage(resp.text.strip(), coverage),
