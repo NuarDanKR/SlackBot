@@ -1,0 +1,200 @@
+# 공유 봇 런타임 · Hermes 폐지 · 자동 요약·검색 · 조직장 보고 (B-105~B-109)
+
+_2026-12-08 · Claude · 상태: 설계 조사 끝, 구현 전 오너 확인 대기_
+
+> **오너 결정(2026-12-08).** 기존 Hermes·사람 승인 중심 설계를 폐기한다.
+> 새 봇은 독립 런타임 없이 공유 `WorkspaceBot` 위의 선언형 profile 로만 만든다.
+> 요약은 사람 승인 없이 매일 자동으로 만들고, 검색·조직장 보고에 쓴다.
+
+이 문서는 **바꾸기 전의 지도**다 — 무엇이 어디 있고, 무엇을 지우고, 무엇을 재사용하며,
+어떻게 되돌리는가. 원문 요청 A~J 의 순서를 따른다.
+
+## 0. 조사로 바뀐 전제 (요청서와 다른 것)
+
+| 요청서 가정 | 실제 | 결과 |
+|---|---|---|
+| 일일 digest 를 새로 만든다 | **`channel_day_digest`(B-93)가 이미 있다.** 채널·KST 날짜·revision 키, append-only 권한, 입력 fingerprint(파일 SHA·첨부 revision·prompt·model), 수정 시 앞 revision stale, 검색 guide(`digest_guide.expand`) 연결까지 됨. 다만 VIPBot 원천 채널만·3일 창·타이머 비활성 | **새 표를 만들지 않고 확장한다** |
+| 내부 요약이 Hermes 실패 시 fallback 이다 | `summarize()` 의 master 경로는 `no-specialist-*`·`evidence_insufficient` 이고 **`TYBOT_MASTER_V2_WORKSPACES` 안일 때만** 탄다(`answer.py:1506-1514`). 그 밖은 `unavailable` | Hermes 를 끄기 **전에** 이 관문을 바꿔야 요약이 멈추지 않는다 |
+| 승인된 사내 메일 발송 경로를 쓴다 | **메일 발송 코드가 저장소 어디에도 없다**(SMTP·메일 모듈·그룹웨어 메일 없음) | 이메일은 인프라 정보(사내 relay·발신 계정)가 오기 전까지 막힌다 |
+| `channel.org_code` | 표 이름은 `channel`, 키는 **채널 이름**(channel_id 아님). `org_unit.manager_emp_no` 는 242개 중 123개 NULL(2026-09-10). 조직 동기화 타이머 **없음**(수동) | 조직장 매핑이 반쯤 비고, 신선도를 보장 못 한다 |
+| 답변 기록 DB | 답변 기록은 월별 JSONL(`qa-YYYY-MM.jsonl`). `answered_partial` reason 없음 | reason 추가는 JSONL·콘솔 집계에 같이 넣는다 |
+| 대화형·배치 예산 분리 | 요약 검토 배치가 **대화형과 같은 비용 파일**을 쓴다(`daily_review.py:976` = `pilot.py:5559`). DB 비용 원장 없음, `deferred` 상태 없음 | 배치 원장을 DB 로 새로 둔다 |
+| B-104 봇 등록 | 방금 배포한 등록 스택에 `runtime_kind=independent`(Podman 컨테이너·봇별 systemd·Unix socket RPC)가 있다 | A 원칙과 정면 충돌 — 신규 등록을 막는다 |
+
+## A. 공유 런타임 원칙
+
+**현재.** TYBot·VIPBot 은 이미 한 프로세스(`tybot.service` → `tybot.slack.pilot`)의
+`WorkspaceBot` 이고, VIPBot 은 서브클래스가 아니라 `build_bots` 의 설정 분기다
+(`pilot.py:5629-5676`, `vip_profile.VipProfile` 은 fail-closed). **모델로 삼을 구조가 이미 있다.**
+
+**충돌하는 것**(신규 금지 대상):
+- B-104 `independent` — `bot_admin.py:582-686`, `bot_versions.py` 의 `_independent()` 경로,
+  `bot_executor.py`, `deploy/tybot-bot-executor`·`tybot-specialist-{build,deploy,run}`,
+  `tybot-specialist@.service`·`tybot-specialists.target`, `specialist_runtime_adapter.py`,
+  `templates/tybot-bot/service/`
+- Hermes RPC(`hermes-rpc@`·`hermes-rpc-shared`), v3 Unix socket 브리지(`_start_external_v3`)
+- 봇별 Socket Mode: archiver(`tybot-archiver@`)는 **수집 전용 마스터 몫**이라 예외로 남긴다
+
+**설계.**
+- `bot_profile` 표 + `bot_profile.py` validator. 필드는 요청서 A 목록 그대로이고
+  **모르는 키는 거절**(`specialist_source.parse_manifest` 의 원칙 재사용). 모델 등급은
+  `gateway/router.py` 레지스트리에 있는 값만. hook 은 등록된 **이름**만 고를 수 있고
+  (예: `executive_sections`) 코드 문자열을 받지 않는다
+- VIPBot 을 첫 profile 로 옮겨 `build_bots` 의 분기를 profile 로딩으로 바꾼다(동작 불변 시험)
+- B-104 `master_dependent`(프롬프트 계약)는 profile 의 씨앗으로 흡수, `independent` 는
+  등록 API·화면에서 막는다(코드·자산은 롤백용으로 남김)
+- **계약 시험** — `test_vipbot_boundary.py:281` 패턴:
+  `deploy/*.service`·`*.timer` 허용 목록, `SocketModeHandler(` 호출 위치 허용 목록,
+  `runtime_kind="independent"` 신규 등록 거절. 허용 목록 변경은 BACKLOG 결정 번호를 주석으로 요구
+
+## B. Hermes 호출 폐지
+
+**영향.** `specialist_hook`(`pilot.py:5339-5426`), Hermes 등록·route 행(`specialist_bot`,
+`specialist_route`, `bot_catalog` 의 hermes), RPC 단위·설치(`subbots/hermes/deploy/*`,
+`install.sh:557-561, 410-436`), env(`TYBOT_MASTER_V2_WORKSPACES`, `TYBOT_HERMES_SHARED_WORKSPACES`,
+`TYBOT_HERMES_REVIEW_WORKSPACES`, `TYBOT_SPECIALIST_V3_HMAC_DIR`), 콘솔(`health.py:231-330`,
+`workspace_service_store.py:39`), `/채널 상태`(`channel_apps.py:46-61` 이 HERMES 를 필수 4역할로
+판정, `channel_app_probe.py:75-99`). 시험 약 20~30개 파일.
+
+**순서(되돌릴 수 있게).**
+1. `summarize()` 의 master 관문을 bot profile 의 `summary_engine = internal|specialist`
+   로 바꾼다. 기본 `specialist`(현행)
+2. 공통 summary profile 프롬프트 — `SUMMARY_PROMPT`(금액·날짜·기관·이름 보존은 이미 있음)에
+   Hermes `daily.md:25-35`(표 합계·정렬), `rpc-answer.md:14,50`(숫자·단위) 규칙을 옮긴다.
+   VIPBot 은 `EXECUTIVE_APPENDIX` 유지
+3. 모델: TYBot = `claude-sonnet-5-5`(현 TYBot 전문봇 모델), VIPBot = `claude-opus-5-5`
+   (현 VIP 전문봇·Hermes RPC 기본) — **동등 품질**
+4. golden eval 통과 → profile 을 `internal` 로. 이때 Hermes RPC 0회 시험
+5. 안정화 뒤 Hermes 자산 제거. **Hermes 외 전문봇(legal·tax·construction)과 공통 hook 은 남긴다**
+   — v3 브리지는 Hermes 전용이 아니다(`specialist_router.py:1050-1063`)
+
+**PF 직접 Hermes**(`src/tybot_pf/*`, `pf-hermes-console.service`, `hermes-archiver@`,
+`hermes-privacy-manifest@`) 와 요약 검토용 `gateway/hermes_review.py` 는 범위 밖으로 inventory 만.
+
+## C. 사람 요약 승인 폐지
+
+**끄는 것.** `tybot-review-dm.timer`(화·금 17:00), `summary_review.register_slack_handlers`
+(`pilot.py:691`), `promote_unreviewed`·DM/Canvas 발송, `summary_review_reconcile`,
+`/채널 상태` 의 `last_round` 표시.
+
+**보존.** `summary_review_*`·`approved_summary_item`·`review_digest_sent`·`channel_reviewer`
+데이터는 지우지 않고 **읽기 전용**으로 — migration 은 `REVOKE INSERT, UPDATE, DELETE`
+(되돌리기 = 다시 GRANT). 콘솔 `/api/summary-review/rounds` 는 과거 조회로 남긴다.
+`approved_summary_item` 을 쓰는 guide 순서(approved → digest)는 digest 가 대신하므로
+approved guide 는 과거 행만 읽는다.
+
+**CLAUDE.md.** 절대 원칙 1 의 2026-09-17 「사람 승인이 전제」 다섯 조건은 이 결정으로 바뀐다.
+남기는 것: 원문 좌표 상속·digest 문장을 사실 출처로 인용 금지·단일 채널·연쇄 stale·
+봇 발언 비수집. 사라지는 것: 사람 승인 전제. 구현 커밋과 함께 고친다.
+
+## D. 일일·주간 digest 와 검색
+
+**`channel_day_digest` 확장 migration**(추가만, 기존 행 유지):
+`sections jsonb`(중요사항·성과·현안·문제점·위험요인·일정·금액수치),
+`evidence_refs jsonb`(EvidenceRef 목록), `source_hash`, `input_tokens`, `output_tokens`,
+`cost_usd`, `stale_cause`. 요청서의 `digest_revision` = 기존 `revision`,
+`prompt_revision`·`model` 은 이미 있다. 2000자 상한은 섹션 구조에 맞게 재검토.
+
+**수정·삭제 stale.** 현재는 일자 파일 SHA 로만 감지한다. `archive_message_revision`
+(`recorded_at`, append-only)의 change/delete 를 날짜로 묶어 해당 digest 만 stale 로 —
+수정이 원래 날짜 파일을 다시 쓰는지는 **서버에서 확인 필요**.
+
+**주간.** 새 표 `channel_week_digest` — 입력은 **일일 digest 가 아니라 원문 좌표 집합**
+(세대 상한·좌표 상속 원칙). 조직장 주간 compaction 만 상위 모델.
+
+**검색(F 측정 포함).** 현재 guide 순서 approved → digest → image → pdf
+(`answer.py:2859-2862`), 임베딩은 그림자 전용. 순서:
+digest FTS/키워드 → 원문 날짜·채널 후보 재개봉 → 원문 세부 검색 → 답변.
+0건·저확신이면 기존 `ArchiveStore.search` 로 fallback. 벡터는 그림자 측정 뒤 켠다.
+지표는 `hybrid_search_eval.py` 를 확장해 recall@k·재개봉 성공률·입력 토큰·지연·
+`no_hits`·`answered_partial` 을 digest 사용/미사용으로 나눠 본다.
+
+## E. 소급 worker
+
+`conversion_queue.py` 의 lease 큐(`FOR UPDATE SKIP LOCKED`, `reclaim_expired`, backoff,
+`conversion_breaker`)를 본뜬 `digest_backfill_job` 표. 상태에 `deferred_budget` 추가.
+멱등 키 `(workspace, channel_id, day, source_hash, prompt_revision, model)` —
+같으면 호출 0회. 최신 날짜부터, 30일 → 90일 → 1년 → 그 이전(검색 실패 많은 채널 우선).
+dry-run 은 대상 날짜·예상 입력 토큰·예상 비용. **전체 apply 는 콘솔 승인 뒤**(CLAUDE.md
+「운영 기능은 콘솔에」 — 채널·기간을 고르고 먼저 센다).
+
+## F. 예산 분리
+
+새 표 `model_budget_ledger(day, workspace, pool interactive|batch|report, cost_usd, calls)`
+와 정책 `budget_policy(pool, daily_cap_usd, reserve_usd)`. 배치는 `interactive` 의
+reserve 를 넘어 쓸 수 없고, 넘으면 `deferred_budget` 으로 이월. 현재 JSON `CostGuard` 와
+digest 전용 파일(`channel-digest-cost.json`)은 이행 기간 동안 함께 센다.
+`daily_review.py` 가 대화형 비용 파일을 같이 쓰는 문제는 C 에서 타이머를 끄면서 사라진다.
+
+## G·H. 부분 근거 · 채널 문맥
+
+- `answered_partial` reason 추가(`answer.py:538`, `answer_status.py`, `answer_issues.py`,
+  콘솔 집계). 포괄 문구(`answer.py:2952`, `_no_evidence` `:1731-1765`)를 「확인한 부분 먼저,
+  나머지만 확인되지 않음」 으로. 0건이면 검색 확대 → 그래도 0건이면 대상·기간 확인 질문
+- **재개(resume) 저장소가 없다** — `clarify` 는 맥락으로 재구성될 뿐이다. 새 표
+  `pending_clarification(request_id, workspace, channel_id, user, original_question,
+  evidence_refs, options, expires_at)` 로 같은 요청 흐름을 잇는다
+- 채널 문맥: `WorkspaceBot.recent_messages`(`pilot.py:5017-5066`)는 **ACL 검사가 없다.**
+  채널 전체 문맥으로 쓰려면 `_pick_channel`(`specialist_tools.py:554`)과 같은 기준을 붙이고,
+  봇 발언 제외(`:730`)를 공통 함수로. 프롬프트 통째 삽입이 아니라 검색 후보로
+
+## I. 조직장 자동 보고
+
+- 대상 해석 view: `channel(org_code)` → `org_unit(manager_emp_no)` → `employee(active,email)`
+  → `user_identity`. 이름·직급 문자열 추정 금지. **「본사」 판정 기준이 필요**(`company_code`?
+  `org_path` 루트?)
+- 일정은 DB `report_policy(kind daily|weekly, enabled, local_time, weekday)`. systemd 는
+  매분 도는 sender 하나(`schedule_dm.py` 와 같은 모양)가 정책을 읽는다 — `.env` 정본 아님
+- 생성 1회 · 전달 N회: `org_report(org_code, period, kind, perspective, report_revision,
+  digest_revisions, body, evidence_refs)` 와 `org_report_delivery(report_id, channel
+  slack|email, recipient_emp_no, status, attempts, next_attempt_at, …, UNIQUE(org_code,
+  period, report_revision, channel, recipient))` — `schedule_dm_delivery`(`schedule_dm_schema.sql:104-134`)
+  상태기계 재사용. 재전송은 `org_report.body` 재사용, 모델 재호출 없음
+- 관점 profile(CEO·CFO·본부장·중립)은 정렬·강조·섹션만 바꾸는 프롬프트 부록 — 시험은
+  같은 입력에서 숫자·날짜 집합이 관점 간에 같아야 한다
+- **이메일은 막혀 있다**(경로 없음). Slack DM 부터 하고, relay 정보가 오면 같은 delivery 표에
+  `email` 채널로 붙인다. 인바운드 포트는 필요 없다(SMTP 아웃바운드)
+
+## J. 배포·절체와 롤백
+
+| 단계 | 켜는 것 | 롤백 |
+|---|---|---|
+| 1 | profile 스키마·검증, independent 신규 등록 차단, 공통 summary 프롬프트, digest 확장 migration | 코드 revert. migration 은 컬럼·표 추가만이라 남겨도 무해 |
+| 2 | golden eval(서버, 실제 원문 — 결과는 수치만 저장) | — |
+| 3 | digest 대상 = active 전 채널, shadow 생성 | 타이머 끄기 |
+| 4 | 검색 A/B(그림자 측정) | 플래그 |
+| 5 | TYBot·VIPBot `summary_engine=internal` | profile 값 `specialist` 로 되돌림(Hermes 자산 그대로 있음) |
+| 6 | 일일 자동 요약 ON, 검토 타이머·DM/Canvas OFF, 검토 표 REVOKE | 타이머 다시 켜기 · GRANT |
+| 7 | 30일 소급 dry-run → 소량 apply | 큐 정지(멱등이라 재실행 안전) |
+| 8-10 | 조직장 일일보고 — 시험 조직 1곳 → 전체 | `report_policy.enabled=false` |
+| 11 | Hermes 서비스·옛 검토 타이머·자산 제거 | 이 단계부터 되돌리려면 재설치 — **eval 통과·안정화 확인 뒤에만** |
+
+## 예상 비용 (가정을 밝힌 추정 — 서버 dry-run 으로 바꾼다)
+
+단가(`gateway/router.py`, USD/백만 토큰 입력·출력): Haiku 4.5 1/5 · Haiku 5.5 0.10/0.50 ·
+Sonnet 5.5 2/10 · Opus 5.5 4/20.
+
+가정: 대화 있는 채널-일 1건 = 입력 5.5k(원문 4k + 고정 프롬프트 1.5k) · 출력 0.6k.
+
+| 모델 | 채널-일 1건 | 하루 100채널 | 1년 소급(2.5만 채널-일) |
+|---|---|---|---|
+| Haiku 5.5 | $0.0009 | $0.09 | $21 |
+| Haiku 4.5(현 digest) | $0.0085 | $0.85 | $213 |
+| Sonnet 5.5(TYBot 동등) | $0.017 | $1.7 | $425 |
+| Opus 5.5(VIP 동등) | $0.034 | $3.4 | $850 |
+
+- 원문 없는 날·source hash 같은 날은 0원. prompt cache 로 고정 1.5k 는 약 1/10
+- 조직장 보고(가정: 대상 조직 60곳, 보고 1건 입력 20k·출력 1.5k): 일일 Sonnet 약
+  $0.055/건 → **$3.3/일**, 주간 Opus 약 $0.11/건 → **$6.6/주**. 사용자별이 아니라 조직별 1회 생성
+- 저가 모델이 golden eval 기준을 못 넘으면 낮추지 않는다(요청서 F)
+
+## 오너 확인이 필요한 것
+
+1. **이메일 경로** — 사내 SMTP relay 주소·발신 계정·허용 수신 도메인. 없으면 Slack 만
+2. **「본사」 판정 기준** — `org_unit` 의 어떤 값으로 본사 조직을 고르나
+3. **B-104 `independent`** — 신규 등록 차단은 원칙상 바로 한다. 이미 등록된 독립 봇이
+   있으면 유지·전환 여부
+4. **조직 동기화** — 타이머가 없어 조직장 변경이 「다음 회차」 에 반영된다는 보장이 없다.
+   `tybot-sync.timer` 를 이 작업에 포함할지
+5. **golden eval 표본** — 서버의 실제 채널-일 표본 수(제안: TYBot 30 · VIPBot 20)와
+   통과 기준(제안: 금액·날짜·기관·이름 보존 100%, 중요사항 누락률 Hermes 이하)

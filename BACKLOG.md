@@ -97,6 +97,11 @@ _최종 갱신: 2026-11-12_
 | [B-102](#b-102) | **Vision 처리 실패 이미지를 Slack 「재처리」 답글·콘솔 단추로 다시 보내기** | **높음** | 진행중 (Claude/2026-11-30 · 코드·시험 완료, 배포 대기) | B-81, B-100, B-101 |
 | [B-103](#b-103) | **Slack 사용자 목록에서 콘솔 역할(게스트·개발자·관리자) 변경** | **높음** | 완료 (SlackBot `676fa53` · console-web `1593d37` · 배포 대기) | B-08, B-05 |
 | [B-104](#b-104) | **개발자 셀프 봇 등록과 AI 에이전트용 봇 템플릿·가이드** | **높음** | 완료 (Codex/2026-12-03 · 코드·시험 완료, 커밋·배포 대기) | B-38, B-53, B-103 |
+| [B-105](#b-105) | **공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-104, B-38 |
+| [B-106](#b-106) | **TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-105 |
+| [B-107](#b-107) | **사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-93, B-106 |
+| [B-108](#b-108) | **부분 근거 답변(answered_partial)·채널 전체 문맥·확인 질문 재개** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-107 |
+| [B-109](#b-109) | **본사 조직장 일일·주간 자동 보고(Slack DM + 이메일)** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 이메일 경로 없음) | B-107 |
 | [B-101](#b-101) | **비용 가드가 끈 Vision 무료 카탈로그를 콘솔에서 재검증(다시 켜기)** | **높음** | 진행중 (Claude/2026-11-27 · 코드·시험 완료, 배포 대기) | B-81, B-100 |
 | [B-85](#b-85) | **답변 캐시와 사용자별 TYBot/VIPBot 일일 성공 답변 10회 제한** | **최우선** | 완료 (Codex/2026-11-10) | B-19, B-27b, B-83 |
 | [B-86](#b-86) | **PII·민감정보 결정적 마스킹 후 아카이브·답변 허용** | **최우선** | 완료 (Claude/2026-11-10) | B-07, B-49, B-70 |
@@ -1496,6 +1501,64 @@ ZIP은 실행 형태에 맞춰 Master 종속은 v1, 독립 실행은 v2 Manifest
 
 **검증.** 권한·템플릿·UI 계약 시험 116개, 전체 pytest(`9224 passed, 238 skipped`), 전체
 Ruff, console-web TypeScript+Vite 빌드가 통과했다. Vite의 기존 큰 번들 경고 외 오류는 없다.
+
+## B-105
+### 공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만
+
+**최우선 · 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) · 의존 B-104, B-38**
+
+**오너 결정(2026-12-08).** 새 봇은 별도 프로세스·서비스·Socket Mode·RPC worker·archive
+writer·LLM gateway 를 갖지 않는다. 공유 `WorkspaceBot` 위에서 선언형 profile 과 제한된
+순수 hook 으로만 다르다(VIPBot 이 본보기). 예외는 오너 승인과 BACKLOG 결정 번호가 있어야 하며
+계약 시험이 막는다. 설계·영향 파일·migration·롤백: [`docs/design/shared-runtime-auto-digest.md`](docs/design/shared-runtime-auto-digest.md) §A·J.
+
+**할 일.** `bot_profile` 표·validator(모르는 키 거절, 레지스트리 모델만, hook 은 이름 선택),
+VIPBot 을 첫 profile 로 이관(동작 불변), B-104 `independent` 신규 등록 차단(자산은 롤백용 보존),
+`deploy/*.service`·`*.timer`·`SocketModeHandler(` 허용 목록 계약 시험.
+
+## B-106
+### TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로
+
+**최우선 · 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) · 의존 B-105**
+
+`summarize()` 의 master 관문(`TYBOT_MASTER_V2_WORKSPACES` 안에서만 탐)을 profile 의
+`summary_engine` 으로 바꾸고, Hermes 표·금액·날짜·기관 보존 규칙을 공통 summary 프롬프트로
+옮긴다. 모델은 TYBot `claude-sonnet-5-5`, VIPBot `claude-opus-5-5`(현행 동등). golden eval
+통과 전에는 Hermes 자산을 지우지 않는다. Hermes 외 전문봇·공통 hook·v3 브리지는 유지.
+PF 직접 Hermes 와 `gateway/hermes_review.py` 는 inventory 만. 설계 문서 §B.
+
+## B-107
+### 사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리
+
+**최우선 · 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) · 의존 B-93, B-106**
+
+새 표가 아니라 **B-93 `channel_day_digest` 를 확장**한다(섹션·EvidenceRef·source hash·
+토큰·비용·stale 사유). 대상은 VIPBot 원천 채널 → active 전 채널. 검토 타이머·DM/Canvas·
+`promote_unreviewed` 는 끄고 검토 표는 REVOKE 로 읽기 전용 보존. 소급은 `conversion_queue`
+식 lease 큐 + `deferred_budget`, 전체 apply 는 콘솔 승인 뒤. 대화형·배치·보고 예산을 DB
+원장으로 분리하고 대화형 reserve 를 둔다. 검색은 digest 후보 → 원문 재개봉 → 원문 fallback.
+CLAUDE.md 원칙 1 의 「사람 승인 전제」 를 구현 커밋에서 고친다. 설계 문서 §C~F.
+
+## B-108
+### 부분 근거 답변(answered_partial)·채널 전체 문맥·확인 질문 재개
+
+**최우선 · 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) · 의존 B-107**
+
+포괄 「근거를 찾지 못했습니다」 대신 확인한 부분 먼저·나머지만 「확인되지 않음」.
+`answered_partial` reason 신설. 0건이면 검색 확대 → 확인 질문, 답하면 `pending_clarification`
+으로 같은 요청을 잇는다(현재 재개 저장소 없음). 채널 전체 문맥은 `recent_messages` 에
+ACL 이 없어 `_pick_channel` 기준을 붙인 뒤에 쓴다. 설계 문서 §G·H.
+
+## B-109
+### 본사 조직장 일일·주간 자동 보고(Slack DM + 이메일)
+
+**최우선 · 진행중 (Claude/2026-12-08 · 설계 조사 끝, 이메일 경로 없음) · 의존 B-107**
+
+일일 17:00·주간 월 07:30 KST, 일정은 DB `report_policy`. 대상은 `channel.org_code` →
+`org_unit.manager_emp_no` → `employee` → `user_identity`(추정 금지). 보고는 조직·기간·
+digest revision 당 1회 생성, 전달은 `org_report_delivery`(채널별 독립 상태·재전송 시 모델
+재호출 0). **막힌 것:** 사내 메일 발송 경로가 저장소에 없다, `manager_emp_no` 절반 NULL,
+조직 동기화 타이머 없음, 「본사」 판정 기준 미정. 설계 문서 §I.
 
 ## B-101
 ### 비용 가드가 끈 Vision 무료 카탈로그를 콘솔에서 재검증(다시 켜기)
