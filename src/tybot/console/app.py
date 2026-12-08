@@ -3614,6 +3614,18 @@ conversion_policy_router = conversion_policy_routes.build_router(
 )
 app.include_router(conversion_policy_router)
 
+# B-105 2단계: 봇 profile 판 원장·적용·되돌리기·런타임 반영 상태. 쓰기는 전체 관리자만.
+from . import bot_profile_routes  # noqa: E402
+
+app.include_router(
+    bot_profile_routes.build_router(
+        current_user=current_user,
+        require_admin=_require_admin,
+        check_write_request=_check_write_request,
+        audit_event=_audit_event,
+    )
+)
+
 # B-93 2단계: 채널×일 검색 다이제스트 현황·분량 미리보기·소급. 본문은 내보내지 않는다.
 from . import channel_digest_routes  # noqa: E402
 

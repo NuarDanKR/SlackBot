@@ -1,0 +1,350 @@
+"""봇 profile 콘솔 라우트 (B-105 2단계).
+
+공유 런타임 위의 봇은 profile 로만 다르다. 이 화면은 profile 을 검증·저장·적용·되돌리고,
+런타임이 **실제로** 무엇을 읽었는지 보여 준다. 정본 규칙은 `tybot.bot_profile_store`.
+
+## 저장·적용·반영은 서로 다르다
+
+- 저장(`PUT draft`) — 새 판이 원장에 쌓인다. 봇은 그대로다
+- 적용(`rollout`/`rollback`) — 런타임이 다음 기동 때 읽을 판을 바꾼다
+- 반영 — 봇이 재시작해 그 판을 읽었다(`load`). 그 전까지 `rollout.state` 는
+  `pending_restart` 다
+
+## 거절 모양
+
+고정 코드 거절은 `{code, blockers}` 다(console-web `ApiRefusal`). 검증 거절은
+`blockers=[detail]` 에 어느 칸인지를 싣는다. 본문·토큰은 싣지 않는다 — profile 에는
+애초에 시크릿이 없다(검증기가 거절한다).
+
+## 쓰기는 전체 워크스페이스 관리자만
+
+profile 은 그 봇이 도는 **모든 워크스페이스**의 동작을 바꾼다. 일부만 보는 관리자가
+바꾸면 자기가 못 보는 곳을 바꾸는 것이 된다(원칙 3).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from .. import bot_profile
+from .. import bot_profile_store as store
+from ..bot_profile import BotProfileError
+from .auth import ConsoleUser
+
+logger = logging.getLogger(__name__)
+
+
+class ValidateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile: dict
+
+
+class DraftBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile: dict
+    #: 화면이 본 마지막 판(없으면 0). 다르면 409.
+    expectedRevision: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=store.MAX_REASON)
+
+
+class ActiveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: 적용할 판. 되돌리기에서 0 = 코드의 기본 profile.
+    revision: int = Field(ge=0)
+    #: 화면이 본 적용 판. 다르면 409.
+    expectedActive: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=store.MAX_REASON)
+
+
+def _refuse(status: int, code: str, *blockers: str) -> HTTPException:
+    return HTTPException(
+        status_code=status, detail={"code": code, "blockers": [b for b in blockers if b]}
+    )
+
+
+def _iso(value) -> str:
+    return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
+
+
+def _builtin_raw(key: str) -> dict | None:
+    return {"tybot": bot_profile.TYBOT, "vipbot": bot_profile.VIPBOT}.get(key)
+
+
+def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping]) -> dict:
+    """봇 하나의 `ProfileRecord`. `row` 는 `store.state()` 의 한 항목."""
+    rollout = row.get("rollout") or {}
+    latest = row.get("latest") or {}
+    runtime = row.get("runtime")
+    active = int(rollout.get("active_revision") or 0)
+    builtin = active == 0
+    profile = _builtin_raw(key) if builtin else bodies.get((key, active))
+    if builtin and profile is None:
+        # 기본 profile 이 없는 봇(새 봇)은 적용된 판이 없다 — 마지막 판을 보여 준다.
+        profile = latest.get("body")
+    loaded_revision = int(runtime["loaded_revision"]) if runtime else None
+    if key not in store.RUNTIME_BOTS:
+        state = "draft"
+    elif loaded_revision is None or loaded_revision != active:
+        state = "pending_restart"
+    else:
+        state = "active"
+    out = {
+        "key": key,
+        "profile": profile,
+        "revision": active,
+        "builtin": builtin,
+        "latestRevision": int(latest.get("revision") or 0),
+        "runtimeSupported": key in store.RUNTIME_BOTS,
+        "rollout": {
+            "state": state,
+            # 워크스페이스 단위 적용은 아직 없다 — 엔진이 봇당 하나다. 빈 목록 = 전체.
+            "workspaces": [],
+            "version": int(rollout.get("version") or 0),
+            "updatedBy": rollout.get("updated_by") or "",
+            "updatedAt": _iso(rollout.get("updated_at")),
+        },
+        "load": {
+            "ok": bool(runtime["load_ok"]) if runtime else None,
+            "error": (runtime["load_error"] or "") if runtime else "",
+            "revision": loaded_revision,
+            "loadedAt": _iso(runtime["loaded_at"]) if runtime else "",
+        },
+    }
+    return out
+
+
+def build_router(
+    *,
+    current_user: Callable,
+    require_admin: Callable[[ConsoleUser], None],
+    check_write_request: Callable[[Request], None],
+    audit_event: Callable[..., None],
+    state=None,
+    revisions=None,
+    rollout_history=None,
+    save_draft=None,
+    set_active=None,
+    models: frozenset[str] | None = None,
+) -> APIRouter:
+    router = APIRouter()
+    user_dependency = Depends(current_user)
+    read_state = state or store.state
+    read_revisions = revisions or store.revisions
+    read_rollouts = rollout_history or store.rollout_history
+    do_save = save_draft or store.save_draft
+    do_set = set_active or store.set_active
+
+    def _writer(user: ConsoleUser, request: Request) -> None:
+        require_admin(user)
+        check_write_request(request)
+        if not user.all_workspaces:
+            raise HTTPException(
+                status_code=403, detail="전체 워크스페이스 권한이 있는 관리자만 바꿀 수 있습니다."
+            )
+
+    def _unavailable(exc: store.StoreUnavailable) -> HTTPException:
+        return _refuse(503, "profile-store-unavailable", exc.reason)
+
+    def _records() -> list[dict]:
+        try:
+            rows = read_state()
+        except store.StoreUnavailable as exc:
+            if exc.reason != store.TABLE_MISSING:
+                raise _unavailable(exc) from None
+            rows = {}
+        keys = sorted(set(rows) | set(bot_profile.BUILTIN))
+        bodies: dict[tuple[str, int], Mapping] = {}
+        for key in keys:
+            active = int(((rows.get(key) or {}).get("rollout") or {}).get("active_revision") or 0)
+            if active:
+                for rev in read_revisions(key, limit=200):
+                    if int(rev["revision"]) == active:
+                        bodies[(key, active)] = rev["body"]
+                        break
+        return [record(k, rows.get(k) or {}, bodies=bodies) for k in keys]
+
+    def _audit(user: ConsoleUser, action: str, key: str, metadata: dict) -> bool:
+        try:
+            audit_event(
+                actor=user.email,
+                category="environment",
+                action=action,
+                target_type="bot_profile",
+                target_id=key,
+                outcome="succeeded",
+                metadata=metadata,
+            )
+            return True
+        except Exception:  # noqa: BLE001 - 감사 실패가 저장을 되돌리지는 못한다
+            return False
+
+    @router.get("/api/bot-profiles")
+    def list_profiles(user: ConsoleUser = user_dependency) -> dict:
+        require_admin(user)
+        return {"profiles": _records()}
+
+    @router.get("/api/bot-profiles/catalog")
+    def get_catalog(user: ConsoleUser = user_dependency) -> dict:
+        require_admin(user)
+        return store.catalog(models)
+
+    @router.post("/api/bot-profiles/validate")
+    def validate_profile(body: ValidateBody, user: ConsoleUser = user_dependency) -> dict:
+        # 읽기 전용 검사다. 저장하지 않으므로 CSRF 를 요구하지 않는다.
+        require_admin(user)
+        try:
+            profile = bot_profile.validate(body.profile, models=models)
+        except BotProfileError as exc:
+            return {"ok": False, "code": exc.code, "detail": exc.detail}
+        runtime = {"ok": True, "code": "", "detail": ""}
+        if profile.key in store.RUNTIME_BOTS:
+            try:
+                store.check_runtime_fit(body.profile)
+            except BotProfileError as exc:
+                runtime = {"ok": False, "code": exc.code, "detail": exc.detail}
+        else:
+            runtime = {"ok": False, "code": "runtime-unsupported", "detail": profile.key}
+        # `ok` 는 저장 가능, `runtime.ok` 는 적용 가능.
+        return {"ok": True, "runtime": runtime}
+
+    @router.get("/api/bot-profiles/{key}")
+    def get_profile(key: str, user: ConsoleUser = user_dependency) -> dict:
+        require_admin(user)
+        found = next((r for r in _records() if r["key"] == key), None)
+        if found is None:
+            raise _refuse(404, "profile-not-found", key)
+        if found["latestRevision"] > found["revision"]:
+            latest = read_revisions(key, limit=1)
+            if latest:
+                found["draft"] = {
+                    "profile": latest[0]["body"],
+                    "revision": int(latest[0]["revision"]),
+                }
+        return found
+
+    @router.get("/api/bot-profiles/{key}/revisions")
+    def list_revisions(key: str, user: ConsoleUser = user_dependency) -> dict:
+        require_admin(user)
+        try:
+            revs = read_revisions(key, limit=50)
+            rolls = read_rollouts(key, limit=50)
+            rows = read_state().get(key) or {}
+        except store.StoreUnavailable as exc:
+            if exc.reason != store.TABLE_MISSING:
+                raise _unavailable(exc) from None
+            revs, rolls, rows = [], [], {}
+        active = int((rows.get("rollout") or {}).get("active_revision") or 0)
+        ever = {int(r["to_revision"]) for r in rolls}
+        return {
+            "revisions": [
+                {
+                    "revision": int(r["revision"]),
+                    "state": "active"
+                    if int(r["revision"]) == active
+                    else ("rolled_back" if int(r["revision"]) in ever else "draft"),
+                    "profile": r["body"],
+                    "createdBy": r["created_by"],
+                    "createdAt": _iso(r["created_at"]),
+                    "reason": r["reason"],
+                }
+                for r in revs
+            ],
+            "rollouts": [
+                {
+                    "action": r["action"],
+                    "fromRevision": int(r["from_revision"]),
+                    "toRevision": int(r["to_revision"]),
+                    "actor": r["actor"],
+                    "reason": r["reason"],
+                    "recordedAt": _iso(r["recorded_at"]),
+                }
+                for r in rolls
+            ],
+        }
+
+    @router.put("/api/bot-profiles/{key}/draft")
+    def put_draft(
+        key: str, body: DraftBody, request: Request, user: ConsoleUser = user_dependency
+    ) -> dict:
+        _writer(user, request)
+        try:
+            revision = do_save(
+                body.profile,
+                key=key,
+                actor=user.email,
+                reason=body.reason,
+                expected_latest=body.expectedRevision,
+            )
+        except BotProfileError as exc:
+            raise _refuse(422, exc.code, exc.detail) from None
+        except store.StoreConflict as exc:
+            raise _refuse(409, "profile-conflict", str(exc)) from None
+        except store.StoreUnavailable as exc:
+            raise _unavailable(exc) from None
+        logger.warning("profile 저장 — actor=%s key=%s revision=%s", user.email, key, revision)
+        audited = _audit(user, "profile_draft", key, {"revision": revision})
+        return {"key": key, "revision": revision, "audited": audited}
+
+    def _activate(key: str, body: ActiveBody, user: ConsoleUser, action: str) -> dict:
+        try:
+            saved = do_set(
+                key,
+                revision=body.revision,
+                action=action,
+                actor=user.email,
+                reason=body.reason,
+                expected_active=body.expectedActive,
+            )
+        except BotProfileError as exc:
+            raise _refuse(422, exc.code, exc.detail) from None
+        except store.StoreConflict as exc:
+            raise _refuse(409, "profile-conflict", str(exc)) from None
+        except store.StoreUnavailable as exc:
+            raise _unavailable(exc) from None
+        logger.warning(
+            "profile %s — actor=%s key=%s %s→%s",
+            action,
+            user.email,
+            key,
+            body.expectedActive,
+            body.revision,
+        )
+        audited = _audit(
+            user,
+            f"profile_{action}",
+            key,
+            {"fromRevision": body.expectedActive, "toRevision": body.revision},
+        )
+        return {
+            "key": key,
+            "revision": int(saved["active_revision"]),
+            "version": int(saved["version"]),
+            "audited": audited,
+            "restartNote": "적용한 판은 봇을 재시작한 뒤 반영됩니다. 반영 여부는 load 칸에서 확인합니다.",
+        }
+
+    @router.post("/api/bot-profiles/{key}/rollout")
+    def post_rollout(
+        key: str, body: ActiveBody, request: Request, user: ConsoleUser = user_dependency
+    ) -> dict:
+        _writer(user, request)
+        return _activate(key, body, user, "rollout")
+
+    @router.post("/api/bot-profiles/{key}/rollback")
+    def post_rollback(
+        key: str, body: ActiveBody, request: Request, user: ConsoleUser = user_dependency
+    ) -> dict:
+        _writer(user, request)
+        return _activate(key, body, user, "rollback")
+
+    return router
+
+
+__all__ = ["ActiveBody", "DraftBody", "ValidateBody", "build_router", "record"]

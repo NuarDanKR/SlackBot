@@ -97,7 +97,7 @@ _최종 갱신: 2026-11-12_
 | [B-102](#b-102) | **Vision 처리 실패 이미지를 Slack 「재처리」 답글·콘솔 단추로 다시 보내기** | **높음** | 진행중 (Claude/2026-11-30 · 코드·시험 완료, 배포 대기) | B-81, B-100, B-101 |
 | [B-103](#b-103) | **Slack 사용자 목록에서 콘솔 역할(게스트·개발자·관리자) 변경** | **높음** | 완료 (SlackBot `676fa53` · console-web `1593d37` · 배포 대기) | B-08, B-05 |
 | [B-104](#b-104) | **개발자 셀프 봇 등록과 AI 에이전트용 봇 템플릿·가이드** | **높음** | 완료 (Codex/2026-12-03 · 코드·시험 완료, 커밋·배포 대기) | B-38, B-53, B-103 |
-| [B-105](#b-105) | **공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 profile 검증기·독립 등록 차단·계약 시험 완료, VIPBot 이관 중) | B-104, B-38 |
+| [B-105](#b-105) | **공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 검증기·독립 등록 차단 · 2단계 DB 정본·콘솔 API·런타임 로드 완료, 서버 스키마 적용 대기) | B-104, B-38 |
 | [B-106](#b-106) | **TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 요약 경로 스위치·golden eval·`/채널 상태` Hermes 선택화·RPC 0회 시험 완료, 서버 eval 대기) | B-105 |
 | [B-107](#b-107) | **사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-93, B-106 |
 | [B-108](#b-108) | **부분 근거 답변(answered_partial)·채널 전체 문맥·확인 질문 재개** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-107 |
@@ -1519,8 +1519,17 @@ VIPBot 을 첫 profile 로 이관(동작 불변), B-104 `independent` 신규 등
 **1단계(2026-12-08).** `tybot.bot_profile`(스키마 `tybot-bot-profile/v1`, 모르는 키·런타임 키·미등록 모델/hook/capability·프롬프트 문자열 거절)과 TYBot·VIPBot 기본 profile. VIPBot 의
 `WorkspaceBot` 구성은 profile 에서 온다(동작 불변). `register_bot` 이 `independent` 를 거절.
 `tests/test_shared_runtime_contract.py` 가 systemd 단위·Socket Mode 자리 허용 목록을 고정.
-**남은 것:** profile 을 DB(`bot_profile` 표)로 옮겨 콘솔에서 등록, TYBot 구성도 profile 로,
-운영 중인 독립 봇 종료와 executor·specialist 단위 제거, console-web 「봇 추가」 의 독립 선택지 제거.
+**2단계(2026-12-08).** DB 정본 `deploy/sql/bot_profile_schema.sql` — 판 원장(append-only)·봇별
+적용 판(0 = 코드 기본)·적용 감사·런타임 로드 기록. `tybot.bot_profile_store` 가 저장·적용·되돌리기
+(낙관적 잠금)와 기동 때 로드를 맡는다. 런타임이 DB 판에서 받는 칸은 **배선된 것만**
+(`summary_engine`·`models.summary`) — 다른 칸이 기본과 다른 판은 `runtime-field-fixed`, tybot·vipbot
+외 key 는 `runtime-unsupported` 로 적용 거절(초안 저장은 됨). 로드 실패는 기본 profile 로 뜨고
+`bot_profile_runtime.load_ok=false` 로 남는다. 반영은 재시작 뒤(`pending_restart`). 콘솔 API
+`/api/bot-profiles`(목록·catalog·상세·validate·draft·rollout·rollback·revisions), 쓰기는 전체 관리자+CSRF.
+`/채널 상태` 는 기동 때 읽은 profile 을 본다. hook 구현은 `bot_profile_hooks` 로 분리(콘솔이 봇 코드를
+끌어오지 않게). B-106 절체는 이제 콘솔에서 `summary_engine=internal` 판 적용 + 재시작이다.
+**남은 것:** 서버 스키마 적용, 운영 중인 독립 봇 종료와 executor·specialist 단위 제거, 적용 칸 확대
+(TYBot 근거·전달 배선), 새 봇을 공유 런타임에 올리는 경로, preview.
 
 ## B-106
 ### TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로

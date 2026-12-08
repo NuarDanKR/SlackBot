@@ -5539,13 +5539,14 @@ def _start_external_v3(configs):
 def build_bots() -> list[WorkspaceBot]:
     """설정을 읽어 워크스페이스별 봇을 만든다. 공유 자원은 한 번만 생성한다."""
     from ..answer_quota import AnswerQuota
-    from ..bot_profile import builtin as builtin_profile
+    from ..bot_profile_store import load as load_bot_profile
     from ..gateway.budget import WorkspaceLimits
     from ..gateway.router import Router
 
     configs = load_workspaces()
     external_v3_factory = _start_external_v3(configs)
-    tybot_profile = builtin_profile("tybot")
+    # B-105 2단계: 콘솔에서 적용한 판을 기동 때 한 번 읽는다. 못 읽으면 기본 profile.
+    tybot_profile = load_bot_profile("tybot").profile
     archive_dir = os.getenv("ARCHIVE_DIR", "./archive")
     qa_log = QALog(
         os.getenv("QA_LOG_DIR", "./qa-log"), write_md=_truthy(os.getenv("QA_LOG_MD", "1"))
@@ -5612,7 +5613,7 @@ def build_bots() -> list[WorkspaceBot]:
         live_bots[cfg.key] = bot
         bots.append(bot)
 
-    from ..bot_profile import question_transform as profile_question_transform
+    from ..bot_profile_hooks import question_transform as profile_question_transform
     from ..console.workspace_store import list_workspaces
     from ..vip_profile import load_profile
     from ..vip_workspace import build_engine as build_vip_engine
@@ -5636,7 +5637,7 @@ def build_bots() -> list[WorkspaceBot]:
         configs, allowed_workspaces=set(managed_labels)
     )
     if vip_connections:
-        vip_bot_profile = builtin_profile("vipbot")
+        vip_bot_profile = load_bot_profile("vipbot").profile
         vip_profile = load_profile()
         vip_qa_log = QALog(
             os.getenv("VIPBOT_QA_LOG_DIR", "/var/lib/tybot-vipbot/qa"),

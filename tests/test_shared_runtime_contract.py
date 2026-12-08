@@ -214,7 +214,9 @@ def test_the_profile_models_match_the_tier_table():
 
 
 def test_the_vip_hook_strips_model_overrides():
-    transform = bot_profile.question_transform(bot_profile.builtin("vipbot"))
+    from tybot import bot_profile_hooks
+
+    transform = bot_profile_hooks.question_transform(bot_profile.builtin("vipbot"))
 
     assert transform("--model=claude-haiku-4-5 요약해 줘") == "요약해 줘"
-    assert bot_profile.question_transform(bot_profile.builtin("tybot")) is None
+    assert bot_profile_hooks.question_transform(bot_profile.builtin("tybot")) is None

@@ -63,7 +63,7 @@ DELIVERY_KEYS = frozenset({"private_answers", "prefer_canvas"})
 COST_POOLS = ("interactive",)
 
 #: 등록된 hook 이름. 순수 함수만 — 네트워크·파일·DB 를 만지지 않는다.
-#: 새 hook 은 여기와 구현을 **같은 커밋**에서 더한다.
+#: 새 hook 은 여기와 구현(`bot_profile_hooks`)을 **같은 커밋**에서 더한다.
 HOOKS = frozenset(
     {
         "strip_model_override",  # 사용자의 --model= 지정을 지운다(VIPBot)
@@ -319,15 +319,6 @@ VIPBOT = {
 }
 
 BUILTIN: dict[str, BotProfile] = {p.key: p for p in (validate(TYBOT), validate(VIPBOT))}
-
-
-def question_transform(profile: BotProfile):
-    """profile 의 질문 변환 hook. 등록된 순수 함수만 돌려준다(없으면 None)."""
-    if "strip_model_override" in profile.hooks:
-        from .vip_profile import question_for_engine
-
-        return question_for_engine
-    return None
 
 
 def builtin(key: str) -> BotProfile:

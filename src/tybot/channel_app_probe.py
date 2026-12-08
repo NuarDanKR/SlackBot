@@ -105,14 +105,14 @@ def bindings(
 ) -> tuple:
     """네 역할의 정체성. Slack 은 부르지 않는다.
 
-    `summary_engine` 을 안 주면 TYBot profile 의 값을 쓴다(B-106) — `internal` 이면
+    `summary_engine` 을 안 주면 이 프로세스가 기동 때 읽은 TYBot profile 의 값을 쓴다(B-106) — `internal` 이면
     Hermes 는 필수가 아니다.
     """
     from .archive import converter_bots
-    from .bot_profile import builtin as builtin_profile
+    from .bot_profile_store import loaded as loaded_profile
 
     if summary_engine is None:
-        summary_engine = builtin_profile("tybot").summary_engine
+        summary_engine = loaded_profile("tybot").summary_engine
 
     try:
         rows = _connections(workspace)

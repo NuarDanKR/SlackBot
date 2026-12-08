@@ -1,0 +1,495 @@
+"""B-105 2단계 — 봇 profile 판 원장·적용·런타임 로드·콘솔 API.
+
+지키는 것:
+- 런타임이 **실제로 배선된 칸**(요약 경로·요약 모델)만 DB 판에서 받는다. 나머지 칸이
+  다른 판은 적용을 거절한다 — 화면은 「적용됨」 인데 봇은 그대로인 상태를 만들지 않는다
+- DB 를 못 읽어도 봇은 기본 profile 로 뜨고, 그 사실을 고정 낱말로 남긴다
+- 저장·적용·반영은 다른 상태로 보인다(재시작 전 = `pending_restart`)
+- 쓰기는 전체 워크스페이스 관리자 + CSRF 만
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import os
+import re
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from tybot import bot_profile
+from tybot import bot_profile_store as store
+from tybot.bot_profile import BotProfileError
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _tybot(**over) -> dict:
+    raw = copy.deepcopy(bot_profile.TYBOT)
+    for path, value in over.items():
+        node = raw
+        parts = path.split("__")
+        for part in parts[:-1]:
+            node = node[part]
+        node[parts[-1]] = value
+    return raw
+
+
+# --- 적용 가능 판정 -------------------------------------------------------------
+
+
+def test_the_summary_path_and_model_can_change_at_runtime():
+    got = store.check_runtime_fit(
+        _tybot(summary_engine="internal", models__summary="claude-opus-5-5")
+    )
+    assert got.summary_engine == "internal"
+    assert got.summary_model == "claude-opus-5-5"
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "field"),
+    [
+        ("evidence_policy", "vip_access", "evidence_policy"),
+        ("models__answer", "claude-opus-5-5", "models.answer"),
+        ("prompts__set", "vip_executive", "prompts.set"),
+        ("hooks", ["strip_model_override"], "hooks"),
+        ("capabilities", ["answer"], "capabilities"),
+    ],
+)
+def test_unwired_fields_cannot_be_rolled_out(path, value, field):
+    """배선되지 않은 칸을 바꾼 판을 적용하면 화면만 바뀌고 봇은 그대로다."""
+    with pytest.raises(BotProfileError) as caught:
+        store.check_runtime_fit(_tybot(**{path: value}))
+    assert caught.value.code == "runtime-field-fixed"
+    assert field in caught.value.detail
+
+
+def test_a_new_bot_key_saves_but_cannot_roll_out():
+    raw = _tybot(key="legal", display_name="법무")
+    bot_profile.validate(raw)  # 저장은 된다
+    with pytest.raises(BotProfileError) as caught:
+        store.check_runtime_fit(raw)
+    assert caught.value.code == "runtime-unsupported"
+
+
+def test_the_runtime_overlay_ignores_hand_edited_unwired_fields():
+    """표를 손으로 고쳐 적용 검사를 우회해도, 런타임은 배선된 칸만 받는다."""
+    body = _tybot(summary_engine="internal", evidence_policy="vip_access")
+    got = bot_profile.validate(store.effective_raw("tybot", body))
+    assert got.summary_engine == "internal"
+    assert got.evidence_policy == "requester_acl"
+
+
+# --- 런타임 로드 ---------------------------------------------------------------
+
+
+def _load(read, key="tybot"):
+    recorded = []
+    loaded = store.load(key, read=read, record=lambda k, v: recorded.append((k, v)))
+    return loaded, recorded
+
+
+def test_no_rollout_loads_the_builtin_profile():
+    loaded, recorded = _load(lambda key: (0, None))
+    assert loaded.revision == 0 and loaded.ok
+    assert loaded.profile == bot_profile.builtin("tybot")
+    assert recorded and recorded[0][0] == "tybot"
+
+
+def test_an_applied_revision_reaches_the_runtime():
+    loaded, _ = _load(lambda key: (3, _tybot(summary_engine="internal")))
+    assert loaded.revision == 3 and loaded.ok
+    assert loaded.profile.summary_engine == "internal"
+    assert store.loaded("tybot").summary_engine == "internal"
+    store.clear_loaded()
+    assert store.loaded("tybot") == bot_profile.builtin("tybot")
+
+
+@pytest.mark.parametrize(
+    ("error", "ok", "code"),
+    [
+        (store.StoreUnavailable(store.DB_UNAVAILABLE), False, "db_unavailable"),
+        (store.StoreUnavailable(store.TABLE_MISSING), True, ""),
+        (store.StoreUnavailable(store.DB_UNCONFIGURED), True, ""),
+        (BotProfileError("revision-missing", "4"), False, "revision-missing"),
+    ],
+)
+def test_a_failed_load_falls_back_and_says_so(error, ok, code):
+    def read(_key):
+        raise error
+
+    loaded, recorded = _load(read)
+    assert loaded.profile == bot_profile.builtin("tybot")
+    assert (loaded.ok, loaded.error) == (ok, code)
+    assert recorded[0][1].error == code
+    store.clear_loaded()
+
+
+def test_an_unfit_stored_revision_falls_back_to_builtin():
+    loaded, _ = _load(lambda key: (2, _tybot(evidence_policy="vip_access")))
+    assert (loaded.ok, loaded.error, loaded.revision) == (False, "runtime-field-fixed", 0)
+    assert loaded.profile.evidence_policy == "requester_acl"
+    store.clear_loaded()
+
+
+def test_a_failing_record_does_not_stop_the_bot():
+    def boom(_k, _v):
+        raise RuntimeError("db down")
+
+    loaded = store.load("tybot", read=lambda key: (0, None), record=boom)
+    assert loaded.ok
+    store.clear_loaded()
+
+
+def test_load_errors_fit_the_runtime_table_check():
+    """`bot_profile_runtime.load_error` CHECK 를 넘는 값을 쓰면 기록이 통째로 실패한다."""
+    pattern = re.compile(r"^[a-z0-9_-]{0,64}$")
+    for code in (*store.ERROR_CODES, store.DB_UNAVAILABLE, store.TABLE_MISSING):
+        assert pattern.fullmatch(code), code
+
+
+# --- 카탈로그 ------------------------------------------------------------------
+
+
+def test_the_catalog_lists_every_allowed_value():
+    cat = store.catalog(frozenset({"m1", "m2"}))
+    assert cat["models"] == ["m1", "m2"]
+    assert set(cat["capabilities"]) == bot_profile.CAPABILITIES
+    assert set(cat["prompt_sets"]) == bot_profile.PROMPT_SETS
+    assert set(cat["hooks"]) == bot_profile.HOOKS
+    assert cat["runtime_mutable"] == ["summary_engine", "models.summary"]
+    assert {"runtime-field-fixed", "runtime-unsupported"} <= set(cat["error_codes"])
+
+
+def test_the_catalog_error_codes_cover_every_validator_code():
+    source = (ROOT / "src/tybot/bot_profile.py").read_text(encoding="utf-8")
+    store_src = (ROOT / "src/tybot/bot_profile_store.py").read_text(encoding="utf-8")
+    raised = set(re.findall(r'BotProfileError\(\s*"([a-z-]+)"', source + store_src))
+    assert raised <= store.ERROR_CODES, raised - store.ERROR_CODES
+
+
+# --- 스키마 ---------------------------------------------------------------------
+
+
+def test_the_schema_is_applied_and_the_ledgers_are_insert_only():
+    sql = (ROOT / "deploy/sql/bot_profile_schema.sql").read_text(encoding="utf-8")
+    apply = (ROOT / "deploy/apply-schema.sh").read_text(encoding="utf-8")
+    assert "bot_profile_schema.sql" in apply
+    assert "GRANT SELECT, INSERT ON TABLE bot_profile_revision TO tyslackai" in sql
+    assert "GRANT SELECT, INSERT ON TABLE bot_profile_rollout_audit TO tyslackai" in sql
+    assert not re.search(r"INSERT INTO bot_profile", sql), "행을 미리 넣지 않는다"
+
+
+# --- 콘솔 API ------------------------------------------------------------------
+
+NOW = dt.datetime(2026, 12, 8, 9, 0, tzinfo=dt.UTC)
+
+
+def _state(*, active=0, loaded=0, latest=0):
+    row: dict = {}
+    if latest:
+        row["latest"] = {"revision": latest, "body": _tybot(), "created_by": "a", "created_at": NOW}
+    if active:
+        row["rollout"] = {
+            "active_revision": active,
+            "version": 2,
+            "updated_by": "a",
+            "updated_at": NOW,
+        }
+    row["runtime"] = {
+        "loaded_revision": loaded,
+        "load_ok": True,
+        "load_error": "",
+        "loaded_at": NOW,
+    }
+    return {"tybot": row}
+
+
+def _revs(n):
+    return [
+        {
+            "revision": i,
+            "body": _tybot(summary_engine="internal"),
+            "created_by": "a@x",
+            "reason": "r",
+            "created_at": NOW,
+        }
+        for i in range(n, 0, -1)
+    ]
+
+
+def _routes(**deps):
+    from tybot.console import app as console_app
+    from tybot.console import bot_profile_routes as routes
+
+    audited: list[dict] = []
+    router = routes.build_router(
+        current_user=console_app.current_user,
+        require_admin=console_app._require_admin,
+        check_write_request=console_app._check_write_request,
+        audit_event=lambda **kw: audited.append(kw),
+        state=deps.pop("state", lambda: _state()),
+        revisions=deps.pop("revisions", lambda key, limit=50: []),
+        rollout_history=deps.pop("rollout_history", lambda key, limit=50: []),
+        models=frozenset(_models()),
+        **deps,
+    )
+    endpoints = {(next(iter(r.methods)), r.path): r.endpoint for r in router.routes}
+    return endpoints, audited
+
+
+def _models():
+    from tybot.gateway.router import DEFAULT_REGISTRY
+
+    return set(DEFAULT_REGISTRY)
+
+
+def _user(*, role="admin", all_workspaces=True):
+    from tybot.console.auth import ConsoleUser
+
+    return ConsoleUser(
+        email="owner@taeyoung.com",
+        name="운영자",
+        role=role,
+        workspaces=frozenset({"tyit"}),
+        all_workspaces=all_workspaces,
+    )
+
+
+def _request(csrf="1") -> Request:
+    headers = [(b"host", b"console.example"), (b"origin", b"https://console.example")]
+    if csrf:
+        headers.append((b"x-tybot-csrf", csrf.encode()))
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "scheme": "https",
+            "path": "/",
+            "headers": headers,
+            "server": ("console.example", 443),
+            "client": ("127.0.0.1", 1),
+        }
+    )
+
+
+def test_the_list_shows_builtins_even_with_no_rows():
+    endpoints, _ = _routes(state=lambda: {})
+    got = endpoints[("GET", "/api/bot-profiles")](user=_user())["profiles"]
+    keys = {r["key"]: r for r in got}
+    assert set(keys) == {"tybot", "vipbot"}
+    assert keys["tybot"]["builtin"] is True
+    assert keys["tybot"]["profile"]["summary_engine"] == "specialist"
+    # 런타임 기록이 없으면 반영을 모른다 — 「active」 라고 적지 않는다.
+    assert keys["tybot"]["rollout"]["state"] == "pending_restart"
+    assert keys["tybot"]["load"]["ok"] is None
+
+
+def test_a_table_missing_store_still_renders_the_builtins():
+    def missing():
+        raise store.StoreUnavailable(store.TABLE_MISSING)
+
+    endpoints, _ = _routes(state=missing)
+    assert len(endpoints[("GET", "/api/bot-profiles")](user=_user())["profiles"]) == 2
+
+
+def test_applied_but_not_restarted_is_pending_restart():
+    endpoints, _ = _routes(
+        state=lambda: _state(active=3, loaded=0, latest=3), revisions=lambda k, limit=50: _revs(3)
+    )
+    row = endpoints[("GET", "/api/bot-profiles/{key}")](key="tybot", user=_user())
+    assert row["revision"] == 3 and row["builtin"] is False
+    assert row["profile"]["summary_engine"] == "internal"
+    assert row["rollout"]["state"] == "pending_restart"
+    assert "draft" not in row
+
+
+def test_loaded_revision_matching_the_rollout_is_active_and_newer_is_a_draft():
+    endpoints, _ = _routes(
+        state=lambda: _state(active=2, loaded=2, latest=3), revisions=lambda k, limit=50: _revs(3)
+    )
+    row = endpoints[("GET", "/api/bot-profiles/{key}")](key="tybot", user=_user())
+    assert row["rollout"]["state"] == "active"
+    assert row["draft"]["revision"] == 3
+
+
+def test_validate_separates_saveable_from_rollable():
+    endpoints, _ = _routes()
+    from tybot.console.bot_profile_routes import ValidateBody
+
+    validate = endpoints[("POST", "/api/bot-profiles/validate")]
+    assert validate(body=ValidateBody(profile=_tybot(summary_engine="internal")), user=_user()) == {
+        "ok": True,
+        "runtime": {"ok": True, "code": "", "detail": ""},
+    }
+    got = validate(body=ValidateBody(profile=_tybot(evidence_policy="vip_access")), user=_user())
+    assert got["ok"] and got["runtime"]["code"] == "runtime-field-fixed"
+    got = validate(body=ValidateBody(profile=_tybot(token="xoxb-1")), user=_user())
+    assert got == {"ok": False, "code": "independent-runtime-denied", "detail": "profile: token"}
+
+
+def test_writes_need_an_all_workspace_admin_and_csrf():
+    from tybot.console.bot_profile_routes import ActiveBody, DraftBody
+
+    endpoints, _ = _routes(
+        save_draft=lambda *a, **k: pytest.fail("must not save"),
+        set_active=lambda *a, **k: pytest.fail("must not set"),
+    )
+    draft = DraftBody(profile=_tybot(), expectedRevision=0, reason="r")
+    active = ActiveBody(revision=1, expectedActive=0, reason="r")
+    put = endpoints[("PUT", "/api/bot-profiles/{key}/draft")]
+    roll = endpoints[("POST", "/api/bot-profiles/{key}/rollout")]
+    for user in (_user(role="developer"), _user(all_workspaces=False)):
+        with pytest.raises(HTTPException) as caught:
+            put(key="tybot", body=draft, request=_request(), user=user)
+        assert caught.value.status_code == 403
+        with pytest.raises(HTTPException) as caught:
+            roll(key="tybot", body=active, request=_request(), user=user)
+        assert caught.value.status_code == 403
+    with pytest.raises(HTTPException) as caught:
+        put(key="tybot", body=draft, request=_request(csrf=""), user=_user())
+    assert caught.value.status_code == 403
+
+
+def test_refusals_are_code_and_blockers():
+    from tybot.console.bot_profile_routes import ActiveBody
+
+    def refuse(*_a, **_k):
+        raise BotProfileError("runtime-field-fixed", "evidence_policy")
+
+    def conflict(*_a, **_k):
+        raise store.StoreConflict("먼저 저장됨")
+
+    for fake, status, code in (
+        (refuse, 422, "runtime-field-fixed"),
+        (conflict, 409, "profile-conflict"),
+    ):
+        endpoints, audited = _routes(set_active=fake)
+        with pytest.raises(HTTPException) as caught:
+            endpoints[("POST", "/api/bot-profiles/{key}/rollout")](
+                key="tybot",
+                body=ActiveBody(revision=1, expectedActive=0, reason="r"),
+                request=_request(),
+                user=_user(),
+            )
+        assert caught.value.status_code == status
+        assert caught.value.detail["code"] == code
+        assert isinstance(caught.value.detail["blockers"], list)
+        assert audited == []
+
+
+def test_a_rollout_is_audited_and_says_a_restart_is_needed():
+    from tybot.console.bot_profile_routes import ActiveBody
+
+    calls = []
+
+    def set_active(key, **kw):
+        calls.append((key, kw))
+        return {"active_revision": kw["revision"], "version": 3}
+
+    endpoints, audited = _routes(set_active=set_active)
+    got = endpoints[("POST", "/api/bot-profiles/{key}/rollback")](
+        key="tybot",
+        body=ActiveBody(revision=0, expectedActive=3, reason="되돌림"),
+        request=_request(),
+        user=_user(),
+    )
+    assert calls[0][1]["action"] == "rollback" and calls[0][1]["actor"] == "owner@taeyoung.com"
+    assert got["revision"] == 0 and "재시작" in got["restartNote"]
+    assert audited[0]["action"] == "profile_rollback"
+    assert audited[0]["metadata"] == {"fromRevision": 3, "toRevision": 0}
+
+
+def test_the_draft_body_refuses_an_actor_field():
+    from pydantic import ValidationError
+
+    from tybot.console.bot_profile_routes import DraftBody
+
+    with pytest.raises(ValidationError):
+        DraftBody(profile=_tybot(), expectedRevision=0, reason="r", actor="someone")
+
+
+# --- 폐기 가능한 전용 DB --------------------------------------------------------
+
+_DSN = os.getenv("TEST_DATABASE_URL") or os.getenv("TYBOT_SCHEMA_TEST_DSN")
+
+
+@pytest.mark.skipif(not _DSN, reason="전용 시험 DB 가 없다")
+def test_on_a_disposable_database_profiles_round_trip():
+    """**폐기 가능한 전용 DB 에서만** 돈다. 운영 DB 는 쓰지 않는다."""
+    import psycopg
+
+    sql = (ROOT / "deploy/sql/bot_profile_schema.sql").read_text(encoding="utf-8")
+    schema = "b105_bot_profile_test"
+    actor = "owner@taeyoung.com"
+    with psycopg.connect(_DSN, autocommit=True, row_factory=psycopg.rows.dict_row) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        conn.execute(f"CREATE SCHEMA {schema}")
+        try:
+            conn.execute(f"SET search_path TO {schema}")
+            with pytest.raises(store.StoreUnavailable) as caught:
+                store.state(conn=conn)
+            assert caught.value.reason == store.TABLE_MISSING
+            conn.execute(sql)
+            assert store.state(conn=conn) == {}  # 행을 미리 넣지 않는다
+
+            rev = store.save_draft(
+                _tybot(summary_engine="internal"),
+                key="tybot", actor=actor, reason="절체", expected_latest=0, conn=conn,
+            )
+            assert rev == 1
+            with pytest.raises(store.StoreConflict):
+                store.save_draft(
+                    _tybot(), key="tybot", actor=actor, reason="r", expected_latest=0, conn=conn
+                )
+            bad = store.save_draft(
+                _tybot(evidence_policy="vip_access"),
+                key="tybot", actor=actor, reason="r", expected_latest=1, conn=conn,
+            )
+            with pytest.raises(BotProfileError) as caught:
+                store.set_active(
+                    "tybot", revision=bad, action="rollout", actor=actor, reason="r",
+                    expected_active=0, conn=conn,
+                )
+            assert caught.value.code == "runtime-field-fixed"
+
+            store.set_active(
+                "tybot", revision=1, action="rollout", actor=actor, reason="절체",
+                expected_active=0, conn=conn,
+            )
+            with pytest.raises(store.StoreConflict):
+                store.set_active(
+                    "tybot", revision=1, action="rollout", actor=actor, reason="r",
+                    expected_active=0, conn=conn,
+                )
+            assert store._read_active("tybot", conn=conn)[0] == 1
+
+            loaded = store.load(
+                "tybot",
+                read=lambda key: store._read_active(key, conn=conn),
+                record=lambda key, value: store.record_runtime(key, value, conn=conn),
+            )
+            assert loaded.profile.summary_engine == "internal"
+            st = store.state(conn=conn)["tybot"]
+            assert st["runtime"]["loaded_revision"] == 1 and st["runtime"]["load_ok"]
+            assert st["latest"]["revision"] == 2
+
+            store.set_active(
+                "tybot", revision=0, action="rollback", actor=actor, reason="되돌림",
+                expected_active=1, conn=conn,
+            )
+            assert store._read_active("tybot", conn=conn) == (0, None)
+            assert [r["action"] for r in store.rollout_history("tybot", conn=conn)] == [
+                "rollback", "rollout",
+            ]
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(
+                    "INSERT INTO bot_profile_revision (bot_key, revision, body, created_by, reason)"
+                    " VALUES ('tybot', 9, '{\"key\": \"vipbot\"}', 'a', 'r')"
+                )
+        finally:
+            store.clear_loaded()
+            conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
