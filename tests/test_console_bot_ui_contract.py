@@ -544,10 +544,21 @@ def test_the_manifest_tab_is_kept(bots_page):
 
 
 # --- 개발자 셀프 등록·AI 에이전트 가이드 (B-104) ------------------------------
+#
+# 2026-12-08 오너 결정(B-105): 봇별 독립 런타임을 쓰지 않는다. console-web 이 등록 화면
+# (BotRegister)·개발 가이드(BotGuide)를 내리면서 아래 두 시험은 **옛 화면 소스에서만** 돈다.
+# 배포 게이트는 운영 중인 콘솔 소스로도 이 파일을 돌리므로, 이행 기간에는 파일이 있으면
+# 옛 계약을, 없으면 퇴역 계약(`test_independent_bot_creation_is_retired`)을 본다.
+
+REGISTER_PAGE = WEB / "pages" / "BotRegister.tsx"
+GUIDE_PAGE = WEB / "pages" / "BotGuide.tsx"
+
 
 def test_a_developer_can_open_bot_registration():
+    if not REGISTER_PAGE.exists():
+        pytest.skip("B-105: 독립 실행 봇 등록 화면을 내렸다 — 퇴역 계약이 대신 본다")
     versions = (WEB / "pages" / "BotVersions.tsx").read_text(encoding="utf-8")
-    register = (WEB / "pages" / "BotRegister.tsx").read_text(encoding="utf-8")
+    register = REGISTER_PAGE.read_text(encoding="utf-8")
 
     assert "navigate('/manage/bots?add=1')" in versions
     assert "query.get('add') === '1'" in BOTS.read_text(encoding="utf-8")
@@ -555,8 +566,28 @@ def test_a_developer_can_open_bot_registration():
     assert "개발자는 본인만 선택" in register
 
 
+def test_independent_bot_creation_is_retired():
+    """B-105: 화면에 독립 실행 봇을 만들거나 키우는 길이 없다. 끄는 손잡이만 남는다."""
+    if REGISTER_PAGE.exists():
+        pytest.skip("옛 화면 소스(B-104) — 퇴역 전")
+    bots = BOTS.read_text(encoding="utf-8")
+    versions = (WEB / "pages" / "BotVersions.tsx").read_text(encoding="utf-8")
+    app = (WEB / "App.tsx").read_text(encoding="utf-8")
+
+    assert not GUIDE_PAGE.exists()
+    assert "?add=1" not in bots + versions
+    assert "/manage/bots/guide" not in app
+    for retired in ("/api/bot-template.zip", "/deploy-key", "/builds/", "/approve", "'/versions'"):
+        assert retired not in versions, retired
+    # 끄는 쪽은 남긴다 — 돌고 있는 것을 멈출 수 없으면 퇴역이 아니라 방치다.
+    assert "'/stop'" in versions
+    assert "독립 실행 봇은 더 이상 만들지 않습니다" in versions
+
+
 def test_the_bot_guide_starts_from_personal_github_and_ai_rules():
-    guide = (WEB / "pages" / "BotGuide.tsx").read_text(encoding="utf-8")
+    if not GUIDE_PAGE.exists():
+        pytest.skip("B-105: 개발 가이드를 내렸다 — profile 작성 가이드로 바뀐다")
+    guide = GUIDE_PAGE.read_text(encoding="utf-8")
 
     assert "https://github.com/signup" in guide
     assert "AGENTS.md" in guide and "CLAUDE.md" in guide
