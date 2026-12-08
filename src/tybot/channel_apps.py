@@ -78,6 +78,8 @@ IDENTITY_UNVERIFIED = "identity_unverified"
 MEMBERS_UNREADABLE = "members_unreadable"
 APP_ID_UNRESOLVED = "app_id_unresolved"
 EXTERNAL_RPC = "external_rpc"
+#: 요약을 TYBot 이 직접 한다 — 봇 profile 의 `summary_engine=internal`(B-106).
+SUMMARY_INTERNAL = "summary_internal"
 DELEGATION_OFF = "delegation_off"
 #: rhwp 위임 여부를 모른다(변환 정책 DB 를 못 읽었거나 값이 틀렸다). B-89 후속.
 POLICY_UNKNOWN = "policy_unknown"
@@ -87,6 +89,7 @@ ABSENT = "absent"
 CODES = frozenset({
     BINDING_MISSING, DB_UNREADABLE, BINDING_DISABLED, IDENTITY_UNVERIFIED, MEMBERS_UNREADABLE,
     APP_ID_UNRESOLVED, EXTERNAL_RPC, DELEGATION_OFF, POLICY_UNKNOWN, MEMBER, ABSENT,
+    SUMMARY_INTERNAL,
 })
 
 MARKS = {JOINED: "✅", NOT_INVITED: "❌", UNKNOWN: "❓", NOT_APPLICABLE: "➖"}
@@ -361,7 +364,9 @@ def converter_binding(app_ids: Iterable[str], *, delegated: bool | None) -> AppB
     )
 
 
-def hermes_binding(row: Mapping | None, *, route_mode: str) -> AppBinding:
+def hermes_binding(
+    row: Mapping | None, *, route_mode: str, summary_engine: str = "specialist"
+) -> AppBinding:
     """Hermes. **외부 RPC 구성이면 Slack 앱이 필요 없다.**
 
     그때 「미초대」 라고 쓰면 사람은 있지도 않은 앱을 찾으러 간다. 사실대로
@@ -369,7 +374,16 @@ def hermes_binding(row: Mapping | None, *, route_mode: str) -> AppBinding:
 
     판단 순서가 중요하다 — Slack 연결이 **켜져 있으면** 그쪽이 먼저다. 둘 다
     구성된 공존 기간에는 채널 참여가 실제로 필요하기 때문이다.
+
+    단, 요약을 TYBot 이 직접 하면(`summary_engine=internal`, B-106) Hermes 는
+    **어떤 구성이든** 필요 없다. 그때 Hermes 가 빠졌다고 빨강을 띄우면, 사람은
+    퇴역하는 앱을 초대하러 간다.
     """
+    if summary_engine == "internal":
+        return AppBinding(
+            role=HERMES, required=False, missing_code=SUMMARY_INTERNAL,
+            note="요약은 TYBot 이 직접 합니다(Hermes 불필요).",
+        )
     binding = binding_from_connection(HERMES, row)
     if binding.identified:
         return binding
@@ -407,6 +421,7 @@ __all__ = [
     "ROLES",
     "STATES",
     "STATE_WORDS",
+    "SUMMARY_INTERNAL",
     "TYBOT",
     "UNKNOWN",
     "AppBinding",

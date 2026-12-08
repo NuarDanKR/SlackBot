@@ -100,9 +100,19 @@ def _hermes_route_mode(workspace: str) -> str:
     return str(row[0]) if row else "disabled"
 
 
-def bindings(workspace: str, *, converter_ids=None, delegated=None) -> tuple:
-    """네 역할의 정체성. Slack 은 부르지 않는다."""
+def bindings(
+    workspace: str, *, converter_ids=None, delegated=None, summary_engine: str | None = None
+) -> tuple:
+    """네 역할의 정체성. Slack 은 부르지 않는다.
+
+    `summary_engine` 을 안 주면 TYBot profile 의 값을 쓴다(B-106) — `internal` 이면
+    Hermes 는 필수가 아니다.
+    """
     from .archive import converter_bots
+    from .bot_profile import builtin as builtin_profile
+
+    if summary_engine is None:
+        summary_engine = builtin_profile("tybot").summary_engine
 
     try:
         rows = _connections(workspace)
@@ -141,6 +151,7 @@ def bindings(workspace: str, *, converter_ids=None, delegated=None) -> tuple:
         hermes_binding(
             rows.get(CATALOG_KEYS[HERMES]) if known else None,
             route_mode=_hermes_route_mode(workspace) if known else "disabled",
+            summary_engine=summary_engine,
         )
     )
     return tuple(out)

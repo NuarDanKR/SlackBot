@@ -259,6 +259,47 @@ def test_external_rpc_covers_every_non_disabled_route_mode(mode):
     assert binding.missing_code == ca.EXTERNAL_RPC
 
 
+@pytest.mark.parametrize(
+    ("row", "mode"),
+    [(None, "disabled"), (None, "active"), (_row(HERMES_USER), "active")],
+)
+def test_an_internal_summary_engine_makes_hermes_optional(row, mode):
+    """요약을 TYBot 이 직접 하면 Hermes 는 어떤 구성이든 필수가 아니다(B-106).
+
+    Slack 연결이 켜져 있어도 마찬가지다 — 퇴역하는 앱이 빠졌다고 빨강을 띄우면
+    사람은 그 앱을 초대하러 간다.
+    """
+    binding = ca.hermes_binding(row, route_mode=mode, summary_engine="internal")
+
+    assert binding.required is False
+    assert binding.missing_code == ca.SUMMARY_INTERNAL
+
+    bindings = (*_bindings()[:3], binding)
+    got = _by_role(ca.evaluate(_facts(
+        bindings=bindings,
+        member_ids=frozenset({ARCHIVER_USER, TYBOT_USER, RHWP_USER}),  # Hermes 없음
+    )))
+    assert got[ca.HERMES].state == ca.NOT_APPLICABLE
+    assert ca.missing(got.values()) == ()
+
+
+def test_the_probe_takes_the_summary_engine_from_the_tybot_profile(monkeypatch):
+    """probe 는 따로 묻지 않고 TYBot profile 을 따른다 — 두 곳이 어긋나지 않게."""
+    from tybot.bot_profile import builtin
+
+    monkeypatch.setattr(probe, "_connections", lambda ws: {})
+    monkeypatch.setattr(probe, "_hermes_route_mode", lambda ws: "disabled")
+
+    default = probe.bindings("tec", converter_ids=[RHWP_APP], delegated=True)[-1]
+    internal = probe.bindings(
+        "tec", converter_ids=[RHWP_APP], delegated=True, summary_engine="internal"
+    )[-1]
+
+    expected = builtin("tybot").summary_engine == "internal"
+    assert (default.missing_code == ca.SUMMARY_INTERNAL) is expected
+    assert internal.missing_code == ca.SUMMARY_INTERNAL
+
+
 def test_a_slack_connected_hermes_wins_over_the_external_mode():
     """둘 다 구성된 공존 기간에는 **채널 참여가 실제로 필요하다.**
 

@@ -98,7 +98,7 @@ _최종 갱신: 2026-11-12_
 | [B-103](#b-103) | **Slack 사용자 목록에서 콘솔 역할(게스트·개발자·관리자) 변경** | **높음** | 완료 (SlackBot `676fa53` · console-web `1593d37` · 배포 대기) | B-08, B-05 |
 | [B-104](#b-104) | **개발자 셀프 봇 등록과 AI 에이전트용 봇 템플릿·가이드** | **높음** | 완료 (Codex/2026-12-03 · 코드·시험 완료, 커밋·배포 대기) | B-38, B-53, B-103 |
 | [B-105](#b-105) | **공유 봇 런타임 원칙 — 봇별 독립 런타임 금지, 선언형 profile 로만** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 profile 검증기·독립 등록 차단·계약 시험 완료, VIPBot 이관 중) | B-104, B-38 |
-| [B-106](#b-106) | **TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 요약 경로 스위치·golden eval 완료, 서버 eval 대기) | B-105 |
+| [B-106](#b-106) | **TYBot·VIPBot 요약의 Hermes 호출 폐지 — 내부 요약 한 경로** | **최우선** | 진행중 (Claude/2026-12-08 · 1단계 요약 경로 스위치·golden eval·`/채널 상태` Hermes 선택화·RPC 0회 시험 완료, 서버 eval 대기) | B-105 |
 | [B-107](#b-107) | **사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-93, B-106 |
 | [B-108](#b-108) | **부분 근거 답변(answered_partial)·채널 전체 문맥·확인 질문 재개** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 오너 확인 대기) | B-107 |
 | [B-109](#b-109) | **본사 조직장 일일·주간 자동 보고(Slack DM + 이메일)** | **최우선** | 진행중 (Claude/2026-12-08 · 설계 조사 끝, 이메일 경로 없음) | B-107 |
@@ -1540,8 +1540,11 @@ Hermes 보존 규칙(합계 행·단위와 기준 시점·발언/문서 구분·
 golden eval: `tybot.summary_eval` + `scripts/summary_golden_eval.py` — QA 로그의 Hermes 요약이
 읽은 원문 좌표를 다시 열어 같은 질문으로 내부 요약을 만들고, 지어낸 숫자·날짜, 금액·날짜
 재현율, 합계 행, 분류 표지, 호출 수·비용·지연을 비교한다(본문은 남기지 않음, DM 제외).
-**다음:** 서버에서 eval(TYBot 30·VIPBot 20) → 통과 시 profile 을 `internal` 로, `/채널 상태`
-의 Hermes 필수 판정 제거, Hermes RPC 0회 시험. 안정화 뒤 Hermes 자산 제거.
+`/채널 상태` 는 TYBot profile 의 `summary_engine=internal` 이면 Hermes 를 `해당 없음`
+(`summary_internal`)으로 본다 — Slack 연결이 남아 있어도. 운영 훅(`pilot.specialist_hook`)을
+그대로 끼운 internal 요약이 `specialist_router.serve` 를 0회 부르는 시험이 있다.
+**다음:** 서버에서 eval(TYBot 30·VIPBot 20, 배포 없이 브랜치 체크아웃에서) → 통과 시 profile 을
+`internal` 로. 안정화 뒤 Hermes 자산 제거.
 
 ## B-107
 ### 사람 요약 승인 폐지 — active 전 채널 일일 자동 digest·주간 digest·소급·예산 분리
@@ -1570,8 +1573,9 @@ ACL 이 없어 `_pick_channel` 기준을 붙인 뒤에 쓴다. 설계 문서 §G
 
 **최우선 · 진행중 (Claude/2026-12-08 · 설계 조사 끝, 이메일 경로 없음) · 의존 B-107**
 
-일일 17:00·주간 월 07:30 KST, 일정은 DB `report_policy`. 대상은 `channel.org_code` →
-`org_unit.manager_emp_no` → `employee` → `user_identity`(추정 금지). 보고는 조직·기간·
+일일 17:00·주간 월 07:30 KST, 일정은 DB `report_policy`. 대상은 `org_unit.kind IN ('team','hq')` 조직, 조직장은
+그 조직 소속 `employee.position = '공통'`(오너 결정 2026-12-08, `manager_emp_no` 안 씀) →
+`user_identity`(추정 금지). 이메일(그룹웨어 알림)은 보류 — Slack DM 먼저. 보고는 조직·기간·
 digest revision 당 1회 생성, 전달은 `org_report_delivery`(채널별 독립 상태·재전송 시 모델
 재호출 0). **막힌 것:** 사내 메일 발송 경로가 저장소에 없다, `manager_emp_no` 절반 NULL,
 조직 동기화 타이머 없음, 「본사」 판정 기준 미정. 설계 문서 §I.

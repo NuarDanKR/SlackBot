@@ -137,3 +137,29 @@ def test_both_bots_take_their_summary_path_from_their_profile():
     assert "summary_engine=tybot_profile.summary_engine" in source
     assert "summary_engine=vip_bot_profile.summary_engine" in source
     assert "summary_engine=summary_engine" in inspect.getsource(vip_workspace.build_engine)
+
+
+def test_an_internal_summary_makes_zero_hermes_rpc_calls_through_the_real_hook(
+    tmp_path, monkeypatch
+):
+    """운영 훅(`pilot.specialist_hook`)을 그대로 끼워도 **RPC 는 0건**이다.
+
+    가짜 훅만 세면, 운영 배선이 다른 길로 Hermes 를 부르는 것을 놓친다.
+    전문 봇 호출의 유일한 출구인 `specialist_router.serve` 를 센다.
+    """
+    from tybot import specialist_router
+    from tybot.slack import pilot
+
+    served = []
+    monkeypatch.setattr(
+        specialist_router, "serve", lambda *a, **k: served.append(1) or None
+    )
+    engine, _fake, _ = _engine(
+        tmp_path, summary_engine="internal", summary_model="claude-sonnet-5-5"
+    )
+    engine._specialist = pilot.specialist_hook(engine._router, store=engine._store)
+
+    answer = engine.summarize(_exec(), days=7)
+
+    assert served == [], "internal 인데 Hermes RPC 를 불렀다"
+    assert answer.reason == "answered"
