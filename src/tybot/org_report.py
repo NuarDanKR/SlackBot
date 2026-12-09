@@ -384,14 +384,17 @@ def render(org_name: str, kind: str, start: date, blocks: list[dict]) -> str:
         label = slack_escape(block.get("label") or block.get("channelId"))
         lines = [f"\n*{label}*"]
         for item in items[:BLOCK_ITEMS_MAX]:
-            day = f" (📄{item['day']})" if item.get("day") else ""
+            # 저장된 블록을 다시 읽어 그린다 — 코드가 만든 칸(제목·날짜)도 글자로 바꾼다.
+            day = f" (📄{slack_escape(item['day'])})" if item.get("day") else ""
+            title = slack_escape(item.get("title"))
             lines.append(
-                f"• [{item.get('title')}] {slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
+                f"• [{title}] {slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
             )
         if len(items) > BLOCK_ITEMS_MAX:
             lines.append(f"• 외 {len(items) - BLOCK_ITEMS_MAX}건")
         days = sorted({i["day"] for i in items if i.get("day")})
         span = days[0] if len(days) == 1 else (f"{days[0]}~{days[-1]}" if days else "")
+        span = slack_escape(span)
         lines.append(f"출처: {label}" + (f", 📄채널 기록({span})" if span else ""))
         parts.append("\n".join(lines))
     text = "\n".join(parts)

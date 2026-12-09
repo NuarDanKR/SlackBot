@@ -508,3 +508,17 @@ def test_slack_control_text_in_digest_items_is_shown_as_text():
     text = rep.render("기획<!here>", "daily", DAY, [block])
     assert "<!channel>" not in text and "<!here>" not in text and "<https://" not in text
     assert "&lt;!channel&gt;" in text and "&amp; 확인" in text and "[기획팀]&lt;b&gt;" in text
+
+
+def test_every_stored_field_is_escaped_not_only_the_item_text():
+    """제목·날짜는 코드가 만들지만 DB 에서 다시 읽는다 — 행이 고쳐져 있어도 알림이 되지 않는다."""
+    block = {
+        "workspace": "mgmt",
+        "channelId": "C1",
+        "digestId": "d1",
+        "label": "[기획팀]공지",
+        "items": [{"title": "<!channel>", "text": "본문", "day": "<!here>"}],
+    }
+    text = rep.render("기획", "daily", DAY, [block])
+    assert "<!channel>" not in text and "<!here>" not in text
+    assert "[&lt;!channel&gt;]" in text and "(📄&lt;!here&gt;)" in text
