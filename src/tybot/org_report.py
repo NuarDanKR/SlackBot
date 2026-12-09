@@ -232,6 +232,8 @@ def assemble(conn, kind: str, start: date, channels: list[OrgChannel]) -> tuple[
             {
                 "workspace": ch.workspace,
                 "channelId": ch.channel_id,
+                # 보내는 순간 이 행이 아직 현재인지 다시 본다(원문 수정 → stale → 블록 제외).
+                "digestId": row["id"],
                 "label": ch.label,
                 "items": items,
             }
@@ -360,10 +362,17 @@ def visible_blocks(blocks: list[dict], workspace: str, channels: set[str]) -> li
     return [b for b in blocks if b.get("workspace") == workspace and b.get("channelId") in channels]
 
 
+def slack_escape(text: str) -> str:
+    """Slack 제어 문자를 글자로 바꾼다. digest 문장에 `<!channel>`·`<http://…|링크>` 가 있어도
+    알림·위장 링크가 되지 않는다(원문은 사람이 쓴 것이라 무엇이든 들어 있을 수 있다)."""
+    return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def render(org_name: str, kind: str, start: date, blocks: list[dict]) -> str:
     """Slack 본문. 항목은 digest 문장 그대로, 블록 끝에 출처(조직 이름·원문 날짜)."""
     from .sensitive_mask import mask_sensitive
 
+    org_name = slack_escape(org_name)
     head = (
         f"📋 {org_name} 일일 보고 · {start.isoformat()}"
         if kind == "daily"
@@ -372,17 +381,18 @@ def render(org_name: str, kind: str, start: date, blocks: list[dict]) -> str:
     parts = [head, "봇이 채널 기록을 자동으로 정리했습니다. 숫자·날짜는 원문을 따릅니다."]
     for block in blocks:
         items = block.get("items") or []
-        lines = [f"\n*{block.get('label') or block.get('channelId')}*"]
+        label = slack_escape(block.get("label") or block.get("channelId"))
+        lines = [f"\n*{label}*"]
         for item in items[:BLOCK_ITEMS_MAX]:
             day = f" (📄{item['day']})" if item.get("day") else ""
             lines.append(
-                f"• [{item.get('title')}] {mask_sensitive(str(item.get('text') or '')).text}{day}"
+                f"• [{item.get('title')}] {slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
             )
         if len(items) > BLOCK_ITEMS_MAX:
             lines.append(f"• 외 {len(items) - BLOCK_ITEMS_MAX}건")
         days = sorted({i["day"] for i in items if i.get("day")})
         span = days[0] if len(days) == 1 else (f"{days[0]}~{days[-1]}" if days else "")
-        lines.append(f"출처: {block.get('label')}" + (f", 📄채널 기록({span})" if span else ""))
+        lines.append(f"출처: {label}" + (f", 📄채널 기록({span})" if span else ""))
         parts.append("\n".join(lines))
     text = "\n".join(parts)
     if len(text) > MESSAGE_MAX_CHARS:
@@ -442,6 +452,22 @@ def _code(exc: Exception) -> str:
     return (code or type(exc).__name__.lower())[:64]
 
 
+def current_blocks(conn, kind: str, blocks: list[dict]) -> list[dict]:
+    """digest 행이 아직 현재(stale 아님)인 블록만. digest 좌표가 없는 블록은 뺀다(막는 쪽).
+
+    보고는 계획 때 만들어 두고 나중에 보낸다. 그 사이 원문이 고쳐지거나 지워져 digest 가
+    stale 이 되면, 그 블록은 이제 원문에 없는 내용일 수 있다(원칙 1 조건 3).
+    """
+    ids = [str(b.get("digestId") or "") for b in blocks if b.get("digestId")]
+    if not ids:
+        return []
+    table = "channel_day_digest" if kind == "daily" else "channel_week_digest"
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT id FROM {table} WHERE id = ANY(%s) AND stale_at IS NULL", (ids,))
+        live = {r["id"] for r in cur.fetchall()}
+    return [b for b in blocks if b.get("digestId") in live]
+
+
 def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = None) -> SendStats:
     """큐에 있는 전달을 보낸다. 한 건마다 커밋한다."""
     now = now or datetime.now(KST)
@@ -460,6 +486,7 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
                 status, code = "queued", "membership_unreadable"
             else:
                 blocks = visible_blocks(row["blocks"] or [], row["workspace"], channels)
+                blocks = current_blocks(conn, row["kind"], blocks)
                 shown = len(blocks)
                 if not blocks:
                     status = "empty"
@@ -470,7 +497,9 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
                     try:
                         opened = client.conversations_open(users=row["slack_user"])
                         dm = (opened.get("channel") or {}).get("id")
-                        client.chat_postMessage(channel=dm, text=text, unfurl_links=False)
+                        client.chat_postMessage(
+                            channel=dm, text=text, unfurl_links=False, unfurl_media=False
+                        )
                         status = "sent"
                     except Exception as exc:  # noqa: BLE001
                         code = _code(exc)

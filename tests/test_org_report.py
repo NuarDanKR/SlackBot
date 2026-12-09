@@ -179,6 +179,7 @@ BLOCKS = [
     {
         "workspace": "mgmt",
         "channelId": "C1",
+        "digestId": "d1",
         "label": "[기획팀]경영계획수립",
         "items": [
             {
@@ -191,12 +192,14 @@ BLOCKS = [
     {
         "workspace": "mgmt",
         "channelId": "C2",
+        "digestId": "d2",
         "label": "[기획팀]인사",
         "items": [{"title": "중요사항", "text": "인사 발령 공지", "day": "2026-11-10"}],
     },
     {
         "workspace": "other",
         "channelId": "C9",
+        "digestId": "d9",
         "label": "[타사]비밀",
         "items": [{"title": "중요사항", "text": "다른 워크스페이스", "day": "2026-11-10"}],
     },
@@ -255,8 +258,15 @@ def _due():
 NOW = datetime(2026, 11, 11, 17, 5, tzinfo=KST)
 
 
-def _send(slack):
-    conn = _Conn({"FROM org_report_delivery d JOIN org_report r": lambda p: _due()})
+def _send(slack, live=("d1", "d2", "d9")):
+    conn = _Conn(
+        {
+            "FROM org_report_delivery d JOIN org_report r": lambda p: _due(),
+            "FROM channel_day_digest WHERE id = ANY": lambda p: [
+                {"id": i} for i in p[0] if i in live
+            ],
+        }
+    )
     stats = rep.send_due(conn, {"mgmt": slack}, now=NOW)
     mark = next(p for s, p in conn.log if s.startswith("UPDATE org_report_delivery"))
     return stats, mark
@@ -470,3 +480,31 @@ def test_a_missing_policy_row_is_refused_not_reported_as_changed(monkeypatch):
             request=None, user=_admin(),
         )
     assert caught.value.status_code == 503 and audits == [] and conn.commits == 0
+
+
+def test_a_block_whose_digest_went_stale_is_not_sent():
+    """계획 뒤 원문이 고쳐져 digest 가 stale 이 되면 그 블록은 원문에 없는 내용일 수 있다."""
+    slack = _Slack(member={"C1", "C2"})
+    _stats, mark = _send(slack, live=("d2",))
+    (text,) = slack.posted
+    assert "인사 발령" in text and "기성금" not in text and mark[2] == 1
+
+
+def test_a_block_without_a_digest_coordinate_is_dropped():
+    conn = _Conn({"FROM channel_day_digest WHERE id = ANY": [{"id": "d1"}]})
+    assert rep.current_blocks(conn, "daily", [{"channelId": "C1"}]) == []
+
+
+def test_slack_control_text_in_digest_items_is_shown_as_text():
+    block = {
+        "workspace": "mgmt",
+        "channelId": "C1",
+        "digestId": "d1",
+        "label": "[기획팀]<b>",
+        "items": [
+            {"title": "현안", "text": "<!channel> <https://evil.example|결재하기> & 확인", "day": ""}
+        ],
+    }
+    text = rep.render("기획<!here>", "daily", DAY, [block])
+    assert "<!channel>" not in text and "<!here>" not in text and "<https://" not in text
+    assert "&lt;!channel&gt;" in text and "&amp; 확인" in text and "[기획팀]&lt;b&gt;" in text
