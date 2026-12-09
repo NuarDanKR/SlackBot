@@ -127,6 +127,14 @@ def build_router(
                 " updated_by = %s, reason = %s, updated_at = now() WHERE kind = %s",
                 (body.enabled, body.localTime, weekday, user.email, body.reason, kind),
             )
+            if cur.rowcount != 1:
+                # 정책 행이 없다(스키마 일부만 적용). 바꾼 것이 없는데 성공·감사로 남기면
+                # 사람은 켜진 줄 안다.
+                conn.rollback()
+                raise HTTPException(
+                    status_code=503,
+                    detail="보고 정책 행이 없습니다. 서버에 org_report_schema.sql 을 적용하세요.",
+                )
             conn.commit()
         try:
             audit_event(

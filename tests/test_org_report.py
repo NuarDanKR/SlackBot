@@ -440,3 +440,33 @@ def test_the_report_list_carries_counts_not_bodies(monkeypatch):
     got = endpoints[("GET", "/api/org-reports")](user=_admin())
     assert got["reports"][0]["deliveries"] == {"sent": 1, "queued": 0, "empty": 1, "failed": 0}
     assert "blocks" not in conn.log[0][0]
+
+
+def test_a_missing_policy_row_is_refused_not_reported_as_changed(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from tybot.console.org_report_routes import PolicyBody
+
+    endpoints, conn, audits = _console(monkeypatch)
+    original = conn.cursor
+
+    def cursor():
+        cur = original()
+        cur.rowcount = 0
+        real = cur.execute
+
+        def execute(sql, params=()):
+            real(sql, params)
+            cur.rowcount = 0
+
+        cur.execute = execute
+        return cur
+
+    conn.cursor = cursor
+    with pytest.raises(HTTPException) as caught:
+        endpoints[("PUT", "/api/org-reports/policy/{kind}")](
+            kind="daily", body=PolicyBody(enabled=True, localTime=time(17), reason="r"),
+            request=None, user=_admin(),
+        )
+    assert caught.value.status_code == 503 and audits == [] and conn.commits == 0
