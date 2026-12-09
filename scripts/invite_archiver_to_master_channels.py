@@ -40,6 +40,8 @@ class InviteResult:
     failed: tuple[tuple[str, str], ...]
     #: 사람이 멈춘 채널이라 초대하지 않은 수. 초대해도 paused 로 남는다.
     held: int = 0
+    #: 초대 대상 목록(ID·이름·공개 여부). dry-run 에서 **무엇을** 초대할지 보이게 한다.
+    missing: tuple = ()
 
 
 def invite_missing(
@@ -93,6 +95,7 @@ def invite_missing(
         already_joined=len(archiver_ids & {c.channel_id for c in master_channels}),
         failed=tuple(failed),
         held=held,
+        missing=tuple(missing),
     )
 
 
@@ -188,6 +191,11 @@ def main() -> int:
     print("초대된 채널은 다음 멤버십 동기화(최대 5분)에서 운영 수집(active · writer=archiver)으로")
     print("등록됩니다. 인수 좌표는 등록 시각 + 60초이며, 그 전까지는 Master 도 Archiver 도 쓰지 않는")
     print("구간이 생길 수 있습니다(범위는 DB cutover_at~cutover_ts 에 남습니다).")
+    if result.missing:
+        print("초대 대상 목록 (채널 ID · 종류 · 이름):")
+        for channel in result.missing:
+            kind = "비공개" if channel.is_private else "공개"
+            print(f"  · {channel.channel_id} · {kind} · #{channel.name or '-'}")
     if not args.apply:
         print("dry-run 이었습니다. 실제 초대는 --apply를 붙여 다시 실행하세요.")
         return 0

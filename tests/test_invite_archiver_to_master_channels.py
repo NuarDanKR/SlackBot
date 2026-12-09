@@ -170,3 +170,17 @@ def test_invite_script_no_longer_speaks_of_shadow_collection():
 
     assert "shadow" not in source.replace("shadow 수집 폐기", "")
     assert "그림자" not in source
+
+
+def test_dry_run_lists_which_channels_would_be_invited():
+    master = Client([_page([
+        {"id": "C1", "name": "standard"},
+        {"id": "G2", "name": "팀_자금", "is_private": True},
+    ])])
+    archiver = Client([_page([{"id": "C1", "name": "standard"}])], user_id="U_ARCH")
+
+    result = invite.invite_missing(master, archiver, apply=False)
+
+    assert [(c.channel_id, c.name, c.is_private) for c in result.missing] == [
+        ("G2", "팀_자금", True)
+    ]
