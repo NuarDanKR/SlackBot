@@ -172,7 +172,9 @@ def test_partial_output_survives_the_kill(tmp_path):
     child = _child(tmp_path, "chatty-hang.js",
                    "console.log('여기까지 갔습니다');\n"
                    "setInterval(()=>{}, 1000);\n")
-    got = _run_helper(child, "말하다 멈춘 검사", limit_ms=700)
+    # 자식이 무언가 출력한 **뒤에** 죽어야 하는 시험이다. 전체 시험 부하에서 node 기동만
+    # 700ms 를 넘겨 출력 전에 죽은 적이 있다(2026-12-09). 자식은 영원히 멈추므로 시간 초과는 그대로다.
+    got = _run_helper(child, "말하다 멈춘 검사", limit_ms=3000)
 
     assert got["timedOut"] is True
     assert "여기까지 갔습니다" in got["output"], got["output"]
@@ -371,7 +373,9 @@ def test_markers_survive_a_timed_out_child(tmp_path):
     child = _child(tmp_path, "tagged-hang.js",
                    "console.log('[보임] 여기까지 42건 대봤습니다');\n"
                    "setInterval(()=>{}, 1000);\n")
-    got = _run_helper(child, "표시 뒤 멈춘 검사", limit_ms=700)
+    # 자식이 무언가 출력한 **뒤에** 죽어야 하는 시험이다. 전체 시험 부하에서 node 기동만
+    # 700ms 를 넘겨 출력 전에 죽은 적이 있다(2026-12-09). 자식은 영원히 멈추므로 시간 초과는 그대로다.
+    got = _run_helper(child, "표시 뒤 멈춘 검사", limit_ms=3000)
 
     assert got["timedOut"] is True
     assert any("42건" in line for line in got["visible"]), got["visible"]

@@ -511,6 +511,9 @@ def _filter_scoped_hits(hits, ctx: RequestContext) -> list[SearchHit]:
 # 초대(`/invite`)하고…」 로 나갔다. 이미 초대돼 있는 채널에서 그 문장을 받으면
 # 사람은 무엇을 해야 할지 모르고, 수집 장애는 「자료가 없다」 로 덮인다.
 CHANNEL_NO_EVIDENCE = "현재 채널에서 해당 근거를 찾지 못했습니다."
+#: 답변 프롬프트 규칙 4 가 부분 근거 답변 끝에 붙이게 한 표시(B-108). 이 문구가 있으면
+#: 「확인한 부분은 답했고 나머지는 원문에서 확인되지 않았다」 는 뜻이다.
+PARTIAL_MARK = "원문에서 확인되지 않음"
 # 채널 질문은 **그 채널만** 찾는다(`can_access` 1번 — 채널 답변은 그 방 사람이 모두
 # 본다). 범위를 넓히지 않고, 넓은 범위가 필요할 때 갈 곳만 알려 준다.
 CHANNEL_SCOPE_HINT = (
@@ -597,6 +600,17 @@ class Answer:
     @property
     def doc_count(self) -> int:
         return len(dict.fromkeys(self.citations))
+
+    @property
+    def coverage(self) -> str:
+        """근거가 질문을 얼마나 덮었나(B-108). `full` · `partial` · 근거 답변이 아니면 빈 값.
+
+        `reason` 을 바꾸지 않는다 — `answered` 를 보고 출처·Canvas·피드백 버튼을 붙이는
+        곳이 여럿이고, 부분 답변도 그 흐름은 같다. 기록·집계만 이 값으로 나눈다.
+        """
+        if self.reason != "answered":
+            return ""
+        return "partial" if PARTIAL_MARK in (self.text or "") else "full"
 
     def evidence_note(self) -> str:
         """무엇으로 검색해 몇 건 중 몇 줄을 썼는지 한 줄.

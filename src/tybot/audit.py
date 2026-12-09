@@ -281,6 +281,8 @@ class QARecord:
     subject_terms: list[str] = field(default_factory=list)
     context_parent_ids: list[str] = field(default_factory=list)
     context_resolution: str = "none"
+    # 근거가 질문을 덮은 정도(B-108): full · partial · 빈 값(근거 답변 아님).
+    coverage: str = ""
     # --- 오케스트레이션 추적 (설계: master-specialist-orchestration.md §7) -----
     #
     # **업무 질문은 성공 여부와 관계없이 남긴다.** 예전에는 전문 봇을 못 고른

@@ -325,6 +325,7 @@ def summaries(rows: list[dict], feedback: list[dict]) -> list[dict]:
             "intent": str(row.get("intent_kind") or ""),
             "source": str(row.get("intent_source") or ""),
             "reason": str(row.get("reason") or ""),
+            "coverage": str(row.get("coverage") or ""),
             "hits": int(row.get("hits") or 0),
             "model": str(row.get("model") or "-"),
             "costUsd": float(row.get("cost_usd") or 0),
@@ -349,6 +350,9 @@ def summary(rows: list[dict]) -> dict:
         "questions": count,
         "grounded": grounded,
         "noHits": sum(1 for row in rows if int(row.get("hits") or 0) == 0),
+        # 확인한 부분만 답하고 나머지는 「원문에서 확인되지 않음」 으로 밝힌 답(B-108).
+        # 기록이 이 칸을 남기기 전의 행은 세지 않는다(빈 값).
+        "partial": sum(1 for row in rows if row.get("coverage") == "partial"),
         "groundedRate": grounded / count if count else None,
         "errors": sum(1 for row in rows if answer_failed(row)),
         "slowAnswers": sum(
@@ -406,6 +410,7 @@ def detail(row: dict, feedback: list[dict], *, show_body: bool = True) -> dict:
         "intent": str(row.get("intent_kind") or ""),
         "source": str(row.get("intent_source") or ""),
         "reason": str(row.get("reason") or ""),
+        "coverage": str(row.get("coverage") or ""),
         "scope": str(row.get("scope") or ""),
         "hits": int(row.get("hits") or 0),
         "searchPath": search_path(row),

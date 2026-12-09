@@ -3822,6 +3822,7 @@ class WorkspaceBot:
                 ),
                 context_parent_ids=list(ans.context_parent_ids) if ans else [],
                 context_resolution=(ans.context_resolution if ans else "none"),
+                coverage=(ans.coverage if ans else ""),
                 decision_id=decision_id,
                 required_capability=(ans.required_capability if ans else ""),
                 # 업무 답변의 **최종 주체**. 비어 있으면 전문 봇이 답하지 못한 것이다.
