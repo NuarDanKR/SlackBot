@@ -148,3 +148,71 @@ def test_the_engine_appends_guide_lines_after_search(monkeypatch):
     assert [h.line.text for h in merged] == ["검색 줄", "길잡이 줄"]
     monkeypatch.setattr(digest_guide, "expand", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
     assert engine._with_digest_guide("재무목표", found, CTX) == found
+
+
+# --- 섹션 항목 좌표 (B-107) -------------------------------------------------------
+
+
+def _with_item(root: Path, text: str, ref) -> dict:
+    row = _row(root)
+    row["sections"] = {"important": [{"text": text, "refs": [ref.to_json()]}]}
+    return row
+
+
+def test_a_section_item_reopens_the_line_it_points_at(tmp_path):
+    """질문 낱말이 원문 줄에 없어도 항목이 가리킨 줄은 찾는다. 항목 문장은 싣지 않는다."""
+    store = _store(tmp_path)
+    (day,) = cd.collect_channel_days(tmp_path, WS, CH)
+    lunch = day.line_refs[1]
+    hits = digest_guide.expand(
+        store, CTX, "식대", conn=_Conn([_with_item(tmp_path, "식대 안내-항목문장", lunch)])
+    )
+    texts = [h.line.text for h in hits]
+    assert texts and "점심 메뉴 공지" in texts[0]
+    assert all("항목문장" not in t and DIGEST_BODY not in t for t in texts)
+
+
+def test_a_section_item_whose_line_changed_is_not_reopened(tmp_path):
+    from dataclasses import replace
+
+    store = _store(tmp_path)
+    (day,) = cd.collect_channel_days(tmp_path, WS, CH)
+    forged = replace(day.line_refs[1], content_hash="0" * 64)
+    hits = digest_guide.expand(
+        store, CTX, "식대", conn=_Conn([_with_item(tmp_path, "식대 안내", forged)])
+    )
+    assert not any("점심" in h.line.text for h in hits)
+
+
+def test_a_section_item_never_opens_a_channel_the_asker_cannot_see(tmp_path):
+    store = _store(tmp_path)
+    writer.ingest(
+        tmp_path, workspace=WS, channel="#팀-비밀_abb999-인사", channel_id="C0SECRET01",
+        acl=["#팀-비밀_abb999-인사"],
+        messages=[writer.IncomingMessage(datetime(2026, 11, 10, 3, tzinfo=UTC), "인사", "식대 인상안")],
+    )
+    (secret,) = cd.collect_channel_days(tmp_path, WS, "C0SECRET01")
+    ref = secret.line_refs[0]
+    assert ref.channel_id == "C0SECRET01"
+    hits = digest_guide.expand(
+        store, CTX, "식대", conn=_Conn([_with_item(tmp_path, "식대 인상", ref)])
+    )
+    assert not any("인상안" in h.line.text for h in hits)
+
+
+def test_section_refs_match_only_items_that_share_a_question_word():
+    from tybot.evidence_refs import ARCHIVE_LINE, EvidenceRef
+
+    ref = EvidenceRef(
+        kind=ARCHIVE_LINE, workspace=WS, channel_id=CH,
+        document_path="workspaces/mgmt/channels/C0PLAN0001__x/raw/2026-11-10.md",
+        line_no=3, source_ts="10:00", content_hash="a" * 64,
+    )
+    sections = {
+        "figures": [{"text": "영업이익 325억", "refs": [ref.to_json()]}],
+        "risks": [{"text": "자재 수급", "refs": [ref.to_json()]}],
+        "issues": "깨진 섹션",
+    }
+    assert digest_guide.section_refs(sections, ["영업이익"]) == [ref]
+    assert digest_guide.section_refs(sections, ["인사"]) == []
+    assert digest_guide.section_refs(None, ["영업이익"]) == []

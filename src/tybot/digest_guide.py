@@ -19,6 +19,12 @@
 줄 점수에는 질문 낱말에 **다이제스트의 같은 뜻 낱말(terms)** 을 더해 쓴다. 「재무목표」 를
 물었는데 문서에 「경영목표」 로 적혀 있으면 질문 낱말만으로는 그 줄이 0점이다. terms 는
 줄을 **고르는 데만** 쓰이고 답변에 실리지 않는다.
+
+**섹션 항목 좌표(B-107).** 자동 digest 의 섹션 항목은 자기가 읽은 원문 좌표
+(`EvidenceRef`)를 물고 있다. 항목 문장이 질문 낱말과 맞으면 그 좌표를
+`ArchiveStore.resolve_refs` 로 **지금 권한·지금 지문**으로 다시 열어 그 줄을 먼저 더한다.
+낱말이 원문 줄에 없어도(「식대」 ↔ 「점심 메뉴」) 항목이 가리킨 줄은 찾는다. 이때도
+돌려주는 것은 원문 줄뿐이다 — 항목 문장은 줄을 고르는 데만 쓴다(원칙 1·2).
 """
 
 from __future__ import annotations
@@ -37,6 +43,8 @@ MAX_DIGESTS = 5
 MAX_EXTRA_HITS = 20
 #: 한 문서에서 더하는 줄 상한(한 날이 자리를 독차지하지 않게).
 PER_DOCUMENT = 4
+#: 섹션 항목 좌표로 다시 여는 줄 상한(질문 하나당).
+MAX_PINNED = 8
 MAX_FILTER_TOKENS = 12
 
 #: 색인 식. `deploy/sql/channel_day_digest_schema.sql` 의 색인과 **글자까지 같아야** 한다.
@@ -80,7 +88,7 @@ def query_sql(tokens, channels) -> tuple[str, dict]:
     params["ch"] = [c for _, c in pairs]
     params["limit"] = MAX_DIGESTS
     sql = f"""SELECT workspace, channel_id, day, terms, source_files, source_attachments,
-                     ({hit}) AS score
+                     sections, ({hit}) AS score
                 FROM channel_day_digest
                WHERE stale_at IS NULL
                  AND (workspace, channel_id) IN (SELECT * FROM unnest(%(ws)s::text[], %(ch)s::text[]))
@@ -102,6 +110,39 @@ def _rel(path, root: Path) -> str:
         return Path(path).resolve().relative_to(root.resolve()).as_posix()
     except (ValueError, OSError):
         return ""
+
+
+def section_refs(sections, tokens, *, limit: int = MAX_PINNED) -> list:
+    """질문 낱말과 맞는 섹션 항목이 가리킨 **원문 줄 좌표**. 항목 문장은 돌려주지 않는다.
+
+    첨부 좌표(`AttachmentRef`)는 줄을 가리키지 않으므로 여기서 다루지 않는다 — 첨부는
+    아래 줄 점수 경로가 정본을 현재 권한으로 다시 연다.
+    """
+    from .evidence_refs import ARCHIVE_LINE, refs_from_json
+
+    words = [str(t).lower().replace(" ", "") for t in tokens if str(t).strip()]
+    if not words or not isinstance(sections, dict):
+        return []
+    out: list = []
+    seen: set = set()
+    for items in sections.values():
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").lower().replace(" ", "")
+            if not any(w in text for w in words):
+                continue
+            for ref in refs_from_json(item.get("refs")):
+                key = (ref.document_path, ref.line_no, ref.content_hash)
+                if ref.kind != ARCHIVE_LINE or key in seen:
+                    continue
+                seen.add(key)
+                out.append(ref)
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 def _rows(conn, sql: str, params: dict) -> list[dict]:
@@ -148,6 +189,7 @@ def expand(store, ctx, query: str, *, conn=None, limit: int = MAX_EXTRA_HITS) ->
     permitted = store.visible_predicate(ctx)
 
     hits: list = []
+    pinned_refs: list = []
     for row in rows:
         files = row.get("source_files") or []
         atts = row.get("source_attachments") or []
@@ -160,6 +202,10 @@ def expand(store, ctx, query: str, *, conn=None, limit: int = MAX_EXTRA_HITS) ->
                 row.get("day"),
             )
             continue
+        if len(pinned_refs) < MAX_PINNED:
+            pinned_refs.extend(
+                section_refs(row.get("sections"), tokens, limit=MAX_PINNED - len(pinned_refs))
+            )
         line_tokens = list(
             dict.fromkeys(
                 tokens
@@ -192,7 +238,29 @@ def expand(store, ctx, query: str, *, conn=None, limit: int = MAX_EXTRA_HITS) ->
                 continue
             per[key] = per.get(key, 0) + 1
             hits.append(hit)
-    return hits[:limit]
+    pinned = _reopen(store, ctx, pinned_refs)
+    if not pinned:
+        return hits[:limit]
+    # 항목이 가리킨 줄이 먼저다. 같은 줄이 점수 경로로도 잡혔으면 한 번만 싣는다.
+    seen = {(str(h.line.source_path or h.doc.path), h.line.lineno) for h in pinned}
+    rest = [
+        h for h in hits if (str(h.line.source_path or h.doc.path), h.line.lineno) not in seen
+    ]
+    return (pinned + rest)[:limit]
 
 
-__all__ = ["DIGEST_COMPACT_TEXT", "MAX_EXTRA_HITS", "expand", "query_sql"]
+def _reopen(store, ctx, refs) -> list:
+    """좌표를 지금 권한·지금 지문으로 다시 연다. 못 열면 그 줄은 없다(넓히지 않는다)."""
+    if not refs:
+        return []
+    try:
+        got, dropped = store.resolve_refs(refs, ctx)
+    except Exception as exc:  # noqa: BLE001 - 길잡이 실패가 답변을 막으면 안 된다
+        logger.info("digest 항목 좌표를 다시 열지 못했습니다: %s", type(exc).__name__)
+        return []
+    if dropped:
+        logger.info("digest 항목 좌표 일부를 버렸다 codes=%s", ",".join(dropped))
+    return list(got)
+
+
+__all__ = ["DIGEST_COMPACT_TEXT", "MAX_EXTRA_HITS", "MAX_PINNED", "expand", "query_sql", "section_refs"]

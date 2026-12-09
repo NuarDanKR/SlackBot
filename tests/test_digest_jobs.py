@@ -371,6 +371,15 @@ def test_a_partial_admin_only_sees_their_workspaces_and_cannot_write(monkeypatch
     assert caught.value.status_code == 403
 
 
+def test_global_ledgers_are_hidden_from_partial_admins(monkeypatch):
+    """원장·예산·큐는 워크스페이스 열이 없는 전체 집계다 — 실행자 이메일도 들어 있다."""
+    endpoints, _, _ = _routes(monkeypatch, channels=[], todo=[])
+    for path in ("/api/digest/runs", "/api/digest/budget", "/api/digest/backfill"):
+        with pytest.raises(HTTPException) as caught:
+            endpoints[("GET", path)](user=_user(all_workspaces=False))
+        assert caught.value.status_code == 403, path
+
+
 def test_unknown_budget_pool_is_404(monkeypatch):
     from tybot.console.digest_ops_routes import BudgetBody
 

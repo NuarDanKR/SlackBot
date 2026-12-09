@@ -162,6 +162,18 @@ def build_router(
                 status_code=403, detail="전체 워크스페이스 관리자만 실행할 수 있습니다."
             )
 
+    def _global_reader(user: ConsoleUser) -> None:
+        """실행 원장·예산·소급 큐는 워크스페이스를 가리지 않는 전체 집계다.
+
+        워크스페이스 관리자에게 보이면 다른 워크스페이스의 실행 수량·비용과 실행자
+        이메일이 새어 나간다. 표에 워크스페이스 열이 없으므로 걸러 보일 수도 없다.
+        """
+        require_admin(user)
+        if not user.all_workspaces:
+            raise HTTPException(
+                status_code=403, detail="전체 워크스페이스 관리자만 볼 수 있습니다."
+            )
+
     def _audit(user: ConsoleUser, action: str, target: str, metadata: dict) -> None:
         try:
             audit_event(
@@ -178,7 +190,7 @@ def build_router(
 
     @router.get("/api/digest/runs")
     def runs(user: ConsoleUser = user_dependency) -> dict:
-        require_admin(user)
+        _global_reader(user)
         with open_db() as conn, conn.cursor() as cur:
             try:
                 cur.execute(
@@ -221,7 +233,7 @@ def build_router(
 
     @router.get("/api/digest/budget")
     def budget(user: ConsoleUser = user_dependency) -> dict:
-        require_admin(user)
+        _global_reader(user)
         from ..channel_digest_batch import today_kst
 
         today = today_kst()
@@ -267,7 +279,7 @@ def build_router(
 
     @router.get("/api/digest/backfill")
     def queue(user: ConsoleUser = user_dependency) -> dict:
-        require_admin(user)
+        _global_reader(user)
         with open_db() as conn:
             try:
                 return {"counts": digest_jobs.queue_counts(conn), "error": ""}
