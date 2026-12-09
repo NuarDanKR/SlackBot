@@ -283,6 +283,8 @@ class QARecord:
     context_resolution: str = "none"
     # 근거가 질문을 덮은 정도(B-108): full · partial · 빈 값(근거 답변 아님).
     coverage: str = ""
+    # 봇이 범위·대상을 되물었나(B-108). 다음 턴 문맥에서 「이 답은 원래 질문의 범위 보충」 표지.
+    awaiting_clarification: bool = False
     # --- 오케스트레이션 추적 (설계: master-specialist-orchestration.md §7) -----
     #
     # **업무 질문은 성공 여부와 관계없이 남긴다.** 예전에는 전문 봇을 못 고른
@@ -363,6 +365,24 @@ class QARecord:
             f'hits={self.hits} scope={self.scope} model={self.model} '
             f'cost=${self.cost_usd:.5f}{cache_note} {self.elapsed_ms}ms q="{self.question}"'
         )
+
+
+#: 되물음 문장을 다음 턴 문맥에 싣는 길이. 지칭 해석 전용이라 짧게 둔다.
+CLARIFY_QUESTION_CHARS = 300
+
+
+def _mark_clarification(turn: dict, row: dict) -> None:
+    """봇이 이 문답에서 범위를 되물었으면 표지와 그 물음을 싣는다(B-108).
+
+    다음 메시지가 「작년 11월」 처럼 짧은 답이면 그것은 새 질문이 아니라 이 문답의 범위
+    보충이다. 되물음 문장은 봇 출력이므로 **지칭 해석 전용**이다 — 사실 근거로 쓰지
+    않는다(원칙 1). 옛 레코드에는 표지가 없어 `clarify` 결말만 본다.
+    """
+    asked = bool(row.get("awaiting_clarification")) or row.get("reason") == "clarify"
+    if not asked:
+        return
+    turn["awaiting_clarification"] = True
+    turn["clarification_question"] = _clip(str(row.get("answer") or ""))[:CLARIFY_QUESTION_CHARS]
 
 
 class QALog:
@@ -492,6 +512,7 @@ class QALog:
                     str(t) for t in (row.get("context_parent_ids") or []) if str(t).strip()
                 ][:8],
             }
+            _mark_clarification(turn, row)
             if not refs and not attachments and row.get("intent_kind") != "feedback":
                 # 구형 레코드. 좌표가 없으니 지칭어를 풀 실마리가 문장뿐이다.
                 # 짧게 잘라 **지칭 해석 전용**으로만 싣는다.
@@ -563,6 +584,7 @@ class QALog:
                     str(value) for value in (row.get("context_parent_ids") or []) if str(value).strip()
                 ][:8],
             }
+            _mark_clarification(turn, row)
             if not refs and not attachments and row.get("intent_kind") != "feedback":
                 turn["legacy_answer"] = _clip(str(row.get("answer") or ""))[:LEGACY_ANSWER_CHARS]
             out.append(turn)

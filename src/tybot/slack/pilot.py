@@ -932,6 +932,13 @@ class WorkspaceBot:
             files = turn.get("attachment_refs") or []
             if refs or files:
                 bits.append(f"이전 근거: 원문 {len(refs)}줄, 관련 파일 {len(files)}건")
+            if turn.get("awaiting_clarification"):
+                # B-108 — 봇이 이 질문의 범위를 되물었다. 다음 짧은 답은 새 질문이 아니라
+                # 이 질문의 범위 보충이다. 되물음 문장은 봇 출력이라 지칭 해석에만 쓴다.
+                bits.append("봇이 범위를 되물음 — 다음 답이 이 질문의 대상·기간 보충일 수 있음")
+                asked = str(turn.get("clarification_question") or "").strip()
+                if asked:
+                    bits.append(f"봇 되물음(지칭 해석 전용): {asked}")
             legacy = str(turn.get("legacy_answer") or "").strip()
             if legacy:
                 bits.append(f"이전 봇 답변(지칭 해석 전용): {legacy}")
@@ -3823,6 +3830,7 @@ class WorkspaceBot:
                 context_parent_ids=list(ans.context_parent_ids) if ans else [],
                 context_resolution=(ans.context_resolution if ans else "none"),
                 coverage=(ans.coverage if ans else ""),
+                awaiting_clarification=bool(ans and ans.awaiting_clarification),
                 decision_id=decision_id,
                 required_capability=(ans.required_capability if ans else ""),
                 # 업무 답변의 **최종 주체**. 비어 있으면 전문 봇이 답하지 못한 것이다.

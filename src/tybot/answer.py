@@ -514,6 +514,12 @@ CHANNEL_NO_EVIDENCE = "현재 채널에서 해당 근거를 찾지 못했습니�
 #: 답변 프롬프트 규칙 4 가 부분 근거 답변 끝에 붙이게 한 표시(B-108). 이 문구가 있으면
 #: 「확인한 부분은 답했고 나머지는 원문에서 확인되지 않았다」 는 뜻이다.
 PARTIAL_MARK = "원문에서 확인되지 않음"
+#: 근거 0건 답변 끝에 붙는 범위 확인 질문(B-108). 사람이 이어서 대상·기간을 답하면
+#: 다음 턴 분해기가 그 답을 **원래 질문의 범위 보충**으로 읽는다(`awaiting_clarification`).
+SCOPE_ASK = (
+    "찾을 범위를 알려 주시면 그 범위로 다시 찾습니다 — 대상(현장·팀·문서 이름)이나 "
+    "기간(예: 2026년 11월)을 이어서 답해 주세요."
+)
 # 채널 질문은 **그 채널만** 찾는다(`can_access` 1번 — 채널 답변은 그 방 사람이 모두
 # 본다). 범위를 넓히지 않고, 넓은 범위가 필요할 때 갈 곳만 알려 준다.
 CHANNEL_SCOPE_HINT = (
@@ -611,6 +617,15 @@ class Answer:
         if self.reason != "answered":
             return ""
         return "partial" if PARTIAL_MARK in (self.text or "") else "full"
+
+    @property
+    def awaiting_clarification(self) -> bool:
+        """사람에게 범위·대상을 되물었나(B-108). 다음 턴이 원래 질문을 잇는 표지다.
+
+        값을 따로 두지 않는다 — `clarify` 결말이거나 0건 답변에 `SCOPE_ASK` 가 붙었으면
+        그것이 곧 되물음이다. 문구와 표지가 갈릴 수 없게 문구에서 읽는다.
+        """
+        return self.reason == "clarify" or SCOPE_ASK in (self.text or "")
 
     def evidence_note(self) -> str:
         """무엇으로 검색해 몇 건 중 몇 줄을 썼는지 한 줄.
@@ -1715,7 +1730,7 @@ class AnswerEngine:
             return self._no_evidence(ctx, terms=terms, had_documents=True)
         return Answer(
             f"「{q}」 에 해당하는 원문을 찾지 못했습니다. 검색과 문서 읽기를 모두 "
-            "거쳤고, 추측으로 답하지 않습니다.",
+            f"거쳤고, 추측으로 답하지 않습니다.\n\n{SCOPE_ASK}",
             [], None, 0.0, 0, "no_hits",
             terms=list(terms or []),
         )
@@ -1783,14 +1798,15 @@ class AnswerEngine:
         if not in_channel:
             if had_documents:
                 return Answer(
-                    "열람 권한 범위에서 해당 근거를 찾지 못했습니다. 추측으로 답하지 않습니다.",
+                    "열람 권한 범위에서 해당 근거를 찾지 못했습니다. 추측으로 답하지 않습니다."
+                    f"\n\n{SCOPE_ASK}",
                     [], None, 0.0, 0, "no_hits", terms=terms,
                 )
             return Answer(NO_ACCESS_TEXT, [], None, 0.0, 0, "no_access", terms=terms)
         if had_documents:
             return Answer(
                 f"{CHANNEL_NO_EVIDENCE} 이 채널의 원문은 조회했고, 추측으로 답하지 않습니다."
-                f"\n\n{CHANNEL_SCOPE_HINT}",
+                f"\n\n{SCOPE_ASK}\n{CHANNEL_SCOPE_HINT}",
                 [], None, 0.0, 0, "no_hits", terms=terms,
             )
         return Answer(
@@ -2987,7 +3003,8 @@ class AnswerEngine:
                 f"열람 가능한 문서:\n{listed}{more}\n\n"
                 "• 최근 대화 정리가 필요하면 `요약` 또는 `이번주 진행상황`\n"
                 "• 판단·권고가 필요하면 그대로 물어보세요 (예: 「어느 방향이 나을까?」)\n"
-                "• 봇 연결·수집 상태는 `상태`",
+                "• 봇 연결·수집 상태는 `상태`\n\n"
+                + SCOPE_ASK,
                 [],
                 None,
                 0.0,
