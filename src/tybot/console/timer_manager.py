@@ -45,6 +45,14 @@ TIMERS = {
         "default": "fixed-5m",
         "presets": {},
     },
+    "tybot-required-apps.timer": {
+        "label": "필수 앱 강제 초대",
+        "description": "TYBot 이 있는 채널마다 빠진 필수 앱(Archiver·rhwp·Hermes)을 TYBot 권한으로 "
+        "다시 초대합니다. 사람이 내보낸 앱도 넣습니다(2026-12-09 오너 결정). TYBot 이 없는 "
+        "채널은 넣지 못하고 실행 로그에 목록으로 남깁니다.",
+        "default": "fixed-hourly",
+        "presets": {},
+    },
     "tybot-schedule-dm.timer": {
         "label": "일정 DM 알림",
         "description": "예정된 일정을 10분·30분 전에 개인 DM으로 알립니다.",
@@ -81,6 +89,7 @@ FIXED_LABELS = {
     "fixed-1m": "매분(고정)",
     "fixed-5m": "5분마다(고정)",
     "fixed-30m": "30분마다(고정)",
+    "fixed-hourly": "매시(고정)",
     "fixed-twice-daily": "매일 07:10·12:40(고정)",
 }
 
