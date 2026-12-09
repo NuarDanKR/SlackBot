@@ -22,6 +22,14 @@ from tybot.channels import parse
 
 GOOD = "#팀-전산_ABB110-주간회의"
 
+@pytest.fixture(autouse=True)
+def _legacy_review_flow(monkeypatch):
+    """이 파일은 B-107 이전 사람 검토 흐름의 동작을 지킨다. 퇴역 스위치를 내려 둔다."""
+    from tybot import summary_review
+
+    monkeypatch.setattr(summary_review, "RETIRED", False)
+
+
 
 def _apps_all_joined() -> tuple:
     """필수 앱 넷이 전부 참여 중인 상태(B-87).

@@ -78,8 +78,9 @@ _2026-12-08 · Claude · 상태: 설계 조사 끝, 구현 전 오너 확인 대
 `/채널 상태` 의 `last_round` 표시.
 
 **보존.** `summary_review_*`·`approved_summary_item`·`review_digest_sent`·`channel_reviewer`
-데이터는 지우지 않고 **읽기 전용**으로 — migration 은 `REVOKE INSERT, UPDATE, DELETE`
-(되돌리기 = 다시 GRANT). 콘솔 `/api/summary-review/rounds` 는 과거 조회로 남긴다.
+데이터는 지우지 않는다. 쓰는 코드를 `summary_review.RETIRED` 로 멈춰 읽기 전용으로 둔다.
+REVOKE 는 쓰지 않았다(구현 2026-12-09) — 표 소유자가 봇 역할이고, 답변 경로의 stale 표시가
+`approved_summary_item` 을 UPDATE 하기 때문이다. 콘솔 `/api/summary-review/rounds` 는 과거 조회로 남긴다.
 `approved_summary_item` 을 쓰는 guide 순서(approved → digest)는 digest 가 대신하므로
 approved guide 는 과거 행만 읽는다.
 

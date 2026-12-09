@@ -229,9 +229,8 @@ for unit in $RUNNING_ARCHIVERS; do
   log "  $unit 재시작 후 기동 실패 — journalctl -u $unit -n 50 확인"
 done
 
-# 검토자를 지정해도 발송 타이머가 꺼져 있으면 아무 DM도 가지 않는다. 이 기능은
-# 채널 설정에서 매일 발송한다고 명시하므로 배포가 실행기를 함께 활성화한다.
-systemctl enable --now tybot-review-dm.timer
+# 사람 요약 검토(tybot-review-dm)는 B-107 에서 퇴역했다. 켜지 않는다 — install.sh 의
+# RETIRED_TIMERS 가 끈다. 요약은 tybot-channel-digest 가 매일 만든다.
 
 # 실시간 재처리 큐는 배포가 켠다.
 #

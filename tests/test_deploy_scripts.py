@@ -477,10 +477,16 @@ def test_every_timer_unit_is_actually_enabled():
 def test_every_timer_can_be_switched_from_the_console():
     """콘솔에서 못 끄면 SSH 로만 만질 수 있다. 사고 날 때 그 시간이 없다."""
     wrapper = (ROOT / "deploy" / "tybot-console-timers").read_text(encoding="utf-8")
+    install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    retired = next(row for row in install.splitlines() if row.startswith("RETIRED_TIMERS="))
 
     for timer in sorted((ROOT / "deploy").glob("*.timer")):
         if "@" in timer.stem:
             continue  # External console needs an instance inventory first.
+        if timer.stem in retired.replace("(", " ").replace(")", " ").split():
+            # 퇴역 타이머는 콘솔에서도 켤 수 없어야 한다 — root 헬퍼가 거절한다.
+            assert timer.name not in wrapper, f"{timer.name} 은 퇴역했다"
+            continue
         assert timer.name in wrapper, f"{timer.name} 을 콘솔에서 켜고 끌 수 없다"
 
 

@@ -120,6 +120,10 @@ def start(targets: list[tuple[str, str]], *, actor: str, resend: bool = False,
           backfill: bool = False, since: str = "", rounds: int = 0,
           resume: bool = False, estimate: bool = False,
           deliver_only: bool = False, generate_only: bool = False) -> dict:
+    from ..summary_review import RETIRED, RETIRED_MESSAGE
+
+    if RETIRED:
+        raise ReviewJobError(RETIRED_MESSAGE)
     pairs = _targets([{"workspace": ws, "channelId": ch} for ws, ch in targets])
     if len(pairs) > MAX_TARGETS:
         raise ReviewJobError(f"한 번에 최대 {MAX_TARGETS}개 채널까지 실행합니다.")

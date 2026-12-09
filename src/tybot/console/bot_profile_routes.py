@@ -83,15 +83,21 @@ def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping])
     latest = row.get("latest") or {}
     runtime = row.get("runtime")
     active = int(rollout.get("active_revision") or 0)
-    builtin = active == 0
-    profile = _builtin_raw(key) if builtin else bodies.get((key, active))
-    if builtin and profile is None:
+    default = _builtin_raw(key)
+    # 「기본」 은 코드에 기본 profile 이 있는 봇이 아직 DB 판을 쓰지 않는 상태다.
+    # 기본 profile 이 없는 새 봇은 판 0 이어도 기본이 아니다 — 적용된 판이 없을 뿐이다.
+    builtin = active == 0 and default is not None
+    profile = default if active == 0 else bodies.get((key, active))
+    if active == 0 and profile is None:
         # 기본 profile 이 없는 봇(새 봇)은 적용된 판이 없다 — 마지막 판을 보여 준다.
         profile = latest.get("body")
     loaded_revision = int(runtime["loaded_revision"]) if runtime else None
     if key not in store.RUNTIME_BOTS:
         state = "draft"
-    elif loaded_revision is None or loaded_revision != active:
+    elif loaded_revision is None and active == 0:
+        # 바꾼 적 없는 봇은 런타임 기록이 없어도 기본 profile 로 돈다 — 기다릴 재시작이 없다.
+        state = "active"
+    elif loaded_revision != active:
         state = "pending_restart"
     else:
         state = "active"

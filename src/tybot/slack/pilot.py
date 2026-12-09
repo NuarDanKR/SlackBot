@@ -1007,6 +1007,9 @@ class WorkspaceBot:
                 )
                 return
             if head in ("검토자", "검토자지정", "요약검토자"):
+                if summary_review.RETIRED:
+                    respond(summary_review.RETIRED_MESSAGE, response_type="ephemeral")
+                    return
                 self._handle_reviewer_command(command, args, respond)
                 return
             if head in ("담당자", "수정담당자", "채널담당자"):
@@ -1014,7 +1017,7 @@ class WorkspaceBot:
                 return
             respond(
                 "사용법: `/채널 상태`, `/채널 수정`, `/채널 생성`, `/채널 담당자`, `/채널 도움말`\n"
-                "`상태` 는 이름·봇 참여·수집·검토자·첨부를 한 번에 점검합니다.\n"
+                "`상태` 는 이름·봇 참여·수집·첨부를 한 번에 점검합니다.\n"
                 "`수정` 에서 이름·검토자·수정 담당자를 함께 고칩니다.\n"
                 "`담당자 @사람`은 기존 자동화용 예비 명령입니다.\n"
                 "명령어 없이 `/채널`만 입력해도 생성 화면이 열립니다.",

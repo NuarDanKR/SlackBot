@@ -7,6 +7,14 @@ import pytest
 from tybot.console import review_jobs
 
 
+@pytest.fixture(autouse=True)
+def _legacy_review_flow(monkeypatch):
+    """B-107 이전 소급·발송 실행의 동작을 지킨다. 퇴역 스위치를 내려 둔다."""
+    from tybot import summary_review
+
+    monkeypatch.setattr(summary_review, "RETIRED", False)
+
+
 def test_start_builds_a_fixed_detached_worker(tmp_path, monkeypatch):
     monkeypatch.setenv("STATE_DIR", str(tmp_path))
     calls = []

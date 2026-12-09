@@ -289,7 +289,8 @@ def test_schema_keeps_approved_summaries_out_of_raw_archive():
     assert "approved_summary_item" in sql
     assert "raw_line" not in sql
     assert "sent.recipient=%s" in Path("src/tybot/summary_review.py").read_text(encoding="utf-8")
-    assert "enable --now tybot-review-dm.timer" in Path("deploy/update.sh").read_text(encoding="utf-8")
+    # B-107: 배포는 검토 타이머를 더 켜지 않는다.
+    assert "enable --now tybot-review-dm.timer" not in Path("deploy/update.sh").read_text(encoding="utf-8")
     assert "'expired'" in sql
     assert "evidence_hash" in sql
     assert "evidence_channel_id" in sql

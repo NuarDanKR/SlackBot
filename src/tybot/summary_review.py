@@ -27,6 +27,15 @@ ACTION_DEFER = "tybot_summary_review_defer"
 ACTION_APPROVE_ALL = "tybot_summary_review_approve_all"
 REJECT_CALLBACK = "tybot_summary_review_reject_modal"
 
+# B-107(2026-12-08 오너 결정): 사람 요약 승인을 폐지했다. 요약은 봇이 매일 자동으로
+# 만든다(`channel_digest_batch`). 검토 DM·버튼·소급 실행은 이 값 하나로 멈춘다 —
+# 옛 DM 에 남은 버튼을 누른 사람에게는 무엇이 바뀌었는지 말한다.
+RETIRED = True
+RETIRED_MESSAGE = (
+    "요약 검토는 종료되었습니다. 이제 요약은 봇이 매일 자동으로 만들고, "
+    "답변에는 원문 링크가 출처로 붙습니다. 승인·보류·반려는 더 이상 필요하지 않습니다."
+)
+
 # 원문 선택·좌표 계약의 버전. 채널 이름 병합 대신 실제 channel_id만 읽고 후보에도
 # 그 ID를 남기는 버전이다. 소급 시 과거 source_run과 같은 것으로 오인하지 않는다.
 SOURCE_PIPELINE_VERSION = 2
@@ -2504,7 +2513,24 @@ def _connect():
     return psycopg.connect(os.environ["DATABASE_URL"], row_factory=psycopg.rows.dict_row)
 
 
+def register_retired_handlers(app) -> None:
+    """옛 검토 DM 의 버튼이 눌려도 아무것도 쓰지 않고 종료 사실만 알린다."""
+
+    def answer(ack, respond=None):
+        ack()
+        if respond is not None:
+            respond(RETIRED_MESSAGE, response_type="ephemeral", replace_original=False)
+
+    for action in (ACTION_APPROVE, ACTION_APPROVE_ALL, ACTION_DEFER, ACTION_REJECT):
+        app.action(action)(answer)
+    app.action("tybot_summary_review_open_canvas")(lambda ack: ack())
+    app.view(REJECT_CALLBACK)(lambda ack: ack())
+
+
 def register_slack_handlers(app, *, workspace: str, feedback_log) -> None:
+    if RETIRED:
+        register_retired_handlers(app)
+        return
     """기존 Socket Mode 앱에 검토 버튼을 등록한다."""
     def record(candidate_id: str, actor: str, kind: str, channel_id: str,
                text: str = "", *, code: str = "", artifact_id: str = "") -> None:

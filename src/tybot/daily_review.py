@@ -822,6 +822,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
+    from .summary_review import RETIRED
+
+    if RETIRED:
+        # 타이머를 끄지 못한 서버가 있어도 DM·LLM 호출이 나가지 않게 한다(B-107).
+        print("요약 검토는 종료되었습니다(B-107) — 자동 요약은 tybot-channel-digest 가 만듭니다.")
+        return 0
+
     targets: list[tuple[str, str]] = []
     for value in args.target or []:
         try:

@@ -614,23 +614,10 @@ sudo -u postgres psql -p 55432 -d tyslackai -tAc   "select has_table_privilege('
 SUMMARY_REVIEW_AUTO_GRACE_HOURS=72
 ```
 
-**타이머를 켠다.** 이 지시가 이 문서에 빠져 있어서, 권한을 고친 뒤에도 DM 이 오지
-않았다(2026-09-11). 유닛 파일은 `install.sh` 가 배치하지만 enable 은 사람이 한다.
-
-```bash
-sudo systemctl enable --now tybot-review-dm.timer
-```
-
-DM 이 안 오면 이 순서로 본다.
-
-```bash
-sudo systemctl status tybot-review-dm.timer          # disabled 면 위 명령을 안 한 것이다
-sudo journalctl -u tybot-review-dm -n 30 --no-pager  # 로그가 없으면 한 번도 안 돈 것이다
-sudo systemctl start tybot-review-dm.service         # 기다리지 않고 한 회차 돌려 본다
-```
-
-채널에서 `/채널 상태` 를 보면 **검토 DM** 항목이 있다. 「한 번도 나가지 않았습니다」
-가 뜨면 위 둘 중 하나다 — 권한이거나 타이머다.
+> **B-107(2026-12-08 오너 결정) — 검토 DM 은 퇴역했다.** 요약은 `tybot-channel-digest`
+> 가 매일 자동으로 만든다. `install.sh` 가 `tybot-review-dm.timer` 를 끄고(`RETIRED_TIMERS`),
+> 타이머가 남아 돌아도 회차는 아무것도 보내지 않고 끝난다. **다시 켜지 않는다.**
+> 위 절은 옛 승인 기록을 해석할 때만 참고한다.
 
 ### 켜져 있어야 하는 타이머 전체
 
@@ -638,7 +625,7 @@ enable 은 한 번만 하고 잊기 쉬운데, 안 켜진 타이머는 **오류 
 않는다.** 한 줄로 전부 대조한다.
 
 ```bash
-for u in tybot-collect tybot-schedule-dm tybot-index tybot-review-dm \
+for u in tybot-collect tybot-schedule-dm tybot-index tybot-channel-digest \
          tybot-schedule-reconcile tybot-schedule-sync tybot-tidy tybot-update \
          tybot-convert-retry tybot-convert-nightly; do
   printf '%-30s %s

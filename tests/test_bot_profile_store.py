@@ -283,9 +283,30 @@ def test_the_list_shows_builtins_even_with_no_rows():
     assert set(keys) == {"tybot", "vipbot"}
     assert keys["tybot"]["builtin"] is True
     assert keys["tybot"]["profile"]["summary_engine"] == "specialist"
-    # 런타임 기록이 없으면 반영을 모른다 — 「active」 라고 적지 않는다.
-    assert keys["tybot"]["rollout"]["state"] == "pending_restart"
+    # 바꾼 적 없는 봇은 기다릴 재시작이 없다 — 기본 profile 로 돈다.
+    # 런타임이 실제로 읽었는지는 `load.ok` 가 따로 말한다(기록 없음 = None).
+    assert keys["tybot"]["rollout"]["state"] == "active"
     assert keys["tybot"]["load"]["ok"] is None
+
+
+def test_a_new_bot_without_a_code_default_is_never_called_builtin():
+    from tybot.console import bot_profile_routes as routes
+
+    row = routes.record(
+        "legal",
+        {"latest": {"revision": 1, "body": {"key": "legal"}}},
+        bodies={},
+    )
+    assert row["builtin"] is False and row["revision"] == 0
+    assert row["profile"] == {"key": "legal"}
+    assert row["rollout"]["state"] == "draft"
+
+
+def test_a_rollout_without_a_runtime_record_waits_for_restart():
+    from tybot.console import bot_profile_routes as routes
+
+    row = routes.record("tybot", {"rollout": {"active_revision": 2}}, bodies={})
+    assert row["rollout"]["state"] == "pending_restart"
 
 
 def test_a_table_missing_store_still_renders_the_builtins():

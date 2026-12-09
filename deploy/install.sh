@@ -524,9 +524,9 @@ install -m 0644 "$APP_DIR/deploy/tybot.service" /etc/systemd/system/tybot.servic
 # 일정 동기화·DM 알림·백필이 통째로 돌지 않는데, 오류가 나지 않으니 몇 주가 지나도
 # 모른다. 그래서 설치 끝에 어떤 것이 꺼져 있는지 이름을 대고 알린다.
 install -d -o tybot -g tybot -m 0700 "$DATA_DIR/file-audit"
-TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-review-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest)
+TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest)
 # 퇴역한 타이머(B-105 독립 런타임). 파일은 깔되 켜지 않고, 켜져 있으면 아래에서 끈다.
-RETIRED_TIMERS=(tybot-bot-executor)
+RETIRED_TIMERS=(tybot-bot-executor tybot-review-dm)
 for u in "${TIMERS[@]}"; do
   install -m 0644 "$APP_DIR/deploy/$u.service" "/etc/systemd/system/$u.service"
   install -m 0644 "$APP_DIR/deploy/$u.timer"   "/etc/systemd/system/$u.timer"
@@ -614,7 +614,7 @@ retire_independent_runtime() {
   for u in "${RETIRED_TIMERS[@]}"; do
     if systemctl is-enabled --quiet "$u.timer" 2>/dev/null        || systemctl is-active --quiet "$u.timer" 2>/dev/null; then
       systemctl disable --now "$u.timer" || true
-      echo "B-105: $u.timer 를 껐습니다(독립 런타임 퇴역)."
+      echo "퇴역: $u.timer 를 껐습니다(B-105 독립 런타임 · B-107 사람 요약 검토)."
     fi
   done
   while read -r unit _; do

@@ -19,6 +19,14 @@ from tybot.attachment_review import APPROVED, PENDING, REJECTED
 
 KST = timezone(timedelta(hours=9))
 
+@pytest.fixture(autouse=True)
+def _legacy_review_flow(monkeypatch):
+    """이 파일은 B-107 이전 사람 검토 흐름의 동작을 지킨다. 퇴역 스위치를 내려 둔다."""
+    from tybot import summary_review
+
+    monkeypatch.setattr(summary_review, "RETIRED", False)
+
+
 
 def test_operational_entrypoint_only_sends_summary_reviews():
     """첨부 변환 상세를 다시 검토자 DM에 연결하지 못하게 운영 진입점을 고정한다."""
@@ -646,12 +654,13 @@ def test_deploy_doc_applies_the_schema():
     assert "review_digest_schema.sql" in doc
 
 
-def test_deploy_doc_enables_the_timer():
-    """스키마를 적용해도 타이머가 꺼져 있으면 DM 은 안 온다 (2026-09-11 실측)."""
+def test_deploy_doc_no_longer_enables_the_retired_timer():
+    """B-107: 검토 DM 은 퇴역했다. 문서가 켜라고 하면 사람이 다시 켠다."""
     import pathlib
 
     doc = pathlib.Path("docs/deploy/rocky8.md").read_text(encoding="utf-8")
-    assert "systemctl enable --now tybot-review-dm.timer" in doc
+    assert "systemctl enable --now tybot-review-dm.timer" not in doc
+    assert "검토 DM 은 퇴역했다" in doc
 
 
 def test_review_timer_runs_one_global_kst_round_on_tuesday_and_friday():

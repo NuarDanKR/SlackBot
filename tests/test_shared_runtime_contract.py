@@ -71,8 +71,8 @@ ALLOWED_UNITS = {
     "deploy/tybot-update.service": SHARED,
     "deploy/tybot-update.timer": SHARED,
     # 사람 요약 승인 — B-107 에서 끈다
-    "deploy/tybot-review-dm.service": "B-107 퇴역 예정(사람 요약 승인 폐지)",
-    "deploy/tybot-review-dm.timer": "B-107 퇴역 예정(사람 요약 승인 폐지)",
+    "deploy/tybot-review-dm.service": "B-107 퇴역(사람 요약 승인 폐지 · RETIRED_TIMERS)",
+    "deploy/tybot-review-dm.timer": "B-107 퇴역(사람 요약 승인 폐지 · RETIRED_TIMERS)",
     # 봇별 독립 런타임(B-104 independent) — 운영 중인 것도 종료한다
     "deploy/tybot-bot-executor.service": RETIRING,
     "deploy/tybot-bot-executor.timer": RETIRING,

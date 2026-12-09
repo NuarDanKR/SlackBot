@@ -446,16 +446,19 @@ CHECKS = (
     check_membership,
     check_required_apps,
     check_collection,
-    check_reviewer,
-    check_digest,
-    check_review_canvas,
+    # 검토자·검토 DM·검토 Canvas 는 B-107 에서 퇴역했다 — 빨간 항목으로 남기면
+    # 사람은 하지 않아도 될 일을 하러 간다. 함수는 옛 기록 해석용으로 둔다.
     check_attachments,
     check_manager,
 )
+REVIEW_CHECKS = (check_reviewer, check_digest, check_review_canvas)
 
 
 def checks(f: HealthFacts) -> list[Check]:
-    return [fn(f) for fn in CHECKS]
+    from .summary_review import RETIRED
+
+    fns = CHECKS if RETIRED else (*CHECKS, *REVIEW_CHECKS)
+    return [fn(f) for fn in fns]
 
 
 DM_NOTICE = (
