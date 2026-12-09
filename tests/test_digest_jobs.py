@@ -389,3 +389,99 @@ def test_unknown_budget_pool_is_404(monkeypatch):
             pool="gpu", body=BudgetBody(dailyCapUsd=1, reason="r"), request=_request(), user=_user()
         )
     assert caught.value.status_code == 404
+
+
+# --- active 전 채널 현황 (B-107) ------------------------------------------------------
+
+
+class _StatusConn:
+    def __init__(self, days, weeks=None, week_boom=None):
+        self.days, self.weeks, self.week_boom = days, weeks or [], week_boom
+        self.sql, self.rolled_back = [], False
+
+    def cursor(self):
+        conn = self
+
+        class C:
+            def __init__(self):
+                self.rows = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=()):
+                conn.sql.append((" ".join(sql.split()), params))
+                if "channel_week_digest" in sql:
+                    if conn.week_boom:
+                        raise conn.week_boom
+                    self.rows = conn.weeks
+                else:
+                    self.rows = conn.days
+
+            def fetchall(self):
+                return list(self.rows)
+
+        return C()
+
+    def rollback(self):
+        self.rolled_back = True
+
+
+_DAY_ROW = {
+    "workspace": WS, "channel_id": CH, "current": 3, "stale": 1,
+    "latest_day": date(2026, 11, 10), "latest_created": None,
+}
+
+
+def test_channel_status_covers_active_channels_with_weekly_counts():
+    from tybot.console.digest_ops_routes import channel_status
+
+    conn = _StatusConn(
+        [_DAY_ROW],
+        weeks=[{"workspace": WS, "channel_id": CH, "weeks": 2, "latest_week": date(2026, 11, 9)}],
+    )
+    rows, week_error = channel_status(conn, None)
+    assert week_error == ""
+    assert rows == [
+        {
+            "workspace": WS, "channelId": CH, "current": 3, "stale": 1,
+            "latestDay": "2026-11-10", "latestCreated": None, "weeks": 2,
+            "latestWeek": "2026-11-09",
+        }
+    ]
+    assert "FROM archive_channel_mode m" in conn.sql[0][0]
+    assert "m.mode = 'active'" in conn.sql[0][0]
+    assert "body" not in conn.sql[0][0] and "body" not in conn.sql[1][0]
+
+
+def test_channel_status_is_scoped_for_partial_admins():
+    from tybot.console.digest_ops_routes import channel_status
+
+    conn = _StatusConn([_DAY_ROW])
+    channel_status(conn, ["mgmt"])
+    (day_sql, day_params), (week_sql, week_params) = conn.sql
+    assert "AND m.workspace = ANY(%s)" in day_sql and day_params == (["mgmt"],)
+    assert "AND workspace = ANY(%s)" in week_sql and week_params == (["mgmt"],)
+
+
+def test_a_missing_week_table_still_shows_daily_status():
+    from tybot.console.digest_ops_routes import channel_status
+
+    conn = _StatusConn([_DAY_ROW], week_boom=RuntimeError("no table"))
+    rows, week_error = channel_status(conn, None)
+    assert week_error == "RuntimeError" and conn.rolled_back
+    assert rows[0]["weeks"] == 0 and rows[0]["latestWeek"] is None
+
+
+def test_the_channels_endpoint_passes_the_admin_scope(monkeypatch):
+    from tybot.console import digest_ops_routes as routes
+
+    seen = []
+    monkeypatch.setattr(routes, "channel_status", lambda conn, ws: seen.append(ws) or ([], ""))
+    endpoints, _, _ = _routes(monkeypatch, channels=[], todo=[])
+    endpoints[("GET", "/api/digest/channels")](user=_user())
+    endpoints[("GET", "/api/digest/channels")](user=_user(all_workspaces=False))
+    assert seen == [None, ["mgmt"]]

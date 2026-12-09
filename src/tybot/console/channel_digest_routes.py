@@ -161,6 +161,10 @@ def build_router(
                 rows = status(conn, bot)
             except Exception as exc:  # noqa: BLE001 - 스키마 미적용도 화면은 뜬다
                 return {"bot": bot, "channels": [], "error": type(exc).__name__}
+        if not user.all_workspaces:
+            # 부분 관리자에게 다른 워크스페이스의 채널 이름·수량을 보이지 않는다.
+            mine = set(user.workspaces or ())
+            rows = [r for r in rows if r["workspace"] in mine]
         return {
             "bot": bot,
             "channels": rows,

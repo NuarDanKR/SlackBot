@@ -20,6 +20,9 @@
 최신 날짜부터 처리한다. 예산 풀(batch) 상한에 닿으면 멈추고 남은 것은 다음 회차로 넘긴다.
 실행마다 `digest_run` 에 수량·토큰·비용을 남기고, 다른 실행이 돌고 있으면 실행하지 않는다.
 
+주간(B-107): --weekly 면 끝난 가장 최근 주(월~일)의 채널×주 digest 도 만든다. 입력은 그 주의
+원문이다(일일 digest 아님). 지문이 같으면 다시 만들지 않으므로 매일 밤 돌려도 주에 한 번 부른다.
+
 종료 코드: 0 정상 · 2 입력/설정 오류 · 3 일부 날짜 거절(출력 검사 탈락) · 4 다른 실행 중
 """
 
@@ -57,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="실제로 만든다(LLM 비용 발생)")
     ap.add_argument("--max-calls", type=int, default=batch.DEFAULT_MAX_CALLS)
     ap.add_argument("--backfill", action="store_true", help="소급 큐도 처리한다(--apply 와 함께)")
+    ap.add_argument(
+        "--weekly", action="store_true", help="끝난 최근 주의 주간 digest 도 만든다(--apply 와 함께)"
+    )
     ap.add_argument("--kind", choices=("nightly", "manual"), default="nightly", help="원장 종류")
     ap.add_argument("--actor", default="timer", help="원장에 남길 실행자")
     ap.add_argument("--json", action="store_true")
@@ -121,6 +127,16 @@ def main(argv: list[str] | None = None) -> int:
                             budget=budget, stats=stats,
                             allowed=set(batch.source_channels(conn, batch.ACTIVE_SCOPE)),
                         )
+                    left = args.max_calls - (stats.made + sum(stats.rejected.values()))
+                    if args.weekly and left > 0 and not stats.deferred_budget:
+                        from tybot import channel_week_digest as week
+
+                        stats = week.run_weekly(
+                            conn, archive, router, channels=channels,
+                            starts=[week.last_complete_week(batch.today_kst())],
+                            model=batch.DIGEST_MODEL, max_calls=left, budget=budget,
+                            stats=stats,
+                        )
                     if stats.deferred_budget:
                         outcome_state = "deferred_budget"
                 except Exception as exc:
@@ -156,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
             run = report["run"]
             print(
                 f"  만듦 {run['made']} · 거절 {run['rejected'] or 0} · "
+                f"주간 {run['weeks_made']} · "
                 f"상한으로 미룸 {run['skipped_over_cap']} · 예산 이월 {run['deferred_budget']} · "
                 f"비용 ${run['cost_usd']}"
             )

@@ -127,3 +127,17 @@ def test_the_menu_and_route_exist():
 
     app_tsx = (console_src_or_skip() / "App.tsx").read_text(encoding="utf-8")
     assert "'/manage/channel-digest'" in app_tsx and "<ChannelDigestPage" in app_tsx
+
+
+def test_partial_admins_only_see_their_own_workspace_rows(monkeypatch):
+    """부분 관리자에게 다른 워크스페이스의 채널 이름·수량을 보이지 않는다(B-107)."""
+    rows = [
+        {"workspace": "mgmt", "channelId": "C0PLAN0001", "channelName": "#기획"},
+        {"workspace": "tyit", "channelId": "C0ITOPS001", "channelName": "#전산"},
+    ]
+    monkeypatch.setattr(routes, "status", lambda conn, bot: [dict(r) for r in rows])
+    client, _, _ = _client(PART, monkeypatch=monkeypatch)
+    got = client.get("/api/channel-digest").json()["channels"]
+    assert [r["workspace"] for r in got] == ["tyit"]
+    client, _, _ = _client(ADMIN, monkeypatch=monkeypatch)
+    assert len(client.get("/api/channel-digest").json()["channels"]) == 2

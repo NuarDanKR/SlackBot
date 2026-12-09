@@ -152,3 +152,51 @@ COMMENT ON TABLE digest_run IS 'B-107 digest 실행 원장. 수량·토큰·비�
 COMMENT ON TABLE model_budget_ledger IS 'B-107 모델 비용 원장(날짜·풀·워크스페이스). 배치는 대화형 몫을 못 쓴다.';
 COMMENT ON TABLE model_budget_policy IS 'B-107 풀별 일일 상한. 행 없음 = 코드 기본값.';
 COMMENT ON TABLE digest_backfill_job IS 'B-107 소급 큐(채널×날짜). 최신 날짜부터, 상한 초과는 deferred_budget.';
+
+-- ---------------------------------------------------------------------------
+-- B-107 주간 digest. 입력은 일일 digest 가 아니라 **그 주의 원문 좌표**다(세대 상한 2,
+-- CLAUDE.md 원칙 1 조건 4). 한 행은 한 채널×한 주(월요일 시작, KST)만 묶는다.
+-- 저장은 덮어쓰지 않는다 — 지문이 바뀌면 새 행을 넣고 이전 행에 stale_at 을 찍는다.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS channel_week_digest (
+    id                 text PRIMARY KEY,
+    workspace          text NOT NULL,
+    channel_id         text NOT NULL,
+    week_start         date NOT NULL,                 -- 월요일(KST)
+    revision           text NOT NULL,                 -- 입력 지문(그 주 원문 파일·첨부 해시)
+    body               text NOT NULL,
+    terms              text[] NOT NULL DEFAULT '{}',
+    sections           jsonb NOT NULL DEFAULT '{}',   -- 항목마다 원문 좌표(refs)
+    source_files       jsonb NOT NULL,
+    source_attachments jsonb NOT NULL DEFAULT '[]',
+    model              text NOT NULL,
+    provider           text NOT NULL,
+    prompt_revision    text NOT NULL,
+    input_tokens       integer NOT NULL DEFAULT 0,
+    output_tokens      integer NOT NULL DEFAULT 0,
+    cost_usd           numeric(12, 6) NOT NULL DEFAULT 0,
+    stale_at           timestamptz,
+    stale_reason       text,
+    created_at         timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT channel_week_digest_once UNIQUE (workspace, channel_id, week_start, revision),
+    CONSTRAINT channel_week_digest_monday CHECK (extract(isodow FROM week_start) = 1),
+    CONSTRAINT channel_week_digest_body_len CHECK (char_length(body) BETWEEN 1 AND 2000),
+    CONSTRAINT channel_week_digest_terms_len CHECK (cardinality(terms) <= 40),
+    CONSTRAINT channel_week_digest_sections_shape CHECK (jsonb_typeof(sections) = 'object')
+);
+CREATE INDEX IF NOT EXISTS channel_week_digest_current
+    ON channel_week_digest (workspace, channel_id, week_start)
+    WHERE stale_at IS NULL;
+
+REVOKE ALL ON channel_week_digest FROM PUBLIC;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tybot_digest') THEN
+        EXECUTE 'GRANT SELECT, INSERT ON channel_week_digest TO tybot_digest';
+        EXECUTE 'GRANT UPDATE (stale_at, stale_reason) ON channel_week_digest TO tybot_digest';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
+        EXECUTE 'GRANT SELECT ON channel_week_digest TO tyslackai';
+    END IF;
+END $$;

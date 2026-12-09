@@ -262,20 +262,35 @@ def check_output(
     return Draft(body=body, terms=tuple(terms), sections=sections, dropped_items=tuple(dropped)), ""
 
 
-def generate(day_input: DayInput, router, *, model: str) -> Outcome:
-    """LLM 한 번 호출. 실패는 코드로 돌려준다 — 예외를 밖으로 던지지 않는다."""
+def generate(
+    day_input: DayInput,
+    router,
+    *,
+    model: str,
+    system: str = SYSTEM_PROMPT,
+    span: str = "하루",
+    max_chars: int | None = None,
+) -> Outcome:
+    """LLM 한 번 호출. 실패는 코드로 돌려준다 — 예외를 밖으로 던지지 않는다.
+
+    `system`·`span`·`max_chars` 는 주간 digest(`channel_week_digest`)가 같은 검사·좌표 경로를
+    쓰면서 프롬프트와 입력 상한만 바꾸려고 둔 것이다.
+    """
     from .gateway.base import Message, Sensitivity
 
-    rendered = render_input(day_input)
+    if max_chars is None:
+        rendered = render_input(day_input)
+    else:
+        rendered = render_input(day_input, max_chars=max_chars)
     if day_input.empty:
         return Outcome(code=REJECT_EMPTY)
     user = (
         f"<채널>{day_input.channel}</채널>\n<날짜>{day_input.day.isoformat()}</날짜>\n"
-        f"<하루>\n{rendered.text}\n</하루>"
+        f"<{span}>\n{rendered.text}\n</{span}>"
     )
     try:
         resp = router.complete(
-            [Message("system", SYSTEM_PROMPT), Message("user", user)],
+            [Message("system", system), Message("user", user)],
             model=model,
             sensitivity=Sensitivity.CONFIDENTIAL,
             max_tokens=MAX_OUTPUT_TOKENS,

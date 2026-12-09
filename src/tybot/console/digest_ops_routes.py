@@ -86,6 +86,67 @@ def _iso(value) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else None
 
 
+_DAY_STATUS_SQL = """SELECT m.workspace, m.channel_id,
+       count(d.id) FILTER (WHERE d.stale_at IS NULL) AS current,
+       count(d.id) FILTER (WHERE d.stale_at IS NOT NULL) AS stale,
+       max(d.day) FILTER (WHERE d.stale_at IS NULL) AS latest_day,
+       max(d.created_at) AS latest_created
+  FROM archive_channel_mode m
+  LEFT JOIN channel_day_digest d
+    ON d.workspace = m.workspace AND d.channel_id = m.channel_id
+ WHERE m.mode = 'active' {where}
+ GROUP BY m.workspace, m.channel_id
+ ORDER BY m.workspace, m.channel_id"""
+
+_WEEK_STATUS_SQL = """SELECT workspace, channel_id, max(week_start) AS latest_week,
+       count(*) AS weeks
+  FROM channel_week_digest
+ WHERE stale_at IS NULL {where}
+ GROUP BY workspace, channel_id"""
+
+
+def channel_status(conn, workspaces: list[str] | None) -> tuple[list[dict], str]:
+    """수집 중(active) 전 채널의 일일·주간 digest 현황. 본문은 싣지 않는다.
+
+    `workspaces` 가 `None` 이면 전체, 목록이면 그 워크스페이스만(부분 관리자).
+    주간 표가 아직 없는 설치(스키마 미적용)도 일일 현황은 보인다 — 오류 코드는 `weekError`.
+    """
+    where, params = "", ()
+    if workspaces is not None:
+        where, params = "AND m.workspace = ANY(%s)", (list(workspaces),)
+    with conn.cursor() as cur:
+        cur.execute(_DAY_STATUS_SQL.format(where=where), params)
+        days = cur.fetchall()
+    weeks: dict = {}
+    week_error = ""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                _WEEK_STATUS_SQL.format(where=where.replace("m.workspace", "workspace")), params
+            )
+            for r in cur.fetchall():
+                weeks[(r["workspace"], r["channel_id"])] = r
+    except Exception as exc:  # noqa: BLE001 - 주간 표가 없어도 일일은 보인다
+        conn.rollback()
+        week_error = type(exc).__name__
+    rows = []
+    for r in days:
+        w = weeks.get((r["workspace"], r["channel_id"])) or {}
+        rows.append(
+            {
+                "workspace": r["workspace"],
+                "channelId": r["channel_id"],
+                "current": int(r["current"] or 0),
+                "stale": int(r["stale"] or 0),
+                "latestDay": _iso(r["latest_day"]),
+                "latestCreated": _iso(r["latest_created"]),
+                "weeks": int(w.get("weeks") or 0),
+                "latestWeek": _iso(w.get("latest_week")),
+            }
+        )
+    return rows, week_error
+
+
 def scope(conn, body: RangeBody, user: ConsoleUser) -> list[tuple[str, str]]:
     """대상 채널. 수집 중(active)인 채널 안에서만, 관리자 권한 안에서만."""
     from .. import channel_digest_batch as batch
@@ -230,6 +291,18 @@ def build_router(
                 for r in rows
             ],
         }
+
+    @router.get("/api/digest/channels")
+    def channels(user: ConsoleUser = user_dependency) -> dict:
+        """수집 중 전 채널의 자동 요약 현황. 부분 관리자는 자기 워크스페이스만 본다."""
+        require_admin(user)
+        mine = None if user.all_workspaces else sorted(user.workspaces or ())
+        with open_db() as conn:
+            try:
+                rows, week_error = channel_status(conn, mine)
+            except Exception as exc:  # noqa: BLE001 - 스키마 미적용도 화면은 뜬다
+                return {"channels": [], "error": type(exc).__name__, "weekError": ""}
+        return {"channels": rows, "error": "", "weekError": week_error}
 
     @router.get("/api/digest/budget")
     def budget(user: ConsoleUser = user_dependency) -> dict:

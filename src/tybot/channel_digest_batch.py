@@ -170,10 +170,13 @@ class RunStats:
     cost_usd: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
+    #: 그중 주간 digest 수(B-107). `made` 에도 들어 있다.
+    weeks_made: int = 0
 
     def to_json(self) -> dict:
         return {
             "made": self.made,
+            "weeks_made": self.weeks_made,
             "unchanged": self.unchanged,
             "rejected": dict(self.rejected),
             "dropped_items": dict(self.dropped_items),
