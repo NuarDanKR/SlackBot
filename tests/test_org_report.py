@@ -111,7 +111,8 @@ def test_targets_are_position_based_and_need_a_slack_mapping():
     assert [(t.org_code, len(t.recipients)) for t in got] == [("ABB110", 1), ("ABB100", 1)]
     sql, params = conn.log[0]
     assert "e.position = %s" in sql and "JOIN user_identity i" in sql
-    assert params == ("공통", ["team", "hq"])
+    assert params == ("공통", ["team", "hq"], "TY")
+    assert "o.company_code = %s" in sql
 
 
 def test_channels_map_to_orgs_by_name_and_unknown_names_are_left_out(monkeypatch):
@@ -522,3 +523,11 @@ def test_every_stored_field_is_escaped_not_only_the_item_text():
     text = rep.render("기획", "daily", DAY, [block])
     assert "<!channel>" not in text and "<!here>" not in text
     assert "[&lt;!channel&gt;]" in text and "(📄&lt;!here&gt;)" in text
+
+
+def test_org_scope_never_crosses_into_a_subsidiary():
+    """계열사 조직이 태영 본부 밑에 매달려 있어도 그 채널은 본부 보고에 묶이지 않는다."""
+    conn = _Conn({"WITH RECURSIVE tree": [{"code": "abb100"}]})
+    assert rep.org_scope(conn, "ABB100") == {"ABB100"}
+    sql, params = conn.log[0]
+    assert params == ("ABB100", "TY", "TY") and sql.count("company_code = %s") == 2

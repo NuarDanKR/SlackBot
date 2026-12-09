@@ -1649,8 +1649,8 @@ digest revision 당 1회 생성, 전달은 `org_report_delivery`(채널별 독�
 채널 블록을 거르고(못 읽으면 보내지 않고 재시도, 볼 블록 0 이면 `empty`), 항목은 원문 날짜, 블록은
 조직 이름 출처를 단다. 같은 기간을 이미 받은 사람에게는 다시 넣지 않는다. 콘솔(전체 관리자만)
 `GET/PUT /api/org-reports/policy[/{kind}]` · `GET /api/org-reports`(수량만) · `GET /api/org-reports/targets`.
-**판단 대기:** 「본사」 판정 — 지금은 오너 결정대로 `kind IN (team, hq)` 전부(계열사 조직 포함 가능).
-계열사를 빼야 하면 `company_code` 조건을 더한다. 관점 profile(CEO·CFO)·이메일·콘솔 재전송은 다음.
+**「본사」 판정(2026-12-09 오너 결정):** `kind IN (team, hq)` 이면서 `company_code = 'TY'` 만. 계열사·SPC 조직은 대상도, 하위 범위도 아니다(`orgsearch.OWN_COMPANY_CODE` 공유).
+관점 profile(CEO·CFO)·이메일·콘솔 재전송은 다음.
 
 ## B-101
 ### 비용 가드가 끈 Vision 무료 카탈로그를 콘솔에서 재검증(다시 켜기)

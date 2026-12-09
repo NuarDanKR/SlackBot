@@ -36,6 +36,10 @@ from pathlib import Path
 
 from .channel_digest import KST
 
+# 보고는 태영건설 조직에만 간다(2026-12-09 오너 결정 — 계열사·SPC 제외). 회사 코드는
+# 조직 선택과 같은 상수를 쓴다 — 두 곳이 갈리면 「우리 조직」 이 둘이 된다.
+from .orgsearch import OWN_COMPANY_CODE
+
 logger = logging.getLogger("tybot.org_report")
 
 KINDS = ("daily", "weekly")
@@ -82,13 +86,14 @@ _TARGETS_SQL = """SELECT o.code, o.name, o.kind, e.emp_no, i.workspace, i.slack_
   FROM org_unit o
   JOIN employee e ON e.org_code = o.code AND e.active AND e.position = %s
   JOIN user_identity i ON i.emp_no = e.emp_no
- WHERE o.active AND o.kind = ANY(%s)
+ WHERE o.active AND o.kind = ANY(%s) AND o.company_code = %s
  ORDER BY o.code, e.emp_no, i.workspace"""
 
 _SCOPE_SQL = """WITH RECURSIVE tree(code) AS (
-    SELECT code FROM org_unit WHERE code = %s AND active
+    SELECT code FROM org_unit WHERE code = %s AND active AND company_code = %s
     UNION
-    SELECT o.code FROM org_unit o JOIN tree t ON o.parent_code = t.code WHERE o.active
+    SELECT o.code FROM org_unit o JOIN tree t ON o.parent_code = t.code
+     WHERE o.active AND o.company_code = %s
 )
 SELECT code FROM tree"""
 
@@ -96,7 +101,7 @@ SELECT code FROM tree"""
 def targets(conn) -> list[Target]:
     """보고를 받을 조직과 조직장. Slack 매핑이 없는 조직장은 보낼 곳이 없어 빠진다."""
     with conn.cursor() as cur:
-        cur.execute(_TARGETS_SQL, (MANAGER_POSITION, list(TARGET_KINDS)))
+        cur.execute(_TARGETS_SQL, (MANAGER_POSITION, list(TARGET_KINDS), OWN_COMPANY_CODE))
         rows = cur.fetchall()
     out: dict[str, Target] = {}
     for r in rows:
@@ -110,7 +115,7 @@ def targets(conn) -> list[Target]:
 def org_scope(conn, org_code: str) -> set[str]:
     """그 조직과 하위 조직 코드(대문자). 본부 보고는 소속 팀 채널까지 묶는다."""
     with conn.cursor() as cur:
-        cur.execute(_SCOPE_SQL, (org_code,))
+        cur.execute(_SCOPE_SQL, (org_code, OWN_COMPANY_CODE, OWN_COMPANY_CODE))
         return {str(r["code"]).upper() for r in cur.fetchall()}
 
 
