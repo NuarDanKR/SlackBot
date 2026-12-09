@@ -60,6 +60,8 @@ ALLOWED_UNITS = {
     "deploy/tybot-image-description@.timer": "이미지 설명(워크스페이스별 공유 잡)",
     "deploy/tybot-index.service": SHARED,
     "deploy/tybot-index.timer": SHARED,
+    "deploy/tybot-org-report.service": SHARED,
+    "deploy/tybot-org-report.timer": SHARED,
     "deploy/tybot-schedule-dm.service": SHARED,
     "deploy/tybot-schedule-dm.timer": SHARED,
     "deploy/tybot-schedule-reconcile.service": SHARED,

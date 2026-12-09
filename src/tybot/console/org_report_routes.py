@@ -1,0 +1,210 @@
+"""콘솔 「조직장 보고」 API (B-109).
+
+CLAUDE.md 「운영 기능은 콘솔에」 — 보고 일정을 켜고 끄는 자리가 서버 SQL 뿐이면 아무도
+못 켠다. 그래서 정책(켜짐·시각·요일)은 여기서 바꾼다. 타이머는 정책을 읽기만 한다.
+
+- 정책 기본값은 꺼짐. 켜기·끄기·시각 변경은 **전체 워크스페이스 관리자만**, 사유와 함께
+  감사 기록에 남는다
+- 현황은 **수량만** 보인다(조직 코드·채널 수·항목 수·전달 상태). 보고 본문·받는 사람 이름은
+  나가지 않는다 — 본문은 받는 사람마다 권한으로 걸러 DM 으로만 간다
+- 조직 보고는 전 워크스페이스를 가로지르므로 조회도 전체 관리자만이다
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Callable
+from datetime import time
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from .auth import ConsoleUser
+
+logger = logging.getLogger(__name__)
+
+
+class PolicyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    localTime: time
+    weekday: int | None = Field(default=None, ge=1, le=7)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+def _master():
+    import psycopg
+
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        raise HTTPException(status_code=503, detail="DATABASE_URL 이 없습니다.")
+    try:
+        return psycopg.connect(url, row_factory=psycopg.rows.dict_row)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="DB 에 접속하지 못했습니다.") from None
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else None
+
+
+_REPORTS_SQL = """SELECT r.id, r.org_code, r.kind, r.period_start, r.channel_count, r.item_count,
+       r.created_at,
+       count(d.id) FILTER (WHERE d.status = 'sent') AS sent,
+       count(d.id) FILTER (WHERE d.status = 'queued') AS queued,
+       count(d.id) FILTER (WHERE d.status = 'empty') AS empty,
+       count(d.id) FILTER (WHERE d.status = 'failed') AS failed
+  FROM org_report r
+  LEFT JOIN org_report_delivery d ON d.report_id = r.id
+ GROUP BY r.id
+ ORDER BY r.period_start DESC, r.org_code
+ LIMIT 200"""
+
+
+def build_router(
+    *,
+    current_user: Callable,
+    require_admin: Callable[[ConsoleUser], None],
+    check_write_request: Callable[[Request], None],
+    audit_event: Callable[..., None],
+    connect: Callable | None = None,
+) -> APIRouter:
+    router = APIRouter()
+    user_dependency = Depends(current_user)
+    open_db = connect or _master
+
+    def _full_admin(user: ConsoleUser) -> None:
+        require_admin(user)
+        if not user.all_workspaces:
+            raise HTTPException(
+                status_code=403, detail="전체 워크스페이스 관리자만 볼 수 있습니다."
+            )
+
+    @router.get("/api/org-reports/policy")
+    def get_policy(user: ConsoleUser = user_dependency) -> dict:
+        _full_admin(user)
+        with open_db() as conn, conn.cursor() as cur:
+            try:
+                cur.execute(
+                    "SELECT kind, enabled, local_time, weekday, updated_by, reason, updated_at"
+                    " FROM report_policy ORDER BY kind"
+                )
+                rows = cur.fetchall()
+            except Exception as exc:  # noqa: BLE001 - 스키마 미적용도 화면은 뜬다
+                return {"policies": [], "error": type(exc).__name__}
+        return {
+            "error": "",
+            "policies": [
+                {
+                    "kind": r["kind"],
+                    "enabled": bool(r["enabled"]),
+                    "localTime": r["local_time"].strftime("%H:%M"),
+                    "weekday": r["weekday"],
+                    "updatedBy": r["updated_by"],
+                    "reason": r["reason"],
+                    "updatedAt": _iso(r["updated_at"]),
+                }
+                for r in rows
+            ],
+        }
+
+    @router.put("/api/org-reports/policy/{kind}")
+    def put_policy(
+        kind: str, body: PolicyBody, request: Request, user: ConsoleUser = user_dependency
+    ) -> dict:
+        _full_admin(user)
+        check_write_request(request)
+        if kind not in ("daily", "weekly"):
+            raise HTTPException(status_code=404, detail="없는 보고 종류입니다.")
+        if kind == "weekly" and body.weekday is None:
+            raise HTTPException(status_code=422, detail="주간 보고는 요일이 필요합니다.")
+        weekday = body.weekday if kind == "weekly" else None
+        with open_db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE report_policy SET enabled = %s, local_time = %s, weekday = %s,"
+                " updated_by = %s, reason = %s, updated_at = now() WHERE kind = %s",
+                (body.enabled, body.localTime, weekday, user.email, body.reason, kind),
+            )
+            conn.commit()
+        try:
+            audit_event(
+                actor=user.email,
+                category="operations",
+                action="org_report_policy",
+                target_type="org_report",
+                target_id=kind,
+                outcome="succeeded",
+                metadata={
+                    "enabled": body.enabled,
+                    "localTime": body.localTime.strftime("%H:%M"),
+                    "weekday": weekday,
+                    "reason": body.reason[:500],
+                },
+            )
+        except Exception:  # noqa: BLE001 - 감사 실패가 변경을 되돌리지는 못한다
+            logger.warning("조직장 보고 정책 감사 기록 실패 kind=%s", kind)
+        return {
+            "kind": kind,
+            "enabled": body.enabled,
+            "localTime": body.localTime.strftime("%H:%M"),
+            "weekday": weekday,
+        }
+
+    @router.get("/api/org-reports")
+    def reports(user: ConsoleUser = user_dependency) -> dict:
+        """최근 보고와 전달 상태 수량. 본문·받는 사람은 싣지 않는다."""
+        _full_admin(user)
+        with open_db() as conn, conn.cursor() as cur:
+            try:
+                cur.execute(_REPORTS_SQL)
+                rows = cur.fetchall()
+            except Exception as exc:  # noqa: BLE001
+                return {"reports": [], "error": type(exc).__name__}
+        return {
+            "error": "",
+            "reports": [
+                {
+                    "id": r["id"],
+                    "orgCode": r["org_code"],
+                    "kind": r["kind"],
+                    "periodStart": _iso(r["period_start"]),
+                    "channels": int(r["channel_count"]),
+                    "items": int(r["item_count"]),
+                    "createdAt": _iso(r["created_at"]),
+                    "deliveries": {
+                        "sent": int(r["sent"] or 0),
+                        "queued": int(r["queued"] or 0),
+                        "empty": int(r["empty"] or 0),
+                        "failed": int(r["failed"] or 0),
+                    },
+                }
+                for r in rows
+            ],
+        }
+
+    @router.get("/api/org-reports/targets")
+    def target_summary(user: ConsoleUser = user_dependency) -> dict:
+        """보낼 수 있는 조직 수와 조직장 매핑 상태. 이름은 싣지 않는다."""
+        _full_admin(user)
+        from .. import org_report
+
+        with open_db() as conn:
+            try:
+                found = org_report.targets(conn)
+            except Exception as exc:  # noqa: BLE001
+                return {"orgs": 0, "recipients": 0, "error": type(exc).__name__}
+        return {
+            "error": "",
+            "orgs": len(found),
+            "recipients": sum(len(t.recipients) for t in found),
+            "byKind": {
+                kind: sum(1 for t in found if t.kind == kind) for kind in org_report.TARGET_KINDS
+            },
+        }
+
+    return router
+
+
+__all__ = ["PolicyBody", "build_router"]

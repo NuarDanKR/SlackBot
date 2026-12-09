@@ -1,0 +1,442 @@
+"""B-109 조직장 자동 보고.
+
+거는 것:
+- 조직장은 `position='공통'` + Slack 매핑이 있는 사람만(이름·직급 추정 금지)
+- 보고는 digest 항목을 채널 블록으로 묶을 뿐 — 모델을 부르지 않는다(세대 상한)
+- 받는 사람의 **현재 멤버십**으로 채널 블록을 거른다. 멤버십을 못 읽으면 보내지 않는다
+- 좌표 없는 항목은 싣지 않는다 · 출처는 조직 이름 + 원문 날짜 · 개인정보는 가린다
+- 정책 기본값은 꺼짐
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, time
+from pathlib import Path
+
+from tybot import org_report as rep
+from tybot.channel_digest import KST
+
+ROOT = Path(__file__).resolve().parents[1]
+DAY = date(2026, 11, 10)
+
+
+def _ref(day: str = "2026-11-10") -> dict:
+    return {
+        "kind": "archive_line",
+        "workspace": "mgmt",
+        "channel_id": "C1",
+        "document_path": f"workspaces/mgmt/channels/C1__x/raw/{day}.md",
+        "line_no": 3,
+        "source_ts": "10:00",
+        "content_hash": "a" * 64,
+    }
+
+
+class _Cur:
+    def __init__(self, conn):
+        self.conn, self.rows, self.rowcount = conn, [], 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=()):
+        flat = " ".join(sql.split())
+        self.conn.log.append((flat, params))
+        self.rows = []
+        for key, rows in self.conn.answers.items():
+            if key in flat:
+                self.rows = rows(params) if callable(rows) else rows
+                break
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+class _Conn:
+    def __init__(self, answers=None):
+        self.answers, self.log, self.commits = answers or {}, [], 0
+
+    def cursor(self):
+        return _Cur(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+
+# --- 대상 -----------------------------------------------------------------------
+
+
+def test_targets_are_position_based_and_need_a_slack_mapping():
+    conn = _Conn(
+        {
+            "FROM org_unit o JOIN employee e": [
+                {
+                    "code": "ABB110",
+                    "name": "기획",
+                    "kind": "team",
+                    "emp_no": "1",
+                    "workspace": "mgmt",
+                    "slack_user": "U1",
+                },
+                {
+                    "code": "ABB110",
+                    "name": "기획",
+                    "kind": "team",
+                    "emp_no": "1",
+                    "workspace": "mgmt",
+                    "slack_user": "U1",
+                },
+                {
+                    "code": "ABB100",
+                    "name": "경영",
+                    "kind": "hq",
+                    "emp_no": "2",
+                    "workspace": "mgmt",
+                    "slack_user": "U2",
+                },
+            ]
+        }
+    )
+    got = rep.targets(conn)
+    assert [(t.org_code, len(t.recipients)) for t in got] == [("ABB110", 1), ("ABB100", 1)]
+    sql, params = conn.log[0]
+    assert "e.position = %s" in sql and "JOIN user_identity i" in sql
+    assert params == ("공통", ["team", "hq"])
+
+
+def test_channels_map_to_orgs_by_name_and_unknown_names_are_left_out(monkeypatch):
+    names = {"C1": "#팀-기획_abb110-경영계획수립", "C2": "아무이름"}
+    monkeypatch.setattr(rep, "channel_name", lambda root, ws, ch: names[ch])
+    got = rep.org_channels(None, "/a", [("mgmt", "C1"), ("mgmt", "C2")])
+    assert [(c.channel_id, c.org_code) for c in got] == [("C1", "ABB110")]
+    assert got[0].label.startswith("[기획")
+
+
+# --- 묶기 -----------------------------------------------------------------------
+
+
+CH1 = rep.OrgChannel("mgmt", "C1", "#팀-기획_abb110-경영계획수립", "ABB110")
+CH2 = rep.OrgChannel("mgmt", "C2", "#팀-기획_abb110-인사", "ABB110")
+
+
+def _rows(_params):
+    return [
+        {
+            "id": "d1",
+            "workspace": "mgmt",
+            "channel_id": "C1",
+            "sections": {
+                "figures": [{"text": "기성금 3억 청구 완료", "refs": [_ref()]}],
+                "issues": [{"text": "좌표 없는 항목", "refs": []}],
+            },
+        },
+        {
+            "id": "d2",
+            "workspace": "mgmt",
+            "channel_id": "C2",
+            "sections": {"important": [{"text": "인사 발령 공지", "refs": [_ref("2026-11-10")]}]},
+        },
+    ]
+
+
+def test_blocks_carry_only_coordinated_items_with_their_source_day():
+    conn = _Conn({"FROM channel_day_digest": _rows})
+    blocks, used = rep.assemble(conn, "daily", DAY, [CH1, CH2])
+    assert used == ["d1", "d2"]
+    first = blocks[0]
+    assert first["channelId"] == "C1" and first["label"].startswith("[기획")
+    assert [i["text"] for i in first["items"]] == ["기성금 3억 청구 완료"]
+    assert first["items"][0]["day"] == "2026-11-10"
+    assert "stale_at IS NULL" in conn.log[0][0]
+
+
+def test_weekly_reads_the_week_table():
+    conn = _Conn({"FROM channel_week_digest": _rows})
+    rep.assemble(conn, "weekly", date(2026, 11, 9), [CH1])
+    assert "FROM channel_week_digest" in conn.log[0][0]
+
+
+def test_the_report_never_calls_a_model():
+    src = (ROOT / "src/tybot/org_report.py").read_text(encoding="utf-8")
+    for word in ("router", "gateway", "complete("):
+        assert word not in src
+
+
+# --- 받는 사람 권한 --------------------------------------------------------------
+
+
+BLOCKS = [
+    {
+        "workspace": "mgmt",
+        "channelId": "C1",
+        "label": "[기획팀]경영계획수립",
+        "items": [
+            {
+                "title": "금액·수치",
+                "text": "기성금 3억 청구 완료 010-1234-5678",
+                "day": "2026-11-10",
+            }
+        ],
+    },
+    {
+        "workspace": "mgmt",
+        "channelId": "C2",
+        "label": "[기획팀]인사",
+        "items": [{"title": "중요사항", "text": "인사 발령 공지", "day": "2026-11-10"}],
+    },
+    {
+        "workspace": "other",
+        "channelId": "C9",
+        "label": "[타사]비밀",
+        "items": [{"title": "중요사항", "text": "다른 워크스페이스", "day": "2026-11-10"}],
+    },
+]
+
+
+def test_only_channels_the_recipient_belongs_to_survive():
+    got = rep.visible_blocks(BLOCKS, "mgmt", {"C1", "C9"})
+    assert [b["channelId"] for b in got] == ["C1"]
+
+
+def test_render_cites_the_org_and_day_and_masks_personal_numbers():
+    text = rep.render("기획", "daily", DAY, BLOCKS[:1])
+    assert "기획 일일 보고 · 2026-11-10" in text
+    assert "출처: [기획팀]경영계획수립, 📄채널 기록(2026-11-10)" in text
+    assert "(📄2026-11-10)" in text
+    assert "1234-5678" not in text
+
+
+class _Slack:
+    def __init__(self, member=None, fail=None):
+        self.member, self.fail, self.posted = member, fail, []
+
+    def users_conversations(self, **kw):
+        if self.member is None:
+            raise RuntimeError("boom")
+        return {"channels": [{"id": c} for c in self.member], "response_metadata": {}}
+
+    def conversations_open(self, users):
+        return {"channel": {"id": "D1"}}
+
+    def chat_postMessage(self, channel, text, **kw):
+        if self.fail:
+            err = RuntimeError("slack")
+            err.response = {"error": self.fail}
+            raise err
+        self.posted.append(text)
+
+
+def _due():
+    return [
+        {
+            "id": 7,
+            "workspace": "mgmt",
+            "slack_user": "U1",
+            "attempts": 0,
+            "org_code": "ABB110",
+            "kind": "daily",
+            "period_start": DAY,
+            "blocks": BLOCKS,
+            "org_name": "기획",
+        }
+    ]
+
+
+NOW = datetime(2026, 11, 11, 17, 5, tzinfo=KST)
+
+
+def _send(slack):
+    conn = _Conn({"FROM org_report_delivery d JOIN org_report r": lambda p: _due()})
+    stats = rep.send_due(conn, {"mgmt": slack}, now=NOW)
+    mark = next(p for s, p in conn.log if s.startswith("UPDATE org_report_delivery"))
+    return stats, mark
+
+
+def test_a_recipient_sees_only_their_channels():
+    slack = _Slack(member={"C1"})
+    stats, mark = _send(slack)
+    assert stats.sent == 1 and mark[0] == "sent" and mark[2] == 1
+    (text,) = slack.posted
+    assert "기성금" in text and "인사 발령" not in text and "다른 워크스페이스" not in text
+
+
+def test_unreadable_membership_sends_nothing_and_retries():
+    slack = _Slack(member=None)
+    stats, mark = _send(slack)
+    assert slack.posted == [] and stats.retried == 1
+    assert mark[0] == "queued" and mark[1] == "membership_unreadable"
+
+
+def test_no_visible_channel_is_empty_not_sent():
+    slack = _Slack(member={"C7"})
+    stats, mark = _send(slack)
+    assert slack.posted == [] and stats.empty == 1 and mark[0] == "empty"
+
+
+def test_a_permanent_slack_error_fails_without_retry():
+    stats, mark = _send(_Slack(member={"C1"}, fail="user_not_found"))
+    assert stats.failed == 1 and mark[0] == "failed" and mark[1] == "user_not_found"
+
+
+def test_a_missing_workspace_client_fails_closed():
+    conn = _Conn({"FROM org_report_delivery d JOIN org_report r": lambda p: _due()})
+    stats = rep.send_due(conn, {}, now=NOW)
+    assert stats.failed == 1
+
+
+# --- 계획 · 일정 ------------------------------------------------------------------
+
+
+def test_plan_queues_each_manager_once_per_period(monkeypatch):
+    monkeypatch.setattr(rep, "org_channels", lambda conn, root, active: [CH1])
+    monkeypatch.setattr(
+        rep,
+        "targets",
+        lambda conn: [
+            rep.Target(
+                "ABB110",
+                "기획",
+                "team",
+                [rep.Recipient("1", "mgmt", "U1"), rep.Recipient("2", "mgmt", "U2")],
+            )
+        ],
+    )
+    already = {"2"}
+    conn = _Conn(
+        {
+            "WITH RECURSIVE tree": [{"code": "abb110"}],
+            "FROM channel_day_digest": _rows,
+            "SELECT 1 FROM org_report_delivery": lambda p: [{"x": 1}] if p[3] in already else [],
+        }
+    )
+    stats = rep.plan(conn, "/a", "daily", DAY, active=[("mgmt", "C1")])
+    inserts = [p for s, p in conn.log if s.startswith("INSERT INTO org_report_delivery")]
+    assert [p[1] for p in inserts] == ["1"]
+    report = next(p for s, p in conn.log if s.startswith("INSERT INTO org_report "))
+    assert json.loads(report[5])[0]["channelId"] == "C1"
+    assert stats.reports == 1 and conn.commits == 1
+
+
+def test_due_kinds_follow_the_policy():
+    policy = {
+        "daily": {"enabled": True, "local_time": time(17, 0), "weekday": None},
+        "weekly": {"enabled": True, "local_time": time(7, 30), "weekday": 1},
+    }
+    monday_morning = datetime(2026, 11, 16, 7, 45, tzinfo=KST)
+    assert rep.due_kinds(policy, monday_morning) == ["weekly"]
+    assert rep.due_kinds(policy, datetime(2026, 11, 17, 17, 1, tzinfo=KST)) == ["daily"]
+    assert rep.due_kinds(policy, datetime(2026, 11, 17, 16, 59, tzinfo=KST)) == []
+    policy["daily"]["enabled"] = False
+    assert rep.due_kinds(policy, datetime(2026, 11, 17, 18, 0, tzinfo=KST)) == []
+
+
+def test_periods():
+    assert rep.period_of("daily", date(2026, 11, 11)) == DAY
+    assert rep.period_of("weekly", date(2026, 11, 16)) == date(2026, 11, 9)
+
+
+def test_schema_defaults_off_and_applies_after_the_digest_tables():
+    sql = (ROOT / "deploy/sql/org_report_schema.sql").read_text(encoding="utf-8")
+    assert "('daily', false, '17:00', NULL), ('weekly', false, '07:30', 1)" in sql
+    assert (
+        "CONSTRAINT org_report_delivery_once UNIQUE (report_id, channel, recipient_emp_no)" in sql
+    )
+    apply = (ROOT / "deploy/apply-schema.sh").read_text(encoding="utf-8")
+    assert apply.index("org_report_schema.sql") > apply.index("auto_digest_schema.sql")
+
+
+# --- 콘솔 -----------------------------------------------------------------------
+
+
+def _console(monkeypatch, rows=None):
+    from contextlib import contextmanager
+
+    from tybot.console import app as console_app
+    from tybot.console import org_report_routes as routes
+
+    conn = _Conn({"FROM report_policy": rows or [], "FROM org_report r": rows or []})
+
+    @contextmanager
+    def connect():
+        yield conn
+
+    audits = []
+    router = routes.build_router(
+        current_user=console_app.current_user,
+        require_admin=console_app._require_admin,
+        check_write_request=lambda request: None,
+        audit_event=lambda **kw: audits.append(kw),
+        connect=connect,
+    )
+    endpoints = {(next(iter(r.methods)), r.path): r.endpoint for r in router.routes}
+    return endpoints, conn, audits
+
+
+def _admin(all_workspaces=True):
+    from tybot.console.auth import ConsoleUser
+
+    return ConsoleUser(
+        email="owner@example.com", name="운영자", role="admin",
+        workspaces=frozenset({"mgmt"}), all_workspaces=all_workspaces,
+    )
+
+
+def test_partial_admins_cannot_see_or_change_org_reports(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from tybot.console.org_report_routes import PolicyBody
+
+    endpoints, _, _ = _console(monkeypatch)
+    for path in ("/api/org-reports/policy", "/api/org-reports", "/api/org-reports/targets"):
+        with pytest.raises(HTTPException) as caught:
+            endpoints[("GET", path)](user=_admin(False))
+        assert caught.value.status_code == 403
+    with pytest.raises(HTTPException) as caught:
+        endpoints[("PUT", "/api/org-reports/policy/{kind}")](
+            kind="daily", body=PolicyBody(enabled=True, localTime=time(17), reason="r"),
+            request=None, user=_admin(False),
+        )
+    assert caught.value.status_code == 403
+
+
+def test_turning_a_report_on_is_audited_and_weekly_needs_a_weekday(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from tybot.console.org_report_routes import PolicyBody
+
+    endpoints, conn, audits = _console(monkeypatch)
+    put = endpoints[("PUT", "/api/org-reports/policy/{kind}")]
+    got = put(kind="daily", body=PolicyBody(enabled=True, localTime=time(17), weekday=3, reason="시작"),
+              request=None, user=_admin())
+    assert got == {"kind": "daily", "enabled": True, "localTime": "17:00", "weekday": None}
+    assert audits[0]["action"] == "org_report_policy" and audits[0]["metadata"]["reason"] == "시작"
+    update = next(p for s, p in conn.log if s.startswith("UPDATE report_policy"))
+    assert update[-1] == "daily" and update[3] == "owner@example.com"
+    with pytest.raises(HTTPException) as caught:
+        put(kind="weekly", body=PolicyBody(enabled=True, localTime=time(7, 30), reason="r"),
+            request=None, user=_admin())
+    assert caught.value.status_code == 422
+
+
+def test_the_report_list_carries_counts_not_bodies(monkeypatch):
+    row = {
+        "id": "r1", "org_code": "ABB110", "kind": "daily", "period_start": DAY,
+        "channel_count": 2, "item_count": 5, "created_at": None,
+        "sent": 1, "queued": 0, "empty": 1, "failed": 0,
+    }
+    endpoints, conn, _ = _console(monkeypatch, rows=[row])
+    got = endpoints[("GET", "/api/org-reports")](user=_admin())
+    assert got["reports"][0]["deliveries"] == {"sent": 1, "queued": 0, "empty": 1, "failed": 0}
+    assert "blocks" not in conn.log[0][0]

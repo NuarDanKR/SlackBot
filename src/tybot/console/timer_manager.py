@@ -38,6 +38,13 @@ TIMERS = {
         "default": "fixed-30m",
         "presets": {},
     },
+    "tybot-org-report.timer": {
+        "label": "조직장 자동 보고",
+        "description": "5분마다 보고 정책(콘솔 「자동 요약」)을 보고, 켜진 일일·주간 보고를 "
+        "조직장에게 DM 으로 보냅니다. 정책이 꺼져 있으면 아무것도 보내지 않습니다.",
+        "default": "fixed-5m",
+        "presets": {},
+    },
     "tybot-schedule-dm.timer": {
         "label": "일정 DM 알림",
         "description": "예정된 일정을 10분·30분 전에 개인 DM으로 알립니다.",
@@ -72,6 +79,7 @@ TIMERS = {
 #: 바꿀 수 없는 주기의 표시 이름
 FIXED_LABELS = {
     "fixed-1m": "매분(고정)",
+    "fixed-5m": "5분마다(고정)",
     "fixed-30m": "30분마다(고정)",
     "fixed-twice-daily": "매일 07:10·12:40(고정)",
 }

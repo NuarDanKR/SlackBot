@@ -13,6 +13,7 @@ UNITS=(
   tybot-file-audit.timer
   tybot-schedule-dm.timer
   tybot-index.timer
+  tybot-org-report.timer
   tybot-schedule-reconcile.timer
   tybot-schedule-sync.timer
   tybot-tidy.timer

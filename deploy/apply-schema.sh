@@ -74,6 +74,7 @@ FILES=(
   bot_source_schema.sql       # 봇 근거 채널(채널 ID 단위)
   channel_day_digest_schema.sql  # B-93 채널×일 검색 길잡이. 근거 아님, Master 읽기 전용. bot_source 뒤
   auto_digest_schema.sql      # B-107 자동 digest. channel_day_digest·archive_channel_mode 뒤
+  org_report_schema.sql       # B-109 조직장 보고. auto_digest 뒤(digest 항목을 묶는다)
   user_memory_schema.sql      # B-91 사용자별 구조화 피드백 기억
   fact_correction_schema.sql  # 사람이 남긴 사실 정정. 원문 권한자에게 정정자와 함께 표시
   vipbot_access_schema.sql    # VIPBot 전용 권한·근거 읽기 창구

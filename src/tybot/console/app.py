@@ -3626,6 +3626,18 @@ app.include_router(
     )
 )
 
+# B-109: 조직장 자동 보고 — 정책(켜짐·시각)과 전달 현황. 전체 관리자만.
+from . import org_report_routes  # noqa: E402
+
+app.include_router(
+    org_report_routes.build_router(
+        current_user=current_user,
+        require_admin=_require_admin,
+        check_write_request=_check_write_request,
+        audit_event=_audit_event,
+    )
+)
+
 # B-105 2단계: 봇 profile 판 원장·적용·되돌리기·런타임 반영 상태. 쓰기는 전체 관리자만.
 from . import bot_profile_routes  # noqa: E402
 

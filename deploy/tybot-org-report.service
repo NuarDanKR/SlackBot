@@ -1,0 +1,26 @@
+[Unit]
+Description=TYBot 조직장 자동 보고 (정책이 켜진 것만 계획 + 발송)
+Documentation=file:///opt/tybot/docs/design/shared-runtime-auto-digest.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tybot
+Group=tybot
+WorkingDirectory=/opt/tybot
+Environment=TYBOT_ENV_FILE=/etc/tybot/tybot.env
+# 일정 정본은 DB report_policy 다. 기본은 꺼져 있어 켜기 전에는 아무것도 보내지 않는다.
+ExecStart=/opt/tybot/.venv/bin/python -m tybot.org_report
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tybot-org-report
+TimeoutStartSec=600
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/tybot
+
+[Install]
+WantedBy=multi-user.target

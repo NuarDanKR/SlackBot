@@ -1,0 +1,10 @@
+[Unit]
+Description=TYBot 조직장 자동 보고 주기 실행
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
