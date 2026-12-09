@@ -205,6 +205,11 @@ def build_router(
             str(min(body.maxCalls, counted["calls"])),
             "--bot",
             bot,
+            # B-107: 실행 원장(digest_run)에 콘솔 실행으로 남긴다.
+            "--kind",
+            "manual",
+            "--actor",
+            user.email,
         ]
         for _, channel_id in picked:
             args += ["--channel", channel_id]

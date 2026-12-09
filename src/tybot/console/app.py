@@ -3614,6 +3614,18 @@ conversion_policy_router = conversion_policy_routes.build_router(
 )
 app.include_router(conversion_policy_router)
 
+# B-107 2단계: 자동 요약 실행 이력·예산 풀·소급 큐. 소급은 견적 → 큐에 넣기, 실행은 밤 타이머.
+from . import digest_ops_routes  # noqa: E402
+
+app.include_router(
+    digest_ops_routes.build_router(
+        current_user=current_user,
+        require_admin=_require_admin,
+        check_write_request=_check_write_request,
+        audit_event=_audit_event,
+    )
+)
+
 # B-105 2단계: 봇 profile 판 원장·적용·되돌리기·런타임 반영 상태. 쓰기는 전체 관리자만.
 from . import bot_profile_routes  # noqa: E402
 

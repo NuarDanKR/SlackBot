@@ -51,3 +51,104 @@ BEGIN
         EXECUTE 'GRANT SELECT (workspace, channel_id, mode) ON archive_channel_mode TO tybot_digest';
     END IF;
 END $$;
+
+-- ---------------------------------------------------------------------------
+-- 실행 원장 · 예산 원장 · 소급 큐 (B-107 2단계)
+-- ---------------------------------------------------------------------------
+
+-- 실행 한 번 = 한 행. 무엇을 몇 개 만들고 얼마를 썼나. 본문은 담지 않는다.
+CREATE TABLE IF NOT EXISTS digest_run (
+    id               bigserial PRIMARY KEY,
+    kind             text NOT NULL CHECK (kind IN ('nightly', 'backfill', 'manual')),
+    actor            text NOT NULL CHECK (actor <> ''),
+    since_day        date,
+    until_day        date,
+    channels         integer NOT NULL DEFAULT 0 CHECK (channels >= 0),
+    planned_calls    integer NOT NULL DEFAULT 0 CHECK (planned_calls >= 0),
+    made             integer NOT NULL DEFAULT 0 CHECK (made >= 0),
+    unchanged        integer NOT NULL DEFAULT 0 CHECK (unchanged >= 0),
+    rejected         jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(rejected) = 'object'),
+    dropped_items    jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(dropped_items) = 'object'),
+    skipped_over_cap integer NOT NULL DEFAULT 0 CHECK (skipped_over_cap >= 0),
+    deferred_budget  integer NOT NULL DEFAULT 0 CHECK (deferred_budget >= 0),
+    input_tokens     bigint NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
+    output_tokens    bigint NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+    cost_usd         numeric(12, 6) NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+    state            text NOT NULL DEFAULT 'running'
+                     CHECK (state IN ('running', 'done', 'failed', 'deferred_budget')),
+    error_code       text NOT NULL DEFAULT '' CHECK (error_code ~ '^[a-z0-9_-]{0,64}$'),
+    started_at       timestamptz NOT NULL DEFAULT now(),
+    finished_at      timestamptz
+);
+CREATE INDEX IF NOT EXISTS digest_run_started ON digest_run (started_at DESC);
+
+-- 모델 비용 원장 — 날짜·풀·워크스페이스별 누적. 배치가 대화형 몫을 쓰지 못하게 하는 근거.
+--   interactive: 질문 답변 · batch: digest·소급 · report: 조직장 보고(B-109)
+CREATE TABLE IF NOT EXISTS model_budget_ledger (
+    day        date NOT NULL,
+    pool       text NOT NULL CHECK (pool IN ('interactive', 'batch', 'report')),
+    workspace  text NOT NULL,
+    calls      integer NOT NULL DEFAULT 0 CHECK (calls >= 0),
+    cost_usd   numeric(12, 6) NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (day, pool, workspace)
+);
+
+-- 풀별 일일 상한. **행이 없으면 코드 기본값**(`digest_jobs.DEFAULT_CAPS`)을 쓴다.
+CREATE TABLE IF NOT EXISTS model_budget_policy (
+    pool          text PRIMARY KEY CHECK (pool IN ('interactive', 'batch', 'report')),
+    daily_cap_usd numeric(10, 2) NOT NULL CHECK (daily_cap_usd >= 0),
+    updated_by    text NOT NULL CHECK (updated_by <> ''),
+    reason        text NOT NULL CHECK (reason <> ''),
+    updated_at    timestamptz NOT NULL DEFAULT now()
+);
+
+-- 소급 큐 — 채널×날짜 하나 = 한 행. 최신 날짜부터 처리한다.
+-- `deferred_budget` 은 상한에 닿아 다음 회차로 넘긴 것(실패 아님).
+CREATE TABLE IF NOT EXISTS digest_backfill_job (
+    id          bigserial PRIMARY KEY,
+    workspace   text NOT NULL,
+    channel_id  text NOT NULL,
+    day         date NOT NULL,
+    state       text NOT NULL DEFAULT 'queued'
+                CHECK (state IN ('queued', 'done', 'unchanged', 'empty', 'rejected',
+                                 'deferred_budget', 'cancelled')),
+    attempts    integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    error_code  text NOT NULL DEFAULT '' CHECK (error_code ~ '^[a-z0-9_-]{0,64}$'),
+    requested_by text NOT NULL CHECK (requested_by <> ''),
+    run_id      bigint REFERENCES digest_run (id),
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT digest_backfill_job_once UNIQUE (workspace, channel_id, day)
+);
+CREATE INDEX IF NOT EXISTS digest_backfill_job_pending
+    ON digest_backfill_job (day DESC)
+    WHERE state IN ('queued', 'deferred_budget');
+
+REVOKE ALL ON digest_run, model_budget_ledger, model_budget_policy, digest_backfill_job FROM PUBLIC;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tybot_digest') THEN
+        -- 배치: 원장을 쓰고 큐를 소비한다. 정책은 읽기만.
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON digest_run TO tybot_digest';
+        EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE digest_run_id_seq TO tybot_digest';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON model_budget_ledger TO tybot_digest';
+        EXECUTE 'GRANT SELECT ON model_budget_policy TO tybot_digest';
+        EXECUTE 'GRANT SELECT, UPDATE (state, attempts, error_code, run_id, updated_at) ON digest_backfill_job TO tybot_digest';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
+        -- 콘솔: 현황을 읽고, 소급을 큐에 넣고, 정책을 바꾼다. 원장은 읽기만.
+        EXECUTE 'GRANT SELECT ON digest_run, model_budget_ledger TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON model_budget_policy TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT ON digest_backfill_job TO tyslackai';
+        -- 콘솔은 취소·재대기만 한다(state). 결과 칸은 배치 몫이다.
+        EXECUTE 'GRANT UPDATE (state, updated_at) ON digest_backfill_job TO tyslackai';
+        EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE digest_backfill_job_id_seq TO tyslackai';
+    END IF;
+END $$;
+
+COMMENT ON TABLE digest_run IS 'B-107 digest 실행 원장. 수량·토큰·비용·거절 코드만(본문 없음).';
+COMMENT ON TABLE model_budget_ledger IS 'B-107 모델 비용 원장(날짜·풀·워크스페이스). 배치는 대화형 몫을 못 쓴다.';
+COMMENT ON TABLE model_budget_policy IS 'B-107 풀별 일일 상한. 행 없음 = 코드 기본값.';
+COMMENT ON TABLE digest_backfill_job IS 'B-107 소급 큐(채널×날짜). 최신 날짜부터, 상한 초과는 deferred_budget.';

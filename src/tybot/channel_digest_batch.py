@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import channel_digest, channel_digest_build
+from . import channel_digest, channel_digest_build, digest_jobs
 
 RUNTIME_ROLE = "tybot_digest_runtime"
 DSN_FILE_ENV = "TYBOT_DIGEST_DATABASE_URL_FILE"
@@ -160,17 +160,59 @@ def plan(
 @dataclass
 class RunStats:
     made: int = 0
+    unchanged: int = 0
     rejected: Counter = field(default_factory=Counter)
+    #: 섹션 항목을 버린 사유(B-107). 그날 digest 는 남고 항목만 빠졌다.
+    dropped_items: Counter = field(default_factory=Counter)
     skipped_over_cap: int = 0
+    #: 예산 풀 상한에 닿아 다음 회차로 넘긴 수(B-107). 실패가 아니다.
+    deferred_budget: int = 0
     cost_usd: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     def to_json(self) -> dict:
         return {
             "made": self.made,
+            "unchanged": self.unchanged,
             "rejected": dict(self.rejected),
+            "dropped_items": dict(self.dropped_items),
             "skipped_over_cap": self.skipped_over_cap,
+            "deferred_budget": self.deferred_budget,
             "cost_usd": round(self.cost_usd, 4),
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
         }
+
+
+def _make_one(connection, day, router, *, model: str, stats: RunStats, budget) -> str:
+    """하루 하나를 만든다. 결과 상태를 돌려준다: done · rejected · deferred_budget."""
+    if budget is not None:
+        estimate = digest_jobs.estimate_call_usd(
+            model,
+            len(channel_digest.render_input(day).text),
+            output_tokens=channel_digest_build.MAX_OUTPUT_TOKENS,
+        )
+        if not budget.allows(estimate):
+            stats.deferred_budget += 1
+            return "deferred_budget"
+    outcome = channel_digest_build.generate(day, router, model=model)
+    stats.cost_usd += outcome.cost_usd
+    stats.input_tokens += outcome.input_tokens
+    stats.output_tokens += outcome.output_tokens
+    if budget is not None and (outcome.cost_usd or outcome.input_tokens):
+        budget.spend(day.workspace, outcome.cost_usd)
+    if outcome.draft is None:
+        stats.rejected[outcome.code or "unknown"] += 1
+        if budget is not None:
+            connection.commit()  # 거절돼도 비용은 들었다 — 예산 원장은 남긴다
+        return "rejected"
+    for code in outcome.draft.dropped_items:
+        stats.dropped_items[code] += 1
+    channel_digest_build.save(connection, day, outcome, model=model)
+    connection.commit()
+    stats.made += 1
+    return "done"
 
 
 def run(
@@ -180,21 +222,80 @@ def run(
     *,
     model: str = DIGEST_MODEL,
     max_calls: int = DEFAULT_MAX_CALLS,
+    budget=None,
 ) -> RunStats:
-    """계획을 상한 안에서 실행한다. 날마다 커밋한다 — 중간에 멈춰도 만든 것은 남는다."""
-    stats = RunStats()
+    """계획을 상한 안에서 실행한다. 날마다 커밋한다 — 중간에 멈춰도 만든 것은 남는다.
+
+    `budget`(`digest_jobs.Budget`)이 있으면 호출 전에 풀 상한을 본다. 닿으면 거기서 멈추고
+    남은 날은 `deferred_budget` 으로 센다 — 상한 바로 밑에서 하나씩 넘기며 계속 부르지 않는다.
+    """
+    stats = RunStats(unchanged=the_plan.unchanged)
     for index, day in enumerate(the_plan.todo):
         if index >= max_calls:
             stats.skipped_over_cap = len(the_plan.todo) - index
             break
-        outcome = channel_digest_build.generate(day, router, model=model)
-        stats.cost_usd += outcome.cost_usd
-        if outcome.draft is None:
-            stats.rejected[outcome.code or "unknown"] += 1
+        state = _make_one(connection, day, router, model=model, stats=stats, budget=budget)
+        if state == "deferred_budget":
+            stats.deferred_budget += len(the_plan.todo) - index - 1
+            break
+    return stats
+
+
+def run_backfill(
+    connection,
+    root,
+    router,
+    *,
+    run_id: int,
+    model: str = DIGEST_MODEL,
+    max_calls: int = DEFAULT_MAX_CALLS,
+    budget=None,
+    stats: RunStats | None = None,
+    allowed: set[tuple[str, str]] | None = None,
+) -> RunStats:
+    """소급 큐를 최신 날짜부터 처리한다(B-107).
+
+    - 원문이 없는 날은 `empty`, 지문이 현재 판과 같으면 `unchanged` — 둘 다 호출 0회
+    - 대상 범위(`allowed`) 밖으로 바뀐 채널(수집 중지 등)은 `cancelled`
+    - 상한(`max_calls`·예산)에 닿으면 멈춘다. 예산이면 그 작업은 `deferred_budget` 으로 남아
+      다음 회차에 다시 잡힌다
+    """
+    stats = stats or RunStats()
+    calls = 0
+    jobs = digest_jobs.pending_jobs(connection, limit=max(max_calls * 4, 50))
+    days_cache: dict[tuple[str, str], dict] = {}
+    current_cache: dict[tuple[str, str], dict] = {}
+    for job in jobs:
+        key = (job["workspace"], job["channel_id"])
+        if allowed is not None and key not in allowed:
+            digest_jobs.mark_job(connection, job["id"], state="cancelled", run_id=run_id,
+                                 error_code="out_of_scope")
+            connection.commit()
             continue
-        channel_digest_build.save(connection, day, outcome, model=model)
+        if key not in days_cache:
+            days_cache[key] = {
+                d.day: d for d in channel_digest.collect_channel_days(root, *key)
+            }
+            current_cache[key] = channel_digest_build.current_revisions(connection, *key)
+        day = days_cache[key].get(job["day"])
+        if day is None or day.empty:
+            digest_jobs.mark_job(connection, job["id"], state="empty", run_id=run_id)
+            connection.commit()
+            continue
+        if current_cache[key].get(day.day) == channel_digest.revision(day, model=model):
+            stats.unchanged += 1
+            digest_jobs.mark_job(connection, job["id"], state="unchanged", run_id=run_id)
+            connection.commit()
+            continue
+        if calls >= max_calls:
+            stats.skipped_over_cap += 1
+            continue
+        calls += 1
+        state = _make_one(connection, day, router, model=model, stats=stats, budget=budget)
+        digest_jobs.mark_job(connection, job["id"], state=state, run_id=run_id)
         connection.commit()
-        stats.made += 1
+        if state == "deferred_budget":
+            break
     return stats
 
 
@@ -233,6 +334,7 @@ __all__ = [
     "plan",
     "resolve_dsn",
     "run",
+    "run_backfill",
     "source_channels",
     "today_kst",
 ]

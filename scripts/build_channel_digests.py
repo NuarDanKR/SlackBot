@@ -16,7 +16,11 @@
 그 봇의 근거 채널(`bot_source_channel`)만 본다. --channel 로 좁힐 수 있지만 대상 밖으로
 넓힐 수는 없다.
 
-종료 코드: 0 정상 · 2 입력/설정 오류 · 3 일부 날짜 거절(출력 검사 탈락)
+소급 큐(B-107): --backfill 이면 최근 범위를 만든 뒤 콘솔이 넣어 둔 소급 작업(채널×날짜)을
+최신 날짜부터 처리한다. 예산 풀(batch) 상한에 닿으면 멈추고 남은 것은 다음 회차로 넘긴다.
+실행마다 `digest_run` 에 수량·토큰·비용을 남기고, 다른 실행이 돌고 있으면 실행하지 않는다.
+
+종료 코드: 0 정상 · 2 입력/설정 오류 · 3 일부 날짜 거절(출력 검사 탈락) · 4 다른 실행 중
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tybot import channel_digest_batch as batch
 from tybot.envfile import load_env_file
 
-EXIT_OK, EXIT_INPUT, EXIT_REJECTED = 0, 2, 3
+EXIT_OK, EXIT_INPUT, EXIT_REJECTED, EXIT_BUSY = 0, 2, 3, 4
 
 
 def _date(value: str) -> date:
@@ -52,6 +56,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--until", type=_date, help="종료일 YYYY-MM-DD (KST, 포함)")
     ap.add_argument("--apply", action="store_true", help="실제로 만든다(LLM 비용 발생)")
     ap.add_argument("--max-calls", type=int, default=batch.DEFAULT_MAX_CALLS)
+    ap.add_argument("--backfill", action="store_true", help="소급 큐도 처리한다(--apply 와 함께)")
+    ap.add_argument("--kind", choices=("nightly", "manual"), default="nightly", help="원장 종류")
+    ap.add_argument("--actor", default="timer", help="원장에 남길 실행자")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -78,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
 
     import psycopg
 
+    from tybot import digest_jobs
+
+    busy = False
     with psycopg.connect(dsn, row_factory=psycopg.rows.dict_row) as conn:
         channels = batch.source_channels(conn, args.bot)
         if args.channel:
@@ -86,14 +96,52 @@ def main(argv: list[str] | None = None) -> int:
         the_plan = batch.plan(conn, archive, channels, since=since, until=until)
         report = {"since": since.isoformat(), "until": until.isoformat(), **the_plan.to_json()}
         stats = None
-        if args.apply and the_plan.calls:
-            state = os.getenv("STATE_DIR", "/var/lib/tybot")
-            router = batch.build_router(
-                cost_state_path=str(Path(state) / "channel-digest-cost.json")
-            )
-            stats = batch.run(conn, the_plan, router, max_calls=args.max_calls)
-            report["run"] = stats.to_json()
+        if args.apply and not digest_jobs.try_lock(conn):
+            busy = True
+        elif args.apply:
+            try:
+                state = os.getenv("STATE_DIR", "/var/lib/tybot")
+                router = batch.build_router(
+                    cost_state_path=str(Path(state) / "channel-digest-cost.json")
+                )
+                budget = digest_jobs.Budget.load(conn, batch.today_kst(), "batch")
+                run_id = digest_jobs.start_run(
+                    conn, kind=args.kind, actor=args.actor, since=since, until=until,
+                    channels=report["channels"], planned_calls=the_plan.calls,
+                )
+                outcome_state, error = "done", ""
+                try:
+                    stats = batch.run(
+                        conn, the_plan, router, max_calls=args.max_calls, budget=budget
+                    )
+                    left = args.max_calls - (stats.made + sum(stats.rejected.values()))
+                    if args.backfill and left > 0 and not stats.deferred_budget:
+                        stats = batch.run_backfill(
+                            conn, archive, router, run_id=run_id, max_calls=left,
+                            budget=budget, stats=stats,
+                            allowed=set(batch.source_channels(conn, batch.ACTIVE_SCOPE)),
+                        )
+                    if stats.deferred_budget:
+                        outcome_state = "deferred_budget"
+                except Exception as exc:
+                    conn.rollback()
+                    outcome_state, error = "failed", type(exc).__name__.lower()[:64]
+                    stats = stats or batch.RunStats()
+                    raise
+                finally:
+                    digest_jobs.finish_run(
+                        conn, run_id, stats or batch.RunStats(), state=outcome_state,
+                        error_code=error,
+                    )
+                report["run"] = stats.to_json()
+                report["run_id"] = run_id
+                report["budget"] = {"cap_usd": budget.limit, "spent_usd": round(budget.used, 4)}
+            finally:
+                digest_jobs.unlock(conn)
 
+    if busy:
+        print("다른 digest 실행이 돌고 있어 이번에는 실행하지 않습니다.", file=sys.stderr)
+        return EXIT_BUSY
     if args.json:
         print(json.dumps(report, ensure_ascii=False))
     else:
@@ -108,7 +156,8 @@ def main(argv: list[str] | None = None) -> int:
             run = report["run"]
             print(
                 f"  만듦 {run['made']} · 거절 {run['rejected'] or 0} · "
-                f"상한으로 미룸 {run['skipped_over_cap']} · 비용 ${run['cost_usd']}"
+                f"상한으로 미룸 {run['skipped_over_cap']} · 예산 이월 {run['deferred_budget']} · "
+                f"비용 ${run['cost_usd']}"
             )
     return EXIT_REJECTED if stats is not None and stats.rejected else EXIT_OK
 
