@@ -5029,8 +5029,9 @@ class WorkspaceBot:
     def recent_messages(self, channel_id: str, limit: int = 20) -> list[dict]:
         """아직 아카이브에 없는 최근 대화. **권한 판정은 하지 않는다.**
 
-        부르는 쪽(`specialist_tools.ToolBox._fetch_recent`)이 이미 그 채널을
-        `visible_docs` 로 확인했다. 여기서 또 판정하면 규칙이 두 곳에 생긴다.
+        실시간 대화를 근거로 쓰는 자리는 모두 `specialist_tools.live_channel_messages`
+        를 거친다 — 그 함수가 `visible_docs` 로 채널을 고르고 봇 발언을 뺀다(B-108).
+        여기서 또 판정하면 규칙이 두 곳에 생긴다.
 
         **봇 발언에 표시를 붙여 보낸다.** 거르는 것은 도구가 하지만, 여기서
         `is_bot` 을 안 실으면 도구가 거를 근거가 없다 — 우리 답이 다음 답의

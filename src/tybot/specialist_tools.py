@@ -347,6 +347,43 @@ def specs(*, live: bool) -> list[ToolSpec]:
 
 
 # --- 실행 --------------------------------------------------------------------
+def pick_visible_channel(store, ctx, name: str):
+    """이름으로 **요청자가 볼 수 있는** 채널 문서를 고른다(B-108 · 실시간 문맥 공통 기준).
+
+    `visible_docs` 만 본다 — 아카이브 ACL 과 같은 판정이다. 정확히 같은 이름이 먼저,
+    없으면 부분 일치가 **하나일 때만**. 둘 이상이면 고르지 않는다(엉뚱한 채널을 읽지 않게).
+    """
+    wanted = str(name or "").strip().lstrip("#")
+    if not wanted:
+        return None
+    docs = store.visible_docs(ctx)
+    exact = [d for d in docs if d.channel.lstrip("#") == wanted]
+    if exact:
+        return exact[0]
+    partial = [d for d in docs if wanted in d.channel]
+    return partial[0] if len(partial) == 1 else None
+
+
+def live_channel_messages(store, ctx, live_fetch, name: str, limit: int):
+    """아카이브에 아직 없는 최근 대화를 **아카이브와 같은 권한 기준으로** 읽는다(B-108).
+
+    `WorkspaceBot.recent_messages` 는 권한을 보지 않는다. 실시간 대화를 근거로 쓰는
+    자리는 모두 이 함수를 거친다 — 규칙이 두 곳에 생기면 한쪽이 느슨해진다.
+
+    - 채널은 `pick_visible_channel` 로 고른다. 볼 수 없으면 Slack 을 **부르지도 않는다**
+    - 봇 발언은 뺀다. 실으면 우리 답이 다음 답의 근거가 되고 잘못 말한 숫자가 굳는다(원칙 1)
+
+    돌려주는 것은 `(채널 문서, 사람 발언 목록)`. 채널을 못 고르면 `(None, [])`.
+    """
+    if live_fetch is None:
+        return None, []
+    doc = pick_visible_channel(store, ctx, name)
+    if doc is None:
+        return None, []
+    got = live_fetch(doc.channel_id or doc.channel, max(1, int(limit))) or []
+    return doc, [m for m in got if not m.get("is_bot")]
+
+
 @dataclass
 class ToolBox:
     """한 요청의 도구 묶음.
@@ -553,15 +590,7 @@ class ToolBox:
     # -- 읽기 ------------------------------------------------------------
     def _pick_channel(self, name: str):
         """이름으로 채널 문서를 고른다. **`visible_docs` 만 본다.**"""
-        wanted = name.strip().lstrip("#")
-        if not wanted:
-            return None
-        docs = self.store.visible_docs(self.ctx)
-        exact = [d for d in docs if d.channel.lstrip("#") == wanted]
-        if exact:
-            return exact[0]
-        partial = [d for d in docs if wanted in d.channel]
-        return partial[0] if len(partial) == 1 else None
+        return pick_visible_channel(self.store, self.ctx, name)
 
     def _read_channel(self, args: dict) -> str:
         doc = self._pick_channel(str(args.get("channel") or ""))
@@ -719,18 +748,15 @@ class ToolBox:
         if self.live_fetch is None:
             return "(실시간 조회를 쓸 수 없습니다)"
         name = str(args.get("channel") or self.here or "").strip()
-        doc = self._pick_channel(name)
+        limit = max(1, min(int(args.get("limit") or 20), MAX_LIVE_MESSAGES))
+        doc, messages = live_channel_messages(
+            self.store, self.ctx, self.live_fetch, name, limit
+        )
         if doc is None:
             return "(그 채널을 찾지 못했거나 열람 권한이 없습니다)"
-        limit = max(1, min(int(args.get("limit") or 20), MAX_LIVE_MESSAGES))
-        messages = self.live_fetch(doc.channel_id or doc.channel, limit) or []
         rows: list[str] = []
         head = f"# {doc.channel} — 아카이브에 아직 없는 최근 대화·Canvas "
         for message in messages:
-            # **봇 발언을 싣지 않는다.** 실으면 우리 답이 다음 답의 근거가 되고,
-            # 한 번 잘못 말한 숫자가 그대로 굳는다(원칙 1).
-            if message.get("is_bot"):
-                continue
             rendered = (
                 f"{LIVE_MARK} [{message.get('ts', '')}] "
                 f"{message.get('speaker', '?')}: {message.get('text', '')}"
@@ -764,5 +790,7 @@ __all__ = [
     "ToolBox",
     "ToolRun",
     "Touched",
+    "live_channel_messages",
+    "pick_visible_channel",
     "specs",
 ]
