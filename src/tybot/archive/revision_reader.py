@@ -355,4 +355,33 @@ def apply(doc):
     doc.raw_lines = visible_lines(
         lines, workspace=workspace, channel_id=channel_id, lookup=lookup
     )
+    doc.removed_message_ts = removed_coordinates(lines, doc.raw_lines)
     return doc
+
+
+#: 메시지 **삭제**를 뜻하는 표시. 수정 표시는 넣지 않는다 — 본문을 고친 것은 파일을
+#: 지운 것이 아니다.
+DELETE_MARKERS = ("[삭제 전]", "[삭제됨]")
+
+
+def removed_coordinates(before, after) -> frozenset[str]:
+    """삭제 표시가 있고 **원문 줄이 하나도 남지 않은** 메시지 좌표.
+
+    ## 왜 (2026-12-10 문제 패킷)
+
+    메시지를 지우면 원문 줄은 여기서 빠지는데, 그 메시지에 붙어 있던 첨부 정본은
+    별도 문서라 그대로 근거로 남았다. 같은 이름의 파일을 지우고 다른 내용으로 다시
+    올리면 지운 파일의 본문으로 답했다 — 사람이 지운 뜻이 뒤집힌다(원칙 1 stale).
+
+    판정은 원문 줄과 **같은 결과**를 따른다. DB 를 못 봐서 원문 줄을 감췄으면
+    첨부도 감춘다(「지워졌는지 모른다」 는 「안 지워졌다」 가 아니다).
+    """
+    deleted = {
+        str(getattr(line, "message_ts", "") or "")
+        for line in before
+        if strip_marker(str(getattr(line, "text", "") or ""))[0] in DELETE_MARKERS
+    } - {""}
+    if not deleted:
+        return frozenset()
+    kept = {str(getattr(line, "message_ts", "") or "") for line in after}
+    return frozenset(deleted - kept)

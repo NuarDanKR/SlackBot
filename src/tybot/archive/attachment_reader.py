@@ -618,6 +618,7 @@ def iter_evidence(
         # siblings of DB candidates so an old indexed revision cannot revive.
         files = [path for path in files if _family_key(path, root) in families]
     legacy = legacy_index(channel_docs)
+    removed = _removed_messages(channel_docs)
     grouped: dict[tuple[str, ...], list[Path]] = {}
     for path in files:
         grouped.setdefault(_family_key(path, root), []).append(path)
@@ -635,6 +636,8 @@ def iter_evidence(
                 doc.conversion_state not in GENERAL_EVIDENCE
                 or not doc.text.strip()
                 or legacy.has(doc.workspace, doc.channel_id, doc.name)
+                # 붙어 있던 메시지가 지워졌다. 원문 줄과 함께 근거에서 뺀다.
+                or (doc.workspace, doc.channel_id, doc.message_ts) in removed
             ):
                 continue
             if requested is not None and (
@@ -642,6 +645,19 @@ def iter_evidence(
             ):
                 continue
             yield doc
+
+
+def _removed_messages(channel_docs) -> set[tuple[str, str, str]]:
+    """채널 문서가 알려 준 **삭제된 메시지** 좌표 — 워크스페이스·채널·ts 셋 다.
+
+    ts 만 보면 다른 채널의 삭제가 이 채널 첨부를 감춘다(Slack ts 는 채널을
+    가로질러 같은 값이 나올 수 있다).
+    """
+    out: set[tuple[str, str, str]] = set()
+    for doc in channel_docs or ():
+        for ts in getattr(doc, "removed_message_ts", ()) or ():
+            out.add((str(doc.workspace or ""), str(doc.channel_id or ""), str(ts)))
+    return out
 
 
 def all_revisions(root: Path | str) -> list[AttachmentDoc]:

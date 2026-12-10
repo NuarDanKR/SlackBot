@@ -509,3 +509,117 @@ def test_a_document_filed_under_the_wrong_channel_is_refused(archive):
 
     assert reader.source_files(archive) == [wrong], "글롭에는 걸려야 한다"
     assert reader.evidence(archive, []) == []
+# --- 8. 지운 메시지의 첨부는 근거가 아니다 (2026-12-10 문제 패킷) -----------------
+#
+# 메시지를 지우면 원문 줄은 revision reader 가 감추는데, 그 메시지에 붙어 있던
+# 첨부 정본은 **별도 문서**라 그대로 남았다. 같은 이름의 파일을 지우고 내용을 바꿔
+# 다시 올리면, 지운 파일의 본문이 계속 근거로 나왔다 — 사람이 지운 뜻이 뒤집힌다.
+
+DELETED_TS = "1790070000.000001"
+
+
+def _channel_with_upload(root: Path, *, revision_lines: tuple[str, ...]) -> None:
+    from datetime import UTC, datetime
+
+    from tybot.archive import writer
+
+    when = datetime.now(UTC)
+    messages = [writer.IncomingMessage(when, "김자금", "파일 올립니다", source_ts=DELETED_TS)]
+    messages += [
+        writer.IncomingMessage(
+            when, "김자금", text, dedupe_key=f"rev-{index}", source_ts=DELETED_TS
+        )
+        for index, text in enumerate(revision_lines)
+    ]
+    writer.ingest(
+        root,
+        workspace=WS,
+        channel=CHANNEL,
+        channel_id=CH,
+        messages=messages,
+        acl=[CHANNEL],
+    )
+
+
+def _latest(monkeypatch, value) -> None:
+    from tybot.archive import revision_reader
+
+    monkeypatch.setattr(
+        revision_reader,
+        "latest_revisions",
+        lambda *_: value if value is revision_reader.UNKNOWN else {(CH, DELETED_TS): value},
+    )
+
+
+def _attachment_texts(store: ArchiveStore) -> list[str]:
+    return [
+        line.text
+        for doc in store.docs()
+        if "attachments" in str(doc.path)
+        for line in doc.raw_lines
+    ]
+
+
+def test_an_attachment_of_a_deleted_message_is_not_evidence(archive, monkeypatch):
+    from tybot.archive import revision_reader
+
+    _channel_with_upload(
+        archive,
+        revision_lines=("[삭제 전] 파일 올립니다", "[삭제됨] Slack에서 삭제된 메시지"),
+    )
+    _write(archive, _doc(message_ts=DELETED_TS))
+    _latest(monkeypatch, revision_reader.LatestRevision("delete", ""))
+    store = ArchiveStore(archive)
+    ctx = RequestContext(workspace=WS, role="exec")
+
+    assert _attachment_texts(store) == []
+    assert not any("15억" in hit.line.text for hit in store.search("기성", ctx, limit=20))
+
+
+def test_a_deleted_message_with_unknown_revision_state_hides_its_attachment(archive, monkeypatch):
+    """「지워졌는지 모른다」 는 「안 지워졌다」 가 아니다 — 원문 줄과 같은 판정."""
+    from tybot.archive import revision_reader
+
+    _channel_with_upload(
+        archive,
+        revision_lines=("[삭제 전] 파일 올립니다", "[삭제됨] Slack에서 삭제된 메시지"),
+    )
+    _write(archive, _doc(message_ts=DELETED_TS))
+    _latest(monkeypatch, revision_reader.UNKNOWN)
+
+    assert _attachment_texts(ArchiveStore(archive)) == []
+
+
+def test_an_edited_message_keeps_its_attachment(archive, monkeypatch):
+    """본문을 고친 것은 파일을 지운 것이 아니다. 첨부까지 감추면 근거가 사라진다."""
+    from tybot.archive import revision_reader
+
+    _channel_with_upload(
+        archive,
+        revision_lines=("[수정 전] 파일 올립니다", "[수정 후] 파일 다시 올립니다"),
+    )
+    _write(archive, _doc(message_ts=DELETED_TS))
+    _latest(
+        monkeypatch,
+        revision_reader.LatestRevision("change", revision_reader.body_digest("파일 다시 올립니다")),
+    )
+
+    assert any("15억" in text for text in _attachment_texts(ArchiveStore(archive)))
+
+
+def test_a_deletion_in_another_channel_does_not_hide_this_attachment(archive, monkeypatch):
+    """좌표는 워크스페이스·채널·ts 셋 다다. ts 만 보면 남의 채널 삭제가 이 첨부를 감춘다."""
+    from tybot.archive import revision_reader
+
+    _channel_with_upload(
+        archive,
+        revision_lines=("[삭제 전] 파일 올립니다", "[삭제됨] Slack에서 삭제된 메시지"),
+    )
+    other = "#팀_기획(ABB110)_주간보고"
+    _write(
+        archive,
+        _doc(channel_id="C0PLAN", channel=other, acl=frozenset({other}), message_ts=DELETED_TS),
+    )
+    _latest(monkeypatch, revision_reader.LatestRevision("delete", ""))
+
+    assert any("15억" in text for text in _attachment_texts(ArchiveStore(archive)))

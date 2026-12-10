@@ -250,6 +250,10 @@ class ArchiveDoc:
     org_kind: str | None = None
     org_name: str | None = None
     raw_lines: list[RawLine] = field(default_factory=list)
+    # 이 채널에서 **삭제된 메시지 좌표**(`message_ts`). `revision_reader.apply` 가
+    # 채운다. 그 메시지에 붙어 있던 첨부 정본은 별도 문서라 원문 줄과 함께 빠지지
+    # 않는다 — 첨부 reader 가 이 값을 보고 뺀다.
+    removed_message_ts: frozenset[str] = frozenset()
 
     @property
     def title(self) -> str:
