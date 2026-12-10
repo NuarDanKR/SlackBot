@@ -45,6 +45,7 @@ def build_engine(
     workspace_labels: Mapping[str, str] | None = None,
     summary_engine: str = "specialist",
     summary_model: str = "",
+    on_spend=None,
 ) -> AnswerEngine:
     """Build the common answer engine with only VIP model/prompt/budget choices."""
     if specialist is not None and specialist_factory is not None:
@@ -54,6 +55,7 @@ def build_engine(
         daily_limit_usd=profile.daily_limit_usd,
         cost_state_path=profile.cost_state_path,
         fallback_models=(),
+        on_spend=on_spend,
     )
     if specialist_factory is not None:
         specialist = specialist_factory(router)

@@ -83,15 +83,18 @@ def spent(connection, pool: str, day: date) -> float:
     return float(_value(row, "s"))
 
 
-def record_spend(connection, *, day: date, pool: str, workspace: str, cost_usd: float) -> None:
+def record_spend(
+    connection, *, day: date, pool: str, workspace: str, cost_usd: float, calls: int = 1
+) -> None:
+    """원장에 더한다. `calls` 는 모아 적을 때(대화형 기록기) 호출 수다."""
     with connection.cursor() as cur:
         cur.execute(
             "INSERT INTO model_budget_ledger (day, pool, workspace, calls, cost_usd)"
-            " VALUES (%s, %s, %s, 1, %s)"
+            " VALUES (%s, %s, %s, %s, %s)"
             " ON CONFLICT (day, pool, workspace) DO UPDATE SET"
-            " calls = model_budget_ledger.calls + 1,"
+            " calls = model_budget_ledger.calls + EXCLUDED.calls,"
             " cost_usd = model_budget_ledger.cost_usd + EXCLUDED.cost_usd, updated_at = now()",
-            (day, pool, workspace, round(max(float(cost_usd), 0.0), 6)),
+            (day, pool, workspace, max(int(calls), 1), round(max(float(cost_usd), 0.0), 6)),
         )
 
 

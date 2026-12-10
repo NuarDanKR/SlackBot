@@ -75,6 +75,7 @@ def test_vip_engine_is_the_common_answer_engine_with_no_model_fallback(
         daily_limit_usd=profile.daily_limit_usd,
         cost_state_path=profile.cost_state_path,
         fallback_models=(),
+        on_spend=None,
     )
     specialist_factory.assert_called_once_with(router)
     kwargs = engine_factory.call_args.kwargs

@@ -88,9 +88,12 @@ class CostGuard:
         *,
         state_path: Path | str | None = None,
         workspace_limits: Callable[[], Mapping[str, float]] | None = None,
+        on_record: Callable[[str, float], None] | None = None,
     ) -> None:
         self._limit = daily_limit_usd
         self._workspace_limits = workspace_limits
+        # 호출마다 `(workspace, usd)` 를 받는 쪽(B-107 예산 원장). 실패해도 기록을 막지 않는다.
+        self._on_record = on_record
         self._lock = threading.Lock()
         self._state_path = Path(state_path) if state_path else None
         self._day = _dt.date.today()
@@ -231,3 +234,8 @@ class CostGuard:
                     self._by_workspace.get(workspace, 0.0) + usd
                 )
             self._persist()
+        if self._on_record is not None:
+            try:
+                self._on_record(workspace, usd)
+            except Exception:
+                logger.warning("비용 기록 훅 실패", exc_info=True)

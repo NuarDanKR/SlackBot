@@ -138,8 +138,12 @@ BEGIN
         EXECUTE 'GRANT SELECT, UPDATE (state, attempts, error_code, run_id, updated_at) ON digest_backfill_job TO tybot_digest';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
-        -- 콘솔: 현황을 읽고, 소급을 큐에 넣고, 정책을 바꾼다. 원장은 읽기만.
+        -- 콘솔·봇(같은 역할): 현황을 읽고, 소급을 큐에 넣고, 정책을 바꾼다. 원장은 대화형 몫을 더하기만.
         EXECUTE 'GRANT SELECT ON digest_run, model_budget_ledger TO tyslackai';
+        -- 봇(같은 역할)이 대화형 풀(interactive) 지출을 더한다(B-107, budget_ledger). 행을 지우거나
+        -- 날짜·풀을 바꿀 수 없게 더하는 칸만 연다.
+        EXECUTE 'GRANT INSERT ON model_budget_ledger TO tyslackai';
+        EXECUTE 'GRANT UPDATE (calls, cost_usd, updated_at) ON model_budget_ledger TO tyslackai';
         EXECUTE 'GRANT SELECT, INSERT, UPDATE ON model_budget_policy TO tyslackai';
         EXECUTE 'GRANT SELECT, INSERT ON digest_backfill_job TO tyslackai';
         -- 콘솔은 취소·재대기만 한다(state). 결과 칸은 배치 몫이다.

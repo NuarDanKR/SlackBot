@@ -103,6 +103,7 @@ from ..collection_status import ChannelFacts
 from ..collection_status import report as collection_report
 from ..compose import join_sections, truncated_notice, write_from_facts
 from ..config import cost_state_path
+from ..db import available as db_available
 from ..db import connect as db_connect
 from ..evidence_refs import (
     MAX_ATTACHMENT_REFS,
@@ -5570,7 +5571,14 @@ def build_bots() -> list[WorkspaceBot]:
     enforce_archive_writable(problems)
 
     store = ArchiveStore(archive_dir)
+    # 대화형 지출을 예산 원장 `interactive` 풀에 적는다(B-107). DB 가 없으면 적지 않는다.
+    spend_recorder = None
+    if db_available():
+        from ..budget_ledger import SpendRecorder
+
+        spend_recorder = SpendRecorder(db_connect).start()
     router = Router.from_default_registry(
+        on_spend=spend_recorder,
         daily_limit_usd=float(os.getenv("DAILY_COST_LIMIT_USD", "50")),
         default_model=os.getenv("DEFAULT_MODEL", "claude-sonnet-5"),
         # 재시작해도 당일 누적이 유지되어야 상한이 실제로 상한 역할을 한다.
@@ -5674,6 +5682,7 @@ def build_bots() -> list[WorkspaceBot]:
             workspace_labels=managed_labels,
             summary_engine=vip_bot_profile.summary_engine,
             summary_model=vip_bot_profile.summary_model,
+            on_spend=spend_recorder,
             specialist_factory=lambda vip_router: specialist_hook(
                 vip_router,
                 store=store,

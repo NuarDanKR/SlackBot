@@ -328,7 +328,7 @@ def build_router(
             "pools": pots,
             "error": "",
             # 대화형 풀은 아직 답변 경로가 이 원장에 쓰지 않는다 — 상한은 기존 CostGuard 가 본다.
-            "note": "interactive 풀 지출은 답변 경로가 원장에 쓰기 시작하면 채워집니다.",
+            "note": "interactive 풀은 봇의 질문 답변 지출이다(30초마다 모아 적는다). 상한은 워크스페이스 비용 한도가 건다.",
         }
 
     @router.put("/api/digest/budget/{pool}")

@@ -188,6 +188,7 @@ class Router:
         workspace_limits: Callable[[], Mapping[str, float]] | None = None,
         response_cache_ttl_seconds: float | None = None,
         response_cache_max_entries: int | None = None,
+        on_spend: Callable[[str, float], None] | None = None,
     ) -> Router:
         """기본 레지스트리로 라우터 생성.
 
@@ -217,6 +218,8 @@ class Router:
                 daily_limit_usd,
                 state_path=cost_state_path,
                 workspace_limits=workspace_limits,
+                # 대화형 예산 원장(B-107). 배치 라우터에는 주지 않는다 — 배치는 스스로 적는다.
+                on_record=on_spend,
             ),
             default_model=default_model,
             fallback_models=fallback_models,
