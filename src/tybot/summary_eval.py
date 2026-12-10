@@ -302,12 +302,19 @@ def aggregate(rows: list[Comparison]) -> dict:
     }
 
 
-def passes(summary: dict) -> tuple[bool, list[str]]:
-    """절체 기준(설계 §B). 내부 요약이 Hermes 보다 나쁘면 넘기지 않는다."""
+def passes(summary: dict, *, min_compared: int = 1) -> tuple[bool, list[str]]:
+    """절체 기준(설계 §B). 내부 요약이 Hermes 보다 나쁘면 넘기지 않는다.
+
+    ``min_compared`` 는 **실제로 원문 좌표를 다시 열어 양쪽을 비교한 표본 수**다. QA 행을
+    읽은 수(`samples`)가 아니다. 좌표 소실 등으로 대부분 건너뛴 실행이 한 건만 비교하고
+    절체를 통과하는 일을 막는다.
+    """
     why: list[str] = []
     inner, herm = summary["internal"], summary["hermes"]
     if summary["compared"] == 0:
         return False, ["no_samples"]
+    if summary["compared"] < max(1, int(min_compared)):
+        why.append("insufficient_compared_samples")
     if inner["invented_amounts"] or inner["invented_dates"]:
         why.append("internal_invented_numbers_or_dates")
     if (inner["amount_recall"] or 0) < (herm["amount_recall"] or 0) - 0.05:

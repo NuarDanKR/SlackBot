@@ -84,15 +84,21 @@ def main() -> int:
         return engine, counter
 
     rows = []
+    compared = 0
     for sample in summary_eval.hermes_summaries(qa_dir):
         if args.workspace and sample.workspace != args.workspace:
             continue
-        rows.append(summary_eval.compare(sample, store=store, engine_factory=engine_factory))
-        if len(rows) >= args.limit:
+        row = summary_eval.compare(sample, store=store, engine_factory=engine_factory)
+        rows.append(row)
+        if not row.skipped:
+            compared += 1
+        # --limit 은 QA 행 수가 아니라 **실제 비교 완료 표본 수**다. 좌표를 못 연 표본은
+        # 비용을 쓰지 않고 건너뛰며, 뒤의 표본을 계속 찾는다.
+        if compared >= args.limit:
             break
 
     summary = summary_eval.aggregate(rows)
-    ok, why = summary_eval.passes(summary)
+    ok, why = summary_eval.passes(summary, min_compared=args.limit)
     summary["bot"] = args.bot
     summary["summary_model"] = profile.summary_model
     summary["pass"] = ok

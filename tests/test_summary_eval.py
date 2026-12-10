@@ -101,6 +101,16 @@ def test_the_cutover_gate_passes_only_when_internal_is_not_worse():
     assert ev.passes(ev.aggregate([])) == (False, ["no_samples"])
 
 
+def test_the_cutover_gate_requires_the_promised_number_of_real_comparisons():
+    summary = ev.aggregate([_row()])
+
+    assert ev.passes(summary, min_compared=1) == (True, [])
+    ok, why = ev.passes(summary, min_compared=30)
+
+    assert not ok
+    assert why == ["insufficient_compared_samples"]
+
+
 def test_the_report_carries_no_bodies():
     """질문·원문·요약 본문은 결과에 들어가지 않는다."""
     payload = json.dumps(ev.aggregate([_row()]), ensure_ascii=False)
