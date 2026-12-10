@@ -171,3 +171,91 @@ def test_bot_tree_excludes_workspaces_it_cannot_read():
     keys = {n.key for n in _bot()._status_tree()}
     assert "secret" not in keys
     assert "pilot" not in keys
+
+
+# --- 채널 단위 집계 (2026-12-10 문제 패킷) -------------------------------------
+def _ch(ws: str, ch: str, cid: str, lines: int, last: str):
+    return SimpleNamespace(
+        workspace=ws, channel=ch, channel_id=cid, raw_lines=[0] * lines, last_ingested=last
+    )
+
+
+def test_attachment_docs_fold_into_their_channel():
+    """첨부 정본은 문서마다 따로 온다. 그것을 「채널」 로 적으면 같은 채널이
+    첨부 수만큼 되풀이되고 「그 외 N개 채널」 이 문서 수를 말하게 된다."""
+    docs = [
+        _ch("mgmt", "#a", "C1", 30, "2026-12-04T15:27+09:00"),   # 채널 원문
+        _ch("mgmt", "#a", "C1", 500, "2026-10-21T01:19+09:00"),  # 큰 첨부
+        _ch("mgmt", "#a", "C1", 200, "2026-10-27T00:32+09:00"),  # 또 하나
+        _ch("mgmt", "#b", "C2", 10, "2026-11-01T09:00+09:00"),
+    ]
+    nodes = build_tree(docs, visible={"mgmt"}, labels=LABELS, own="mgmt")
+    assert [c.channel for c in nodes[0].channels] == ["#a", "#b"]
+    first = nodes[0].channels[0]
+    assert (first.docs, first.lines) == (3, 730)
+    assert nodes[0].docs == 4
+    assert totals(nodes)["채널수"] == 2
+    assert totals(nodes)["문서수"] == 4
+
+
+def test_channel_shows_its_latest_activity_not_its_biggest_file():
+    """가장 큰 첨부의 시각이 「최근」 으로 나오면, 오늘까지 수집되는 채널이
+    한 달 전에 멈춘 것처럼 읽힌다 — 수집 정지를 확인하러 온 사람이 거꾸로 본다."""
+    docs = [
+        _ch("mgmt", "#a", "C1", 500, "2026-10-21T01:19+09:00"),
+        _ch("mgmt", "#a", "C1", 30, "2026-12-04T15:27+09:00"),
+    ]
+    text = "\n".join(render_tree(build_tree(docs, visible={"mgmt"}, labels=LABELS, own="mgmt")))
+    assert "#a — 문서 2건 · 530줄 (최근 12-04 15:27)" in text
+    assert "10-21" not in text
+
+
+def test_fold_counts_channels_not_documents():
+    docs = [_ch("mgmt", "#a", "C1", 5, "")] * 30 + [_ch("mgmt", "#b", "C2", 1, "")]
+    lines = render_tree(build_tree(docs, visible={"mgmt"}, labels=LABELS, own="mgmt"))
+    assert not any("그 외" in x for x in lines)
+
+
+def test_status_reply_reads_the_archive_once():
+    """블록과 LLM 사실이 각자 `docs()` 를 부르면 상태 한 번에 아카이브를 여러 번
+    훑는다 — 「상태」 가 20초씩 걸린 이유였다."""
+    from unittest.mock import Mock
+
+    bot = _bot()
+    calls = {"docs": 0, "broken": 0}
+
+    def docs():
+        calls["docs"] += 1
+        return DOCS
+
+    def broken():
+        calls["broken"] += 1
+        return []
+
+    bot.store = Mock(docs=docs, broken=broken)
+    def status_block(client=None, *, nodes=None, broken=None):
+        if nodes is None:  # 예전 배선: 블록이 아카이브를 다시 훑는다
+            bot._status_tree()
+        return "BLOCK"
+
+    bot._status = status_block
+    bot._status_facts = lambda client=None, **kw: {
+        "used_shared": kw.get("nodes") is not None and kw.get("broken") is not None
+    }
+    seen = {}
+
+    def fake_write(router, *, question, facts, fallback, **_kw):
+        seen.update(facts)
+        return ""
+
+    import tybot.slack.pilot as pilot_mod
+
+    original = pilot_mod.write_from_facts
+    pilot_mod.write_from_facts = fake_write
+    try:
+        bot.engine = Mock(router=None)
+        bot._self_reply("status", "상태", client=None, user_id="U1")
+    finally:
+        pilot_mod.write_from_facts = original
+    assert calls == {"docs": 1, "broken": 1}
+    assert seen == {"used_shared": True}

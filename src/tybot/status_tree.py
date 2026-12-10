@@ -10,6 +10,18 @@
 `visible` 밖 워크스페이스는 **아예 넣지 않는다.** 예전 코드는 아카이브 전체 문서를
 나열해서, 자기 워크스페이스만 볼 수 있는 봇도 다른 워크스페이스의 채널명을 보여줬다.
 채널명에는 조직·업무가 들어 있어 그 자체가 노출이다(원칙 3).
+
+## 줄 하나가 채널 하나다 (2026-12-10 문제 패킷)
+
+`store.docs()` 는 채널 원문을 채널마다 하나로 합치지만 **첨부 정본은 문서마다 따로**
+돌려준다. 예전 트리는 그 목록을 그대로 「채널」 로 적어서, 같은 채널이 첨부 수만큼
+되풀이되고(`봇테스트` 가 여덟 줄) 「그 외 402개 채널」 처럼 문서 수가 채널 수로
+읽혔다. 더 나쁜 것은 「최근」 시각이다 — 큰 첨부 하나의 변환 시각이 줄 맨 앞에
+나와서, 수집이 오늘까지 도는 채널이 한 달 전에 멈춘 것처럼 보였다. 수집 정지를
+확인하러 `상태` 를 본 사람이 거꾸로 읽게 된다.
+
+그래서 채널 신원(진짜 ID, 없으면 표시명)으로 묶고, 문서 수·줄 수는 더하고,
+최근 시각은 **그 채널 문서 중 가장 늦은 값**을 쓴다.
 """
 from __future__ import annotations
 
@@ -25,6 +37,8 @@ class ChannelStat:
     channel: str
     lines: int
     last_ingested: str = ""
+    # 이 채널로 묶인 문서 수(채널 원문 + 첨부 정본).
+    docs: int = 1
 
 
 @dataclass
@@ -36,7 +50,7 @@ class WorkspaceNode:
 
     @property
     def docs(self) -> int:
-        return len(self.channels)
+        return sum(c.docs for c in self.channels)
 
     @property
     def lines(self) -> int:
@@ -57,6 +71,8 @@ def build_tree(
     """
     labels = labels or {}
     nodes: dict[str, WorkspaceNode] = {}
+    # (워크스페이스, 채널 신원) → 그 채널의 집계. 첨부 정본도 같은 칸에 더한다.
+    stats: dict[tuple[str, str], ChannelStat] = {}
     for doc in docs:
         ws = str(getattr(doc, "workspace", "") or "")
         if ws not in visible:
@@ -67,13 +83,21 @@ def build_tree(
                 key=ws, label=labels.get(ws, ws), is_self=(ws == own)
             )
             nodes[ws] = node
-        node.channels.append(
-            ChannelStat(
-                channel=str(getattr(doc, "channel", "") or "?"),
-                lines=len(getattr(doc, "raw_lines", []) or []),
-                last_ingested=str(getattr(doc, "last_ingested", "") or ""),
-            )
-        )
+        name = str(getattr(doc, "channel", "") or "?")
+        identity = str(getattr(doc, "channel_id", "") or "") or name
+        lines = len(getattr(doc, "raw_lines", []) or [])
+        last = str(getattr(doc, "last_ingested", "") or "")
+        stat = stats.get((ws, identity))
+        if stat is None:
+            stat = ChannelStat(channel=name, lines=lines, last_ingested=last)
+            stats[(ws, identity)] = stat
+            node.channels.append(stat)
+            continue
+        stat.docs += 1
+        stat.lines += lines
+        # ISO 문자열이라 사전순이 곧 시간순이다. 빈 값은 늘 진다.
+        if last > stat.last_ingested:
+            stat.last_ingested = last
 
     # 볼 수 있지만 아직 아무것도 없는 워크스페이스도 보여준다.
     # 빠뜨리면 "연결은 됐는데 수집이 0" 인 상태를 사람이 알아채지 못한다.
@@ -113,10 +137,12 @@ def render_tree(nodes: list[WorkspaceNode], *, max_channels: int = MAX_CHANNELS)
             head += " — 수집된 원문 없음"
         lines.append(head)
         for stat in node.channels[:max_channels]:
+            count = f"문서 {stat.docs}건 · " if stat.docs > 1 else ""
             lines.append(
-                f"    • {stat.channel} — {stat.lines}줄 (최근 {_stamp(stat.last_ingested)})"
+                f"    • {stat.channel} — {count}{stat.lines}줄 "
+                f"(최근 {_stamp(stat.last_ingested)})"
             )
-        rest = node.docs - max_channels
+        rest = len(node.channels) - max_channels
         if rest > 0:
             lines.append(f"    … 그 외 {rest}개 채널")
     return lines
@@ -126,6 +152,7 @@ def totals(nodes: list[WorkspaceNode]) -> dict:
     """LLM 에 넘길 사실. 문장을 지어낼 여지를 주지 않으려고 숫자만 담는다."""
     return {
         "워크스페이스수": len(nodes),
+        "채널수": sum(len(n.channels) for n in nodes),
         "문서수": sum(n.docs for n in nodes),
         "원문줄수": sum(n.lines for n in nodes),
         "워크스페이스별": [

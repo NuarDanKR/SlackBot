@@ -4834,9 +4834,9 @@ class WorkspaceBot:
             own=self.workspace,
         )
 
-    def _status_facts(self, client=None) -> dict:
+    def _status_facts(self, client=None, *, nodes=None, broken=None) -> dict:
         """상태 요약을 사실로 넘긴다. 상세 목록은 코드가 만든 블록을 그대로 붙인다."""
-        tree_totals = totals(self._status_tree())
+        tree_totals = totals(self._status_tree() if nodes is None else nodes)
         up = datetime.now(UTC) - self._started
         hours, rem = divmod(int(up.total_seconds()), 3600)
         return {
@@ -4851,7 +4851,7 @@ class WorkspaceBot:
             "아카이브_문서수": tree_totals["문서수"],
             "아카이브_원문줄수": tree_totals["원문줄수"],
             "워크스페이스별_수집": tree_totals["워크스페이스별"],
-            "형식위반_건수": len(self.store.broken()),
+            "형식위반_건수": len(self.store.broken() if broken is None else broken),
             "쓰기_불가_경로": self.path_problems or "없음",
         }
 
@@ -4882,11 +4882,16 @@ class WorkspaceBot:
                 fallback=self._memory(user_id),
             )
         if kind == "status":
-            block = self._status(client)
+            # 아카이브를 **한 번만** 훑는다. 예전에는 블록과 사실이 각자 `docs()`·
+            # `broken()` 을 불러 상태 한 번에 전체 문서 목록을 네 번 만들었다 —
+            # 「상태」 답이 17~25초 걸린 이유다(2026-12-10 문제 패킷).
+            nodes = self._status_tree()
+            broken = self.store.broken()
+            block = self._status(client, nodes=nodes, broken=broken)
             lead = write_from_facts(
                 router,
                 question=question,
-                facts=self._status_facts(client),
+                facts=self._status_facts(client, nodes=nodes, broken=broken),
                 fallback="",
                 max_tokens=300,
             )
@@ -4981,10 +4986,12 @@ class WorkspaceBot:
             ]
         )
 
-    def _status(self, client=None) -> str:
+    def _status(self, client=None, *, nodes=None, broken=None) -> str:
         """봇 자체 상태 — 아카이브 질의가 아니므로 LLM 을 호출하지 않는다(비용 0)."""
-        nodes = self._status_tree()
-        broken = self.store.broken()
+        if nodes is None:
+            nodes = self._status_tree()
+        if broken is None:
+            broken = self.store.broken()
         up = datetime.now(UTC) - self._started
         hours, rem = divmod(int(up.total_seconds()), 3600)
         conn = "Socket Mode 연결됨"
