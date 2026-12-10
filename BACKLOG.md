@@ -1616,6 +1616,7 @@ DM·검토 Canvas 항목을 뺐다. 옛 동작 테스트는 스위치를 내린 
 **6단계(2026-12-10) — 주간 소급.** 소급 큐가 처리한 날(만든 날·이미 현재인 날)의 주를 모아, 밤 실행이 그 **채널의 끝난 주만** 주간으로 만든다(`channel_week_digest.backfill_starts`, 최신 주부터). 전 채널×전 주로 넓히지 않고, 지문이 같은 주는 호출 0회. 상한·예산은 같은 실행의 남은 몫.
 **7단계(2026-12-10) — 채널 화면의 검토자 칸 정리.** 퇴역 스위치가 켜져 있으면 Slack 채널 생성·수정 모달에서 검토 승인자 칸과 검토 일정 안내를 빼고 「봇이 매일 자동으로 만든다」 한 줄을 보인다. 생성은 검토자 없이 된다(전에는 필수). 수정 모달에 칸이 없으면 「그대로 두기」 라 옛 검토자 행은 지워지지 않는다. 콘솔 채널 관리표는 「검토자 없음」 을 할 일로 세지 않고(`needsReviewer=false`, `missingReviewer=0`) `summary.reviewRetired=true` 로 화면이 칸을 숨길 수 있게 한다.
 **8단계(2026-12-10) — F 주별 답변 품질 지표.** `answer_quality.weekly` 가 QA 감사기록·피드백 원장을 KST 주(월요일)별로 센다 — 결말 비율(답함·부분·근거 없음·전문 봇 실패·되물음·예산·오류), 근거 0건, **요약 길잡이 사용**(검색 경로의 `approved_guide`·`digest_guide`, 이 커밋부터 기록), p50/p90 지연, 비용, 피드백(틀림·못 찾음 ±). 본문·이름은 읽지 않는다. 콘솔 `GET /api/quality/weekly?bot=tybot|vipbot&weeks=1..26`(관리자, 부분 관리자는 자기 워크스페이스, VIPBot 은 전체 관리자). 서버 진단 `scripts/diag_answer_quality.py` 는 같은 표에 수집 신선도(워크스페이스별 최근 원문)와 주별 요약 생산(승인 항목·일일 digest·검토 대기)을 나란히 놓는다 — 「요즘 답이 안 된다」 가 근거 부족인지·전문 봇 장애인지·수집 정지인지 가른다.
+**9단계(2026-12-10) — 자동 digest 기본 운영(Codex P0-4, `0c19aef`→cherry-pick).** `update.sh` 가 스키마 적용 뒤, 전용 DSN 이 있을 때 `tybot-channel-digest.timer` 를 **처음 한 번** 켠다(표지 `/var/lib/tybot/deploy-defaults/…`, 콘솔에서 끈 것은 배포가 되살리지 않음). 재배포해도 중복 실행 없음: oneshot·advisory lock·같은 지문이면 호출 0(시험). 일일·주간·소급·당일 확정은 batch 풀만 쓰고, 소진되면 digest 만 다음 회차로 넘어가며 원문 검색은 계속된다(시험). 콘솔 배치 표에 이 타이머 추가. 운영 숫자 `digest_health.snapshot` 은 서버 `scripts/diag_digest.py` 와 콘솔 `GET /api/digest/health`(전체 관리자)가 같이 쓴다: 마지막 성공, 어제 채널 처리/원문 없음/미완, 소급 잔량, 비용·캐시 적중률, stale.
 **남은 것:** 조직장 보고(B-109)가 주간 행을 받는 사람 권한으로 거르기(이미 채널 블록 단위로 보낼 때 거른다 — 확인만).
 
 ## B-108
@@ -1665,6 +1666,8 @@ digest revision 당 1회 생성, 전달은 `org_report_delivery`(채널별 독�
 **콘솔 재전송(2026-12-10).** `POST /api/org-reports/{id}/resend`(전체 관리자·CSRF·사유·감사) — 그 보고의 `failed`·`empty` 전달만 `queued` 로 되돌린다(시도 0). 다음 5분 회차에 받는 사람의 **그때 권한**으로 다시 걸러 보낸다. 모델 호출 0, 본문 재생성 없음. `sent` 는 다시 보내지 않는다.
 관점 profile(CEO·CFO)은 받는 사람 정의가 필요하다(오너 확인 대기 — CEO·CFO 는 팀·본부 조직장이 아니라 지금 대상 규칙에 안 든다). 이메일은 그룹웨어 알림 호출 방식을 받은 뒤.
 
+
+**2단계(2026-12-10) — 17시 일일 보고를 당일로(Codex P1-1).** `period_of("daily")` = 오늘. 보고 직전 `report_day_digest` 가 보고 대상 조직 채널의 그날 digest 를 같은 batch 경로·batch 풀로 하루 한 번 확정한다(`digest_run.kind='report_day'`, 스키마 CHECK 확장). 다른 실행이 잠금을 쥐면 그 회차는 일일을 미룬다. 17시 이후 원문은 다음 날 밤 정규 digest 가 그날을 다시 만들고(당일 판 stale), 보고는 다시 보내지 않는다. 주간은 월 07:30 직전 주 그대로. `tybot-org-report.service` 에 digest DSN env, Timeout 3600. 이메일은 이번 범위에서 제외(Codex 지시).
 
 ## B-110
 ### VIPBot 관점 보고 — 본사 팀별 중요사항을 CEO·CFO·본부장 관점으로
