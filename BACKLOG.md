@@ -1685,8 +1685,11 @@ digest revision 당 1회 생성, 전달은 `org_report_delivery`(채널별 독�
 기본 종류 weekly). 스키마 `deploy/sql/perspective_report_schema.sql`(org_report 뒤). 콘솔 API(전체 관리자,
 CSRF·감사): `GET /api/perspective-reports`(관점·조직·섹션·정책·받는 사람 사번과 VIPBot 판정 코드, 이름 없음),
 `PUT /api/perspective-reports/{key}/policy`, `PUT /api/perspective-reports/{key}/recipients`(CEO·CFO만, 재직 사번만).
-**남은 것:** 서버 스키마 적용, 콘솔 화면(console-web), 본부장이 B-109 조직장 보고도 켜져 있으면 DM 이
-둘(TYBot 멤버십 기준 전 섹션 / VIPBot 관점) — 운영에서 하나를 끄거나 합칠지 확인.
+**본부장은 한 통(2026-12-10 오너 결정).** 본부장 관점이 켜져 있으면 조직장 보고(B-109)는 토목·건축·투자사업본부를
+건너뛴다(`org_report.view_owned_orgs`) — 본부장은 VIPBot 관점 보고 하나만 받는다. 관점 정책을 못 읽으면 조직장
+보고가 전처럼 간다. 범위는 그 본부와 하위 조직뿐(`org_scope`). 권한은 VIP 근거 채널 그대로(오너 선택 a) —
+**본부 하위 팀 채널을 VIPBot 근거 채널로 등록해야 보고에 실린다.** 등록 안 된 채널만 있으면 빈 보고(`empty`).
+**남은 것:** 서버 스키마 적용, 콘솔 화면(console-web), 본부 하위 채널의 VIP 근거 채널 등록(운영).
 ## B-101
 ### 비용 가드가 끈 Vision 무료 카탈로그를 콘솔에서 재검증(다시 켜기)
 

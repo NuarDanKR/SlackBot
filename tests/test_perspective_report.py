@@ -454,3 +454,65 @@ def test_designating_unknown_employees_is_refused_and_valid_ones_are_audited(mon
 def test_console_registers_the_routes():
     src = (ROOT / "src/tybot/console/app.py").read_text(encoding="utf-8")
     assert "perspective_report_routes.build_router(" in src
+
+
+# --- 본부장은 한 통 · 자기 본부 하위만 (2026-12-10 오너 결정) ---------------------------
+
+
+def _org_report_conn(hq_on: bool):
+    return _Conn(
+        {
+            "FROM perspective_policy": [{"perspective": "hq_head", "enabled": hq_on, "kinds": ["weekly"]}],
+            "FROM org_unit o JOIN employee e": [
+                {"code": "ABB300", "name": "토목본부", "kind": "hq", "emp_no": "H1", "workspace": "mgmt",
+                 "slack_user": "U1"},
+                {"code": "ABB110", "name": "기획팀", "kind": "team", "emp_no": "T1", "workspace": "mgmt",
+                 "slack_user": "U2"},
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize("hq_on, expected", [(True, ["ABB110"]), (False, ["ABB110", "ABB300"])])
+def test_org_report_skips_hqs_whose_head_gets_the_view(stub_assembly, hq_on, expected):
+    conn = _org_report_conn(hq_on)
+    rep.plan(conn, "/a", "weekly", WEEK, active=[])
+    codes = [p[1] for s, p in conn.log if s.startswith("INSERT INTO org_report (")]
+    assert sorted(codes) == expected
+
+
+def test_org_report_still_runs_when_the_view_schema_is_missing(stub_assembly, monkeypatch):
+    def broken(conn):
+        raise RuntimeError("relation perspective_policy does not exist")
+
+    monkeypatch.setattr(pr, "load_policy", broken)
+    conn = _org_report_conn(True)
+    rep.plan(conn, "/a", "weekly", WEEK, active=[])
+    codes = [p[1] for s, p in conn.log if s.startswith("INSERT INTO org_report (")]
+    assert "ABB300" in codes
+
+
+def test_an_hq_view_holds_only_its_own_subtree(monkeypatch):
+    """토목본부 보고에 건축본부 하위 채널이 섞이지 않는다 — 범위는 그 본부의 하위 조직뿐."""
+    monkeypatch.setattr(rep, "org_channels", lambda conn, root, active: [
+        rep.OrgChannel("mgmt", "C340", "#팀-토목현장", "ABB340"),  # 토목본부 하위
+        rep.OrgChannel("mgmt", "C540", "#팀-건축현장", "ABB540"),  # 건축본부 하위
+    ])
+    trees = {"ABB300": {"ABB300", "ABB340"}, "ABB500": {"ABB500", "ABB540"}, "ABB1300": {"ABB1300"}}
+    monkeypatch.setattr(rep, "org_scope", lambda conn, org: trees[org])
+    seen = {}
+
+    def assemble(conn, kind, start, channels):
+        blocks = [_block(c.workspace, c.channel_id, _item("issues", "i")) for c in channels]
+        return blocks, [b["digestId"] for b in blocks]
+
+    monkeypatch.setattr(rep, "assemble", assemble)
+    conn = _plan_conn()
+    pr.plan(conn, "/a", "weekly", WEEK, vip_workspaces=["exec"],
+            policy={"hq_head": {"enabled": True, "kinds": ["weekly"]}}, active=[])
+    import json
+
+    for s, p in conn.log:
+        if s.startswith("INSERT INTO org_report ("):
+            seen[p[1]] = [b["channelId"] for b in json.loads(p[5])]
+    assert seen == {"view:hq_head:ABB300": ["C340"], "view:hq_head:ABB500": ["C540"]}

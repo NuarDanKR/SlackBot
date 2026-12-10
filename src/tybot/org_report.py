@@ -287,6 +287,25 @@ class PlanStats:
         }
 
 
+def view_owned_orgs(conn) -> frozenset[str]:
+    """본부장 관점 보고(B-110)가 켜져 있으면 그 본부들. 조직장 보고는 그 본부를 건너뛴다.
+
+    본부장에게 DM 이 두 통(조직장 보고 · 관점 보고) 가지 않게 한다. 관점 정책을 읽지 못하면
+    (스키마 미적용) 빈 집합 — 조직장 보고가 전처럼 간다. 꺼진 것을 켜진 것으로 읽으면 본부장은
+    아무 보고도 못 받는다.
+    """
+    from . import perspective_report as pr
+
+    try:
+        policy = pr.load_policy(conn)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        return frozenset()
+    if not (policy.get("hq_head") or {}).get("enabled"):
+        return frozenset()
+    return frozenset(pr.PERSPECTIVES["hq_head"].orgs)
+
+
 def plan(conn, root, kind: str, start: date, *, active=None) -> PlanStats:
     """조직마다 보고를 만들고(없으면) 받는 사람마다 전달을 큐에 넣는다. 멱등이다.
 
@@ -300,7 +319,10 @@ def plan(conn, root, kind: str, start: date, *, active=None) -> PlanStats:
     stats = PlanStats()
     active = batch.active_channels(conn) if active is None else active
     channels = org_channels(conn, root, active)
+    handed_over = view_owned_orgs(conn)
     for target in targets(conn):
+        if target.org_code in handed_over:
+            continue  # 본부장은 VIPBot 관점 보고 한 통만 받는다(B-110, 2026-12-10 오너 결정)
         stats.orgs += 1
         scope = org_scope(conn, target.org_code)
         mine = [c for c in channels if c.org_code in scope]
