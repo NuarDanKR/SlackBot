@@ -11,6 +11,7 @@
 
 환경설정 쓰기는 admin 전용 허용 목록만 제공한다. 원문·시크릿·임의 파일 편집 경로는 없다.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -223,7 +224,7 @@ class ChannelOwnerBody(BaseModel):
     """채널 담당자 일괄 지정."""
 
     owner: str = Field(min_length=1, max_length=40)
-    channels: list[str] = Field(min_length=1, max_length=500)   # "워크스페이스:채널ID"
+    channels: list[str] = Field(min_length=1, max_length=500)  # "워크스페이스:채널ID"
     # 기존 담당자는 그 채널을 만든 실제 요청자일 수 있다. 덮으려면 명시해야 한다.
     overwrite: bool = False
 
@@ -299,11 +300,11 @@ def login(
         code = str(e)
         if code == "bad_password":
             logger.warning("로그인 실패(임시 비밀번호) — 이메일 %r", body.email)
-            raise HTTPException(status_code=401,
-                                detail="아이디 또는 비밀번호가 맞지 않습니다.") from e
+            raise HTTPException(
+                status_code=401, detail="아이디 또는 비밀번호가 맞지 않습니다."
+            ) from e
         if code != "database_unavailable":
-            raise HTTPException(status_code=password_issue.CODES.get(code, 401),
-                                detail=code) from e
+            raise HTTPException(status_code=password_issue.CODES.get(code, 401), detail=code) from e
     except Exception:
         logger.exception("임시 비밀번호 상태 확인 실패 — 보통 로그인으로 진행")
     try:
@@ -354,21 +355,29 @@ def change_password(
     """
     _check_write_request(request)
     try:
-        result = password_issue.change(password_issue.login_email(body.email),
-                                         body.currentPassword, body.newPassword)
+        result = password_issue.change(
+            password_issue.login_email(body.email), body.currentPassword, body.newPassword
+        )
     except password_issue.PasswordError as e:
         code = str(e)
         if code == "bad_password":
-            raise HTTPException(status_code=401,
-                                detail="아이디 또는 비밀번호가 맞지 않습니다.") from e
+            raise HTTPException(
+                status_code=401, detail="아이디 또는 비밀번호가 맞지 않습니다."
+            ) from e
         raise HTTPException(status_code=password_issue.CODES.get(code, 422), detail=code) from e
     try:
         auth.reload()
     except AuthConfigurationError:
         logger.exception("비밀번호 변경 후 계정 재조회 실패")
-    _audit_event(actor=result["email"], category="console-user", action="password-change",
-                 target_type="console-user", target_id=result["email"], outcome="succeeded",
-                 metadata={})
+    _audit_event(
+        actor=result["email"],
+        category="console-user",
+        action="password-change",
+        target_type="console-user",
+        target_id=result["email"],
+        outcome="succeeded",
+        metadata={},
+    )
     return {"ok": True}
 
 
@@ -385,6 +394,7 @@ def _visible(user: ConsoleUser, rows: list[dict], key: str = "workspace") -> lis
 # ---------------------------------------------------------------------------
 # 읽기 엔드포인트
 # ---------------------------------------------------------------------------
+
 
 def _me(user: ConsoleUser) -> dict:
     return {
@@ -490,19 +500,21 @@ def _workspace_runtime_status(user: ConsoleUser) -> list[dict]:
         else:
             answer_health = "watch" if no_hits or slow else "ok"
             error_health = "ok"
-        enriched.append({
-            **workspace,
-            "answersToday": len(records),
-            "answerErrorsToday": errors,
-            "noHitAnswersToday": no_hits,
-            "slowAnswersToday": slow,
-            "lastAnsweredAt": max(
-                (str(row.get("ts") or "") for row in records),
-                default=None,
-            ),
-            "answerHealth": answer_health,
-            "errorHealth": error_health,
-        })
+        enriched.append(
+            {
+                **workspace,
+                "answersToday": len(records),
+                "answerErrorsToday": errors,
+                "noHitAnswersToday": no_hits,
+                "slowAnswersToday": slow,
+                "lastAnsweredAt": max(
+                    (str(row.get("ts") or "") for row in records),
+                    default=None,
+                ),
+                "answerHealth": answer_health,
+                "errorHealth": error_health,
+            }
+        )
     return enriched
 
 
@@ -544,9 +556,9 @@ def answers_dashboard(
             limit=500,
         )
         specialist_calls = [
-            row for row in specialist_calls
-            if period_start.isoformat() <= str(row.get("at") or "")[:10]
-            <= period_end.isoformat()
+            row
+            for row in specialist_calls
+            if period_start.isoformat() <= str(row.get("at") or "")[:10] <= period_end.isoformat()
         ]
     return {
         "today": usage_data["asOf"][:10],
@@ -559,7 +571,8 @@ def answers_dashboard(
         "limitUsd": usage_data["limitUsd"],
         "answers": {key: value for key, value in answers.items() if key != "problems"},
         "feedback": {
-            key: value for key, value in feedback.items()
+            key: value
+            for key, value in feedback.items()
             if key not in {"items", "contributors", "problems"}
         },
         "specialists": {
@@ -577,7 +590,8 @@ def operations_dashboard(user: User) -> dict:
     specialist_errors = 0
     with contextlib.suppress(specialist_store.SpecialistStoreError):
         specialist_errors = sum(
-            1 for row in specialist_store.list_specialists()
+            1
+            for row in specialist_store.list_specialists()
             if row.get("health") == "error" or row.get("state") == "error"
         )
     timer_rows = []
@@ -634,9 +648,7 @@ def export_answer_issues(
         )
     except (OSError, ValueError) as e:
         logger.exception("답변 문제 패킷 생성 실패")
-        raise HTTPException(
-            status_code=503, detail=f"문제 패킷을 만들지 못했습니다: {e}"
-        ) from e
+        raise HTTPException(status_code=503, detail=f"문제 패킷을 만들지 못했습니다: {e}") from e
 
     name = answer_issues.report_filename(generated_at=generated_at, workspace=scope)
     _audit_event(
@@ -651,7 +663,10 @@ def export_answer_issues(
     )
     logger.warning(
         "답변 문제 패킷 반출 actor=%s days=%s workspace=%s bytes=%d",
-        user.email, days, scope or "전체", len(report.encode("utf-8")),
+        user.email,
+        days,
+        scope or "전체",
+        len(report.encode("utf-8")),
     )
     return Response(
         content=report.encode("utf-8"),
@@ -704,10 +719,7 @@ def questions(
     if workspace:
         rows = [row for row in rows if row.get("workspace") == workspace]
     if result:
-        rows = [
-            row for row in rows
-            if row.get("reason") == result or row.get("intent") == result
-        ]
+        rows = [row for row in rows if row.get("reason") == result or row.get("intent") == result]
     return {
         "today": reader._now().date().isoformat(),
         "periodStart": period_start.isoformat(),
@@ -745,9 +757,7 @@ def list_answer_records(
         asker=asker,
         bot=bot.strip().lower()[:40],
     )
-    feedback = answer_records.feedback_rows(
-        max(1, (reader._now().date() - period_start).days + 1)
-    )
+    feedback = answer_records.feedback_rows(max(1, (reader._now().date() - period_start).days + 1))
     if result == "feedback":
         feedback_ids = {
             str(item.get("qa_record_id") or "")
@@ -894,12 +904,18 @@ def archive_revision_lines(
     summary = plan.summary()
     if payload.apply:
         _audit_event(
-            actor=user.email, category="archive", action="revision-line-backfill",
+            actor=user.email,
+            category="archive",
+            action="revision-line-backfill",
             target_type="channel" if channel_id else "workspace",
-            target_id=channel_id or workspace, workspace=workspace, outcome="succeeded",
+            target_id=channel_id or workspace,
+            workspace=workspace,
+            outcome="succeeded",
             metadata={
-                "mismatched": summary["mismatched"], "fixable": summary["fixable"],
-                "unresolved": summary["unresolved"], "written": written,
+                "mismatched": summary["mismatched"],
+                "fixable": summary["fixable"],
+                "unresolved": summary["unresolved"],
+                "written": written,
             },
         )
     return {**summary, "applied": payload.apply, "written": written}
@@ -920,7 +936,8 @@ def archive_attachment_reprocess(
     if not user.may_see(payload.workspace):
         raise HTTPException(status_code=403, detail="이 워크스페이스를 관리할 권한이 없습니다.")
     matches = [
-        item for item in scan(reader.archive_dir())
+        item
+        for item in scan(reader.archive_dir())
         if item.workspace == payload.workspace
         and item.channel_id == payload.channel_id
         and item.file_id == payload.file_id
@@ -929,9 +946,13 @@ def archive_attachment_reprocess(
         raise HTTPException(status_code=404, detail="재처리할 첨부를 찾지 못했습니다.")
     item = matches[0]
     if item.status == PII_REFUSED:
-        raise HTTPException(status_code=409, detail="민감정보 정책으로 제외된 파일은 재처리할 수 없습니다.")
+        raise HTTPException(
+            status_code=409, detail="민감정보 정책으로 제외된 파일은 재처리할 수 없습니다."
+        )
     if not item.conversion_failed:
-        raise HTTPException(status_code=409, detail="현재 변환 실패 상태인 첨부만 재처리할 수 있습니다.")
+        raise HTTPException(
+            status_code=409, detail="현재 변환 실패 상태인 첨부만 재처리할 수 있습니다."
+        )
     if item.object_path is None or not item.object_path.is_file():
         raise HTTPException(status_code=409, detail="보존된 원본이 없어 재처리할 수 없습니다.")
     try:
@@ -946,11 +967,18 @@ def archive_attachment_reprocess(
             force=True,
         )
     except (OSError, conversion_queue.QueueUnavailable) as exc:
-        logger.warning("첨부 재처리 요청 실패 workspace=%s channel=%s file=%s: %s",
-                       item.workspace, item.channel_id, item.file_id, exc)
+        logger.warning(
+            "첨부 재처리 요청 실패 workspace=%s channel=%s file=%s: %s",
+            item.workspace,
+            item.channel_id,
+            item.file_id,
+            exc,
+        )
         raise HTTPException(status_code=503, detail="재처리 큐를 사용할 수 없습니다.") from exc
     if job_id is None:
-        raise HTTPException(status_code=409, detail="이 첨부는 재처리 정책상 큐에 넣을 수 없습니다.")
+        raise HTTPException(
+            status_code=409, detail="이 첨부는 재처리 정책상 큐에 넣을 수 없습니다."
+        )
     _audit_event(
         actor=user.email,
         category="attachment",
@@ -1067,7 +1095,9 @@ def archive_attachment_preview(
         raise HTTPException(status_code=404, detail="확인할 격리 이미지를 찾지 못했습니다.")
     media_type = _attachment_preview_type(path)
     if media_type is None:
-        raise HTTPException(status_code=415, detail="콘솔에서 미리 볼 수 있는 이미지 형식이 아닙니다.")
+        raise HTTPException(
+            status_code=415, detail="콘솔에서 미리 볼 수 있는 이미지 형식이 아닙니다."
+        )
     _audit_event(
         actor=user.email,
         category="attachment",
@@ -1113,7 +1143,8 @@ def answer_diagnostic_evidence(
         rows = [row for row in rows if str(row.get("workspace", "")) in user.workspaces]
     rows.sort(key=lambda row: str(row.get("ts", "")), reverse=True)
     notable = [
-        row for row in rows
+        row
+        for row in rows
         if str(row.get("error") or "").strip()
         or int(row.get("hits") or 0) == 0
         or int(row.get("elapsed_ms") or 0) > health.SLOW_MS
@@ -1133,13 +1164,13 @@ def answer_diagnostic_evidence(
                 "at": row.get("ts", ""),
                 "workspace": row.get("workspace", ""),
                 "question": row.get("question", ""),
-                  "reason": (
-                      "error"
-                      if str(row.get("error") or "").strip()
-                      else "no_hits"
-                      if int(row.get("hits") or 0) == 0
-                      else "slow"
-                  ),
+                "reason": (
+                    "error"
+                    if str(row.get("error") or "").strip()
+                    else "no_hits"
+                    if int(row.get("hits") or 0) == 0
+                    else "slow"
+                ),
                 "hits": int(row.get("hits") or 0),
                 "citations": list(row.get("citations") or []),
                 "model": row.get("model") or "-",
@@ -1290,7 +1321,8 @@ def _visible_specialist_requests(user: ConsoleUser, rows: list[dict]) -> list[di
     if user.all_workspaces:
         return rows
     return [
-        row for row in rows
+        row
+        for row in rows
         if set((row.get("proposal") or {}).get("workspaces") or []) & set(user.workspaces)
     ]
 
@@ -1325,14 +1357,16 @@ def models(user: User) -> dict:
         if spec.model in seen:
             continue
         seen.add(spec.model)
-        out.append({
-            "model": key,
-            "provider": spec.provider,
-            "inputPer1M": spec.input_price_per_mtok,
-            "outputPer1M": spec.output_price_per_mtok,
-            "maxSensitivity": spec.max_sensitivity.value,
-            "usable": spec.provider in configured,
-        })
+        out.append(
+            {
+                "model": key,
+                "provider": spec.provider,
+                "inputPer1M": spec.input_price_per_mtok,
+                "outputPer1M": spec.output_price_per_mtok,
+                "maxSensitivity": spec.max_sensitivity.value,
+                "usable": spec.provider in configured,
+            }
+        )
     out.sort(key=lambda row: (row["provider"], row["inputPer1M"]))
     return {"models": out}
 
@@ -1545,31 +1579,41 @@ def specialist_calls(
         except specialist_store.SpecialistStoreError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
     calls = [
-            {
-                "id": str(row["id"]), "at": row["at"], "workspace": row["workspace"],
-                "specialist": row["specialist"], "routingReason": row["routing_reason"],
-                "confidence": float(row["confidence"]) if row["confidence"] is not None else None,
-                "result": row["result"], "elapsedMs": row["elapsed_ms"],
-                "costUsd": float(row["cost_usd"]), "errorCode": row["error_code"],
-                "qaRecordKey": str(row.get("qa_record_id") or ""),
-                "decisionId": str(row.get("decision_id") or ""),
-                "taskIndex": int(row.get("task_index") or 0),
-                "taskKind": str(row.get("task_kind") or ""),
-                "requiredCapability": str(row.get("required_capability") or ""),
-                # 빈 값은 봇을 남기기 전 기록이다(또는 Slack 밖에서 부른 호출).
-                "bot": str(row.get("bot") or ""),
-                "answerResult": "",
-            }
-            for row in rows
+        {
+            "id": str(row["id"]),
+            "at": row["at"],
+            "workspace": row["workspace"],
+            "specialist": row["specialist"],
+            "routingReason": row["routing_reason"],
+            "confidence": float(row["confidence"]) if row["confidence"] is not None else None,
+            "result": row["result"],
+            "elapsedMs": row["elapsed_ms"],
+            "costUsd": float(row["cost_usd"]),
+            "errorCode": row["error_code"],
+            "qaRecordKey": str(row.get("qa_record_id") or ""),
+            "decisionId": str(row.get("decision_id") or ""),
+            "taskIndex": int(row.get("task_index") or 0),
+            "taskKind": str(row.get("task_kind") or ""),
+            "requiredCapability": str(row.get("required_capability") or ""),
+            # 빈 값은 봇을 남기기 전 기록이다(또는 Slack 밖에서 부른 호출).
+            "bot": str(row.get("bot") or ""),
+            "answerResult": "",
+        }
+        for row in rows
     ]
     if not specialist_key and result_key in ("", answer_records.DIRECT_RESULT):
         called = {call["qaRecordKey"] for call in calls if call["qaRecordKey"]}
         try:
             # 전문 봇 호출 쪽 기록이 비어 있는 오래된 질문에는 그 호출의 봇을 모른다.
             # 직접 답한 질문의 봇은 감사기록 폴더가 정답이다.
-            calls.extend(answer_records.direct_answer_rows(
-                exclude_keys=called, allowed=allowed, bot=bot_key, limit=limit,
-            ))
+            calls.extend(
+                answer_records.direct_answer_rows(
+                    exclude_keys=called,
+                    allowed=allowed,
+                    bot=bot_key,
+                    limit=limit,
+                )
+            )
         except OSError as exc:
             logger.warning("직접 답변 기록을 읽지 못했습니다: %s", exc)
         calls.sort(key=lambda call: _sort_at(call["at"]), reverse=True)
@@ -1616,9 +1660,20 @@ def create_specialist_request(
         except specialist_git.SpecialistGitError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         protected = (
-            "repositoryUrl", "releaseRef", "sourceCommit", "artifactHashes",
-            "sourceType", "sourceName", "bundleSha256", "key", "name", "domain",
-            "adapter", "version", "contractVersion", "rules",
+            "repositoryUrl",
+            "releaseRef",
+            "sourceCommit",
+            "artifactHashes",
+            "sourceType",
+            "sourceName",
+            "bundleSha256",
+            "key",
+            "name",
+            "domain",
+            "adapter",
+            "version",
+            "contractVersion",
+            "rules",
         )
         if any(proposal.get(field) != imported.get(field) for field in protected):
             raise HTTPException(
@@ -1633,14 +1688,17 @@ def create_specialist_request(
     except specialist_store.SpecialistStoreError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="specialist", action="change-request",
-        target_type="specialist", target_id=body.key, outcome="requested",
+        actor=user.email,
+        category="specialist",
+        action="change-request",
+        target_type="specialist",
+        target_id=body.key,
+        outcome="requested",
         metadata={"requestId": request_id, "state": body.state, "adapter": body.adapter},
     )
     return {
         "requests": [
-            _specialist_request_response(row)
-            for row in _visible_specialist_requests(user, rows)
+            _specialist_request_response(row) for row in _visible_specialist_requests(user, rows)
         ]
     }
 
@@ -1689,13 +1747,21 @@ def decide_specialist_request(
         requests = specialist_store.list_requests()
     except specialist_store.SpecialistStoreError as exc:
         _audit_event(
-            actor=user.email, category="specialist", action=decision,
-            target_type="specialist-request", target_id=str(request_id), outcome="failed",
+            actor=user.email,
+            category="specialist",
+            action=decision,
+            target_type="specialist-request",
+            target_id=str(request_id),
+            outcome="failed",
         )
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="specialist", action=decision,
-        target_type="specialist-request", target_id=str(request_id), outcome="succeeded",
+        actor=user.email,
+        category="specialist",
+        action=decision,
+        target_type="specialist-request",
+        target_id=str(request_id),
+        outcome="succeeded",
         metadata={"selfDecided": self_decided},
     )
     return {
@@ -1739,7 +1805,7 @@ def _require_runtime_ready() -> None:
         raise HTTPException(
             status_code=503,
             detail="실행형 런타임 스키마가 아직 적용되지 않았습니다"
-                   "(deploy/sql/specialist_runtime_schema.sql).",
+            "(deploy/sql/specialist_runtime_schema.sql).",
         )
 
 
@@ -1780,28 +1846,30 @@ def specialist_runtime_overview(user: User, key: str = "") -> dict:
 
 
 @app.post("/api/specialist-runtime/sources/git")
-def submit_runtime_git_source(
-    body: RuntimeGitBody, request: Request, user: User
-) -> dict:
+def submit_runtime_git_source(body: RuntimeGitBody, request: Request, user: User) -> dict:
     """공개 Git 태그를 제출한다. **체크아웃하지 않는다** — 형식만 본다."""
     _require_developer(user)
     _check_write_request(request)
     _require_runtime_ready()
     _runtime_scope(user, body.key)
     try:
-        url, ref = specialist_source.validate_git_source(
-            body.repositoryUrl, body.releaseRef
-        )
+        url, ref = specialist_source.validate_git_source(body.repositoryUrl, body.releaseRef)
         source_id = specialist_runtime_store.create_source(
-            specialist=body.key, source_type="git", submitted_by=user.email,
-            repository_url=url, release_ref=ref,
+            specialist=body.key,
+            source_type="git",
+            submitted_by=user.email,
+            repository_url=url,
+            release_ref=ref,
         )
-    except (specialist_source.SourceError,
-            specialist_runtime_store.RuntimeStoreError) as exc:
+    except (specialist_source.SourceError, specialist_runtime_store.RuntimeStoreError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="specialist-runtime", action="submit-git",
-        target_type="specialist-source", target_id=str(source_id), outcome="requested",
+        actor=user.email,
+        category="specialist-runtime",
+        action="submit-git",
+        target_type="specialist-source",
+        target_id=str(source_id),
+        outcome="requested",
         metadata={"specialist": body.key, "releaseRef": ref},
     )
     return {"sourceId": source_id, "repositoryUrl": url, "releaseRef": ref}
@@ -1831,8 +1899,8 @@ async def submit_runtime_zip_source(
             raise HTTPException(
                 status_code=413,
                 detail=f"소스 ZIP 은 "
-                       f"{specialist_source.MAX_UPLOAD_BYTES // (1024 * 1024)}MB 를 "
-                       "넘을 수 없습니다.",
+                f"{specialist_source.MAX_UPLOAD_BYTES // (1024 * 1024)}MB 를 "
+                "넘을 수 없습니다.",
             )
         content.extend(chunk)
     try:
@@ -1845,20 +1913,28 @@ async def submit_runtime_zip_source(
         # 배포가 그 경로를 지우거나 덮을 수 있고, 그러면 제출물이 조용히 사라진다.
         quarantine_key = specialist_source.store(bytes(content), heartbeat.state_dir())
         source_id = specialist_runtime_store.create_source(
-            specialist=key, source_type="zip", submitted_by=user.email,
-            source_name=filename or "", bundle_sha256=bundle.bundle_sha256,
+            specialist=key,
+            source_type="zip",
+            submitted_by=user.email,
+            source_name=filename or "",
+            bundle_sha256=bundle.bundle_sha256,
             quarantine_key=quarantine_key,
         )
-    except (specialist_source.SourceError,
-            specialist_runtime_store.RuntimeStoreError) as exc:
+    except (specialist_source.SourceError, specialist_runtime_store.RuntimeStoreError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="specialist-runtime", action="submit-zip",
-        target_type="specialist-source", target_id=str(source_id), outcome="requested",
+        actor=user.email,
+        category="specialist-runtime",
+        action="submit-zip",
+        target_type="specialist-source",
+        target_id=str(source_id),
+        outcome="requested",
         # **파일 내용도 검역 경로도 남기지 않는다.** 해시와 수치뿐이다.
         metadata={
-            "specialist": key, "sha256": bundle.bundle_sha256,
-            "entries": bundle.entries, "version": bundle.manifest.version,
+            "specialist": key,
+            "sha256": bundle.bundle_sha256,
+            "entries": bundle.entries,
+            "version": bundle.manifest.version,
         },
     )
     return {
@@ -1888,14 +1964,20 @@ def activate_runtime_deployment(
         specialist_runtime_store.activate(deployment_id, actor=user.email)
     except specialist_runtime_store.RuntimeStoreError as exc:
         _audit_event(
-            actor=user.email, category="specialist-runtime", action="activate",
-            target_type="specialist-deployment", target_id=str(deployment_id),
+            actor=user.email,
+            category="specialist-runtime",
+            action="activate",
+            target_type="specialist-deployment",
+            target_id=str(deployment_id),
             outcome="failed",
         )
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="specialist-runtime", action="activate",
-        target_type="specialist-deployment", target_id=str(deployment_id),
+        actor=user.email,
+        category="specialist-runtime",
+        action="activate",
+        target_type="specialist-deployment",
+        target_id=str(deployment_id),
         outcome="succeeded",
         metadata={"specialist": row["specialist"], "digest": row["image_digest"]},
     )
@@ -1919,8 +2001,12 @@ def disable_runtime_specialist(
     except specialist_runtime_store.RuntimeStoreError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="specialist-runtime", action="disable",
-        target_type="specialist", target_id=key, outcome="succeeded",
+        actor=user.email,
+        category="specialist-runtime",
+        action="disable",
+        target_type="specialist",
+        target_id=key,
+        outcome="succeeded",
         metadata={"note": body.note[:200]},
     )
     return {"deployments": specialist_runtime_store.list_deployments(key)}
@@ -1948,8 +2034,12 @@ def rollback_runtime_specialist(
     except specialist_runtime_store.RuntimeStoreError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="specialist-runtime", action="rollback",
-        target_type="specialist", target_id=key, outcome="requested",
+        actor=user.email,
+        category="specialist-runtime",
+        action="rollback",
+        target_type="specialist",
+        target_id=key,
+        outcome="requested",
         metadata={"digest": target["image_digest"], "deploymentId": new_id},
     )
     return {
@@ -1970,8 +2060,11 @@ def audit_events(
     _require_admin(user)
     return {
         "events": audit_store.list_events(
-            qa_log_dir=reader.qa_log_dir(), category=category.strip(),
-            workspace=workspace.strip(), actor=actor.strip(), limit=limit,
+            qa_log_dir=reader.qa_log_dir(),
+            category=category.strip(),
+            workspace=workspace.strip(),
+            actor=actor.strip(),
+            limit=limit,
         )
     }
 
@@ -2090,7 +2183,9 @@ def put_env_settings(
         raise HTTPException(status_code=422, detail=str(e)) from e
     except OSError as e:
         logger.error("환경변수 설정 저장 실패: %s", e)
-        raise HTTPException(status_code=500, detail="환경변수 설정 파일을 저장하지 못했습니다.") from e
+        raise HTTPException(
+            status_code=500, detail="환경변수 설정 파일을 저장하지 못했습니다."
+        ) from e
 
     try:
         env_settings.audit_change(user.display(), user.email, changed, "applied")
@@ -2125,9 +2220,7 @@ def _env_token_keys() -> set[str]:
 
     keys: set[str] = set()
     configured = [
-        key.strip().lower()
-        for key in (os.getenv("WORKSPACES") or "").split(",")
-        if key.strip()
+        key.strip().lower() for key in (os.getenv("WORKSPACES") or "").split(",") if key.strip()
     ]
     for key in configured:
         suffix = env_suffix(key)
@@ -2136,10 +2229,7 @@ def _env_token_keys() -> set[str]:
             and os.getenv(f"SLACK_APP_TOKEN_{suffix}", "").strip()
         ):
             keys.add(key)
-    if (
-        os.getenv("SLACK_BOT_TOKEN", "").strip()
-        and os.getenv("SLACK_APP_TOKEN", "").strip()
-    ):
+    if os.getenv("SLACK_BOT_TOKEN", "").strip() and os.getenv("SLACK_APP_TOKEN", "").strip():
         keys.add(os.getenv("PILOT_WORKSPACE", "pilot").lower())
     return keys
 
@@ -2218,8 +2308,11 @@ def put_workspace(key: str, body: WorkspaceBody, request: Request, user: User) -
         # 판단할 수 있다. 못 읽으면 필요한 쪽으로 친다.
         try:
             before = next(
-                (r for r in workspace_store.list_workspaces()
-                 if str(r["key"]).lower() == key.strip().lower()),
+                (
+                    r
+                    for r in workspace_store.list_workspaces()
+                    if str(r["key"]).lower() == key.strip().lower()
+                ),
                 None,
             )
         except workspace_store.WorkspaceStoreError:
@@ -2473,9 +2566,7 @@ def verify_workspace_service(
     _check_write_request(request)
     workspace = key.strip().lower()
     try:
-        problem = workspace_service_identity.verify_service(
-            workspace, service, actor=user.email
-        )
+        problem = workspace_service_identity.verify_service(workspace, service, actor=user.email)
     except workspace_store.WorkspaceStoreError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if problem:
@@ -2503,7 +2594,9 @@ def put_channel_mode(
     workspace = key.strip().lower()
     try:
         after = archiving_admin.set_channel_mode(
-            workspace, channel_id.strip(), body.mode,
+            workspace,
+            channel_id.strip(),
+            body.mode,
             archiving_admin.Actor(user.email, body.reason),
             cutover_ts=body.cutoverTs.strip(),
         )
@@ -2514,8 +2607,12 @@ def put_channel_mode(
     except workspace_store.WorkspaceStoreError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     _audit_event(
-        actor=user.email, category="workspace", action="archiving_channel_mode",
-        target_type="channel", target_id=channel_id.strip(), workspace=workspace,
+        actor=user.email,
+        category="workspace",
+        action="archiving_channel_mode",
+        target_type="channel",
+        target_id=channel_id.strip(),
+        workspace=workspace,
         outcome="succeeded",
         metadata={"mode": str(after.mode), "writerOwner": str(after.writer_owner)},
     )
@@ -2529,7 +2626,11 @@ class CollectionHoldBody(BaseModel):
 
 @app.put("/api/workspaces/{key}/archiving/channels/{channel_id}/hold")
 def put_collection_hold(
-    key: str, channel_id: str, body: CollectionHoldBody, request: Request, user: User,
+    key: str,
+    channel_id: str,
+    body: CollectionHoldBody,
+    request: Request,
+    user: User,
 ) -> dict:
     """그 채널 수집을 끄거나 켠다. **채널 목록은 초대가 정한다.**
 
@@ -2541,7 +2642,9 @@ def put_collection_hold(
     workspace = key.strip().lower()
     try:
         detail = archiving_admin.set_collection_hold(
-            workspace, channel_id.strip(), body.hold,
+            workspace,
+            channel_id.strip(),
+            body.hold,
             actor=archiving_admin.Actor(user.email, body.reason),
         )
     except archiving_admin.AdminRefused as exc:
@@ -2549,25 +2652,30 @@ def put_collection_hold(
     except workspace_store.WorkspaceStoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="workspace", action="channel_collection_hold",
-        target_type="channel", target_id=channel_id, workspace=workspace,
-        outcome="succeeded", metadata={"reason": body.reason, "hold": body.hold},
+        actor=user.email,
+        category="workspace",
+        action="channel_collection_hold",
+        target_type="channel",
+        target_id=channel_id,
+        workspace=workspace,
+        outcome="succeeded",
+        metadata={"reason": body.reason, "hold": body.hold},
     )
     return detail
 
 
 @app.put("/api/workspaces/{key}/archiving/flags")
-def put_feature_flag(
-    key: str, body: FeatureFlagBody, request: Request, user: User
-) -> dict:
+def put_feature_flag(key: str, body: FeatureFlagBody, request: Request, user: User) -> dict:
     _require_admin(user)
     _check_write_request(request)
     workspace = key.strip().lower()
     try:
         archiving_admin.set_feature_flag(
-            body.name.strip(), body.enabled,
+            body.name.strip(),
+            body.enabled,
             archiving_admin.Actor(user.email, body.reason),
-            scope=body.scope, scope_key=body.scopeKey.strip(),
+            scope=body.scope,
+            scope_key=body.scopeKey.strip(),
             workspace_context=workspace,
         )
     except archiving_admin.AdminRefused as e:
@@ -2575,8 +2683,12 @@ def put_feature_flag(
     except workspace_store.WorkspaceStoreError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     _audit_event(
-        actor=user.email, category="workspace", action="archiving_flag",
-        target_type="flag", target_id=body.name.strip(), workspace=workspace,
+        actor=user.email,
+        category="workspace",
+        action="archiving_flag",
+        target_type="flag",
+        target_id=body.name.strip(),
+        workspace=workspace,
         outcome="succeeded",
         metadata={"enabled": body.enabled, "scope": body.scope},
     )
@@ -2590,7 +2702,8 @@ def put_retention(key: str, body: RetentionBody, request: Request, user: User) -
     workspace = key.strip().lower()
     try:
         archiving_admin.set_retention(
-            body.name.strip(), body.days,
+            body.name.strip(),
+            body.days,
             archiving_admin.Actor(user.email, body.reason),
         )
     except archiving_admin.AdminRefused as e:
@@ -2598,9 +2711,14 @@ def put_retention(key: str, body: RetentionBody, request: Request, user: User) -
     except workspace_store.WorkspaceStoreError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     _audit_event(
-        actor=user.email, category="workspace", action="archiving_retention",
-        target_type="retention", target_id=body.name.strip(), workspace=workspace,
-        outcome="succeeded", metadata={"days": body.days},
+        actor=user.email,
+        category="workspace",
+        action="archiving_retention",
+        target_type="retention",
+        target_id=body.name.strip(),
+        workspace=workspace,
+        outcome="succeeded",
+        metadata={"days": body.days},
     )
     return archiving_admin.workspace_detail(workspace)
 
@@ -2611,6 +2729,7 @@ def put_retention(key: str, body: RetentionBody, request: Request, user: User) -
 # 여기서 프로세스를 멈추거나 Slack 을 읽지 않는다. 콘솔이 하는 일은 **적는 것**이고,
 # supervisor 가 그것을 읽어 움직인다(작업지시서 §3.1·§8).
 # ---------------------------------------------------------------------------
+
 
 class ArchiverDesiredBody(BaseModel):
     # `shadow` 는 받지 않는다(B-99 2단계). 수집은 운영 쓰기(`live`) 하나뿐이다.
@@ -2642,7 +2761,10 @@ def get_archiver_runtime(key: str, user: User) -> dict:
 
 @app.put("/api/workspaces/{key}/archiver/desired")
 def put_archiver_desired(
-    key: str, body: ArchiverDesiredBody, request: Request, user: User,
+    key: str,
+    body: ArchiverDesiredBody,
+    request: Request,
+    user: User,
 ) -> dict:
     """수집 희망 상태를 적는다. **프로세스는 여기서 멈추지 않는다.**
 
@@ -2654,7 +2776,8 @@ def put_archiver_desired(
     workspace = key.strip().lower()
     try:
         detail = supervisor_admin.set_desired_mode(
-            workspace, body.mode,
+            workspace,
+            body.mode,
             supervisor_admin.Actor(user.email, body.reason),
         )
     except supervisor_admin.AdminRefused as exc:
@@ -2662,16 +2785,24 @@ def put_archiver_desired(
     except workspace_store.WorkspaceStoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="workspace", action="archiver_desired_mode",
-        target_type="workspace", target_id=workspace, workspace=workspace,
-        outcome="succeeded", metadata={"mode": body.mode, "reason": body.reason},
+        actor=user.email,
+        category="workspace",
+        action="archiver_desired_mode",
+        target_type="workspace",
+        target_id=workspace,
+        workspace=workspace,
+        outcome="succeeded",
+        metadata={"mode": body.mode, "reason": body.reason},
     )
     return detail
 
 
 @app.post("/api/workspaces/{key}/archiver/backfill")
 def post_archiver_backfill(
-    key: str, body: BackfillRequestBody, request: Request, user: User,
+    key: str,
+    body: BackfillRequestBody,
+    request: Request,
+    user: User,
 ) -> dict:
     """소급 수집을 줄 세운다. 실제 수집은 supervisor 가 한다.
 
@@ -2683,8 +2814,11 @@ def post_archiver_backfill(
     workspace = key.strip().lower()
     try:
         result = supervisor_admin.request_backfill(
-            workspace, supervisor_admin.Actor(user.email, body.reason),
-            channel_id=body.channelId, from_ts=body.fromTs, to_ts=body.toTs,
+            workspace,
+            supervisor_admin.Actor(user.email, body.reason),
+            channel_id=body.channelId,
+            from_ts=body.fromTs,
+            to_ts=body.toTs,
             dry_run=body.dryRun,
         )
     except supervisor_admin.AdminRefused as exc:
@@ -2692,11 +2826,17 @@ def post_archiver_backfill(
     except workspace_store.WorkspaceStoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="workspace", action="archiver_backfill",
-        target_type="channel", target_id=body.channelId or "(전체)",
-        workspace=workspace, outcome="succeeded",
+        actor=user.email,
+        category="workspace",
+        action="archiver_backfill",
+        target_type="channel",
+        target_id=body.channelId or "(전체)",
+        workspace=workspace,
+        outcome="succeeded",
         metadata={
-            "dryRun": body.dryRun, "fromTs": body.fromTs, "toTs": body.toTs,
+            "dryRun": body.dryRun,
+            "fromTs": body.fromTs,
+            "toTs": body.toTs,
             "reason": body.reason,
         },
     )
@@ -2705,7 +2845,11 @@ def post_archiver_backfill(
 
 @app.put("/api/workspaces/{key}/archiver/backfill/{job_id}/cancel")
 def put_archiver_backfill_cancel(
-    key: str, job_id: int, body: BackfillCancelBody, request: Request, user: User,
+    key: str,
+    job_id: int,
+    body: BackfillCancelBody,
+    request: Request,
+    user: User,
 ) -> dict:
     """아직 시작하지 않은 요청만 거둔다."""
     _require_admin(user)
@@ -2713,16 +2857,23 @@ def put_archiver_backfill_cancel(
     workspace = key.strip().lower()
     try:
         detail = supervisor_admin.cancel_backfill(
-            workspace, job_id, supervisor_admin.Actor(user.email, body.reason),
+            workspace,
+            job_id,
+            supervisor_admin.Actor(user.email, body.reason),
         )
     except supervisor_admin.AdminRefused as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except workspace_store.WorkspaceStoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     _audit_event(
-        actor=user.email, category="workspace", action="archiver_backfill_cancel",
-        target_type="job", target_id=str(job_id), workspace=workspace,
-        outcome="succeeded", metadata={"reason": body.reason},
+        actor=user.email,
+        category="workspace",
+        action="archiver_backfill_cancel",
+        target_type="job",
+        target_id=str(job_id),
+        workspace=workspace,
+        outcome="succeeded",
+        metadata={"reason": body.reason},
     )
     return detail
 
@@ -2730,6 +2881,7 @@ def put_archiver_backfill_cancel(
 # ---------------------------------------------------------------------------
 # 콘솔 사용자 관리 — admin 전용
 # ---------------------------------------------------------------------------
+
 
 @app.get("/api/console-users")
 def console_users(user: User) -> dict:
@@ -2921,6 +3073,7 @@ def service_log_entries(
 # 배치 관리 — admin 전용, 고정된 TYBot 타이머만
 # ---------------------------------------------------------------------------
 
+
 @app.get("/api/timers")
 def timers(user: User) -> dict:
     _require_admin(user)
@@ -3054,7 +3207,9 @@ def _deploy_request_response(row: dict) -> dict:
 def get_deploy_requests(user: User) -> dict:
     _require_developer(user)
     try:
-        rows = deploy_approval_store.list_requests(None if user.all_workspaces else set(user.workspaces))
+        rows = deploy_approval_store.list_requests(
+            None if user.all_workspaces else set(user.workspaces)
+        )
     except deploy_approval_store.DeployApprovalError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     return {"requests": [_deploy_request_response(row) for row in rows]}
@@ -3065,7 +3220,9 @@ def create_deploy_request(body: DeployRequestBody, request: Request, user: User)
     _require_developer(user)
     _check_write_request(request)
     if not user.all_workspaces and not user.may_see(body.workspace):
-        raise HTTPException(status_code=403, detail="담당 워크스페이스만 배포를 요청할 수 있습니다.")
+        raise HTTPException(
+            status_code=403, detail="담당 워크스페이스만 배포를 요청할 수 있습니다."
+        )
     try:
         request_id = deploy_approval_store.create_request(
             workspace=body.workspace,
@@ -3230,6 +3387,7 @@ def manifest(user: User) -> dict:
 # 원문 열람 기록 — 콘솔에서 지울 수 없어야 한다
 # ---------------------------------------------------------------------------
 
+
 def audit_path() -> Path:
     return reader.qa_log_dir() / "archive-read.jsonl"
 
@@ -3282,6 +3440,7 @@ def read_audit_entries(limit: int = 100) -> list[dict]:
 # ---------------------------------------------------------------------------
 # 정적 파일 — 빌드된 콘솔 화면을 같은 프로세스에서 서빙한다(선택)
 # ---------------------------------------------------------------------------
+
 
 def mount_frontend() -> None:
     """`CONSOLE_DIST` 가 가리키는 폴더를 `/` 에 붙인다.
@@ -3343,9 +3502,7 @@ def channel_admin_rows(user: User, period: int | None = None) -> dict:
 
 
 @app.post("/api/channels/owner")
-def set_channel_owner(
-    body: ChannelOwnerBody, request: Request, user: User
-) -> dict:
+def set_channel_owner(body: ChannelOwnerBody, request: Request, user: User) -> dict:
     _require_admin(user)
     _check_write_request(request)
 
@@ -3365,21 +3522,32 @@ def set_channel_owner(
 
     try:
         result = channel_admin.assign_owner(
-            channel_admin.owner_store(), targets, body.owner,
-            actor=user.email, overwrite=body.overwrite,
+            channel_admin.owner_store(),
+            targets,
+            body.owner,
+            actor=user.email,
+            overwrite=body.overwrite,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:  # 잠금 충돌 등
         _audit_event(
-            actor=user.email, category="channel", action="set-owner",
-            target_type="channel", target_id=str(len(targets)), outcome="failed",
+            actor=user.email,
+            category="channel",
+            action="set-owner",
+            target_type="channel",
+            target_id=str(len(targets)),
+            outcome="failed",
         )
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     _audit_event(
-        actor=user.email, category="channel", action="set-owner",
-        target_type="channel", target_id=body.owner, outcome="succeeded",
+        actor=user.email,
+        category="channel",
+        action="set-owner",
+        target_type="channel",
+        target_id=body.owner,
+        outcome="succeeded",
         metadata={
             "changed": len(result.changed),
             "skipped": len(result.skipped),
@@ -3409,11 +3577,7 @@ def start_channel_collection_job(
     _check_write_request(request)
 
     rows, _totals = channel_admin.snapshot()
-    known = {
-        (row.workspace, row.channel_id)
-        for row in rows
-        if row.workspace and row.channel_id
-    }
+    known = {(row.workspace, row.channel_id) for row in rows if row.workspace and row.channel_id}
     targets: list[tuple[str, str]] = []
     for raw in body.channels:
         workspace, separator, channel_id = str(raw).partition(":")
@@ -3445,9 +3609,7 @@ def latest_channel_review_job(user: User) -> dict:
 
 
 @app.post("/api/channels/review-jobs", status_code=202)
-def start_channel_review_job(
-    body: ChannelReviewJobBody, request: Request, user: User
-) -> dict:
+def start_channel_review_job(body: ChannelReviewJobBody, request: Request, user: User) -> dict:
     """선택한 채널들의 예약 시각을 우회해 요약 검토를 실행한다."""
     _require_admin(user)
     _check_write_request(request)
@@ -3462,9 +3624,7 @@ def start_channel_review_job(
         workspace, separator, channel_id = value.partition(":")
         target = index.get((workspace, channel_id))
         if not separator or target is None:
-            raise HTTPException(
-                status_code=422, detail=f"관리 대상이 아닌 채널입니다: {value}"
-            )
+            raise HTTPException(status_code=422, detail=f"관리 대상이 아닌 채널입니다: {value}")
         # 후보만 만드는 회차는 검토자가 없어도 돈다 — 그게 이 모드의 목적이다.
         # 검토자 지정은 채널마다 업무 협의라 몇 주가 걸리고, 그동안 생성까지
         # 멈춰 있을 이유가 없다(B-62).
@@ -3493,9 +3653,12 @@ def start_channel_review_job(
         actor=user.email,
         category="review",
         action=(
-            "generate-only" if body.generateOnly
-            else "backfill" if body.backfill
-            else "redeliver" if body.deliverOnly
+            "generate-only"
+            if body.generateOnly
+            else "backfill"
+            if body.backfill
+            else "redeliver"
+            if body.deliverOnly
             else "send-now"
         ),
         target_type="channel",
@@ -3659,6 +3822,18 @@ app.include_router(
         require_admin=_require_admin,
         check_write_request=_check_write_request,
         audit_event=_audit_event,
+    )
+)
+
+# F: 주별 답변 품질 지표 — 결말 비율·근거 0건·전문 봇 실패·길잡이·피드백 수. 본문 없음.
+from . import quality_routes  # noqa: E402
+
+app.include_router(
+    quality_routes.build_router(
+        current_user=current_user,
+        require_admin=_require_admin,
+        qa_dir=reader.qa_log_dir,
+        vip_qa_dir=reader.vip_qa_log_dir,
     )
 )
 

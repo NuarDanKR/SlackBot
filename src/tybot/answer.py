@@ -18,7 +18,13 @@ from typing import ClassVar
 
 from . import document_evidence, documents, summary_guide
 from .access import RequestContext, can_access
-from .archive.store import ArchiveStore, RawLine, SearchHit, note_summary_scan
+from .archive.store import (
+    ArchiveStore,
+    RawLine,
+    SearchHit,
+    note_search_path,
+    note_summary_scan,
+)
 from .attachment_review import find_sendable, status_line
 from .channels import source_label
 from .evidence_refs import MAX_REFS, live_ref, ref_from_hit, refs_from_hits
@@ -2763,6 +2769,8 @@ class AnswerEngine:
                 "승인 요약 길잡이로 원문 %d줄을 더했다 ws=%s",
                 len(merged) - len(hits), ctx.workspace,
             )
+            # 품질 지표(F)가 「요약 길잡이가 근거를 보탰나」 를 센다.
+            note_search_path("approved_guide")
         return merged[: self._max_hits + summary_guide.MAX_EXTRA_HITS]
 
     def _with_digest_guide(self, query: str, hits, ctx) -> list[SearchHit]:
@@ -2791,6 +2799,7 @@ class AnswerEngine:
             logger.info(
                 "다이제스트 길잡이로 원문 %d줄을 더했다 ws=%s", len(merged) - len(hits), ctx.workspace,
             )
+            note_search_path("digest_guide")
         return merged[: len(hits) + digest_guide.MAX_EXTRA_HITS]
 
     def _search(self, query: str, ctx) -> list[SearchHit]:

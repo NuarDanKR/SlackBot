@@ -98,6 +98,15 @@ def search_stats() -> list[dict[str, int]]:
     return [dict(item) for item in (_search_stats.get() or [])]
 
 
+def note_search_path(path: str) -> None:
+    """검색 밖 단계(요약 길잡이 등)가 근거를 보탰다고 경로에 남긴다.
+
+    경로와 숫자 목록(`search_stats`)은 같은 순서로 짝을 이룬다 — 같은 함수로 남겨 짝을 지킨다
+    (줄 수·시간은 0). 상한도 같다.
+    """
+    _note_search_path(path, 0)
+
+
 def _timed_search(fn):
     """`search()` 가 끝날 때 방금 남긴 숫자 쌍에 걸린 시간을 채운다.
 
