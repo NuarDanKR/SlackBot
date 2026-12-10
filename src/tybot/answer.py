@@ -2,6 +2,7 @@
 
 순서(바꾸지 말 것): 권한 필터 → 원문 검색 → (0건이면 목록만, LLM 호출 안 함) → LLM → 출처 부착 → 로깅.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -176,14 +177,43 @@ def exhaustive_max_lines(environ=None) -> int:
 #: 검색어에서 뺄 **요청 표현**. 답의 모양을 말할 뿐 무엇을 찾는지는 말하지 않는다.
 #: 남겨 두면 「정리」·「표」·「설명」 이 많이 든 문서가 근거 자리를 차지한다(2026-11-12
 #: VIPBot 실측: 같은 질문이 새 ESG 문서에 밀려 재무목표 문서를 놓쳤다).
-REQUEST_WORDS = frozenset({
-    "정리", "정리해", "정리해서", "정리해줘", "정리해주세요",
-    "표", "표로", "표로서",
-    "설명", "설명해", "설명해줘", "설명해주세요", "설명하라",
-    "알려줘", "알려주세요", "말해줘", "보여줘", "찾아줘", "작성해", "작성해줘", "작성해주세요",
-    "요약", "요약해", "요약해줘", "요약해주세요", "해주세요", "해줘", "주세요",
-    "반드시", "가능한", "가능하면", "자세히", "간단히",
-})
+REQUEST_WORDS = frozenset(
+    {
+        "정리",
+        "정리해",
+        "정리해서",
+        "정리해줘",
+        "정리해주세요",
+        "표",
+        "표로",
+        "표로서",
+        "설명",
+        "설명해",
+        "설명해줘",
+        "설명해주세요",
+        "설명하라",
+        "알려줘",
+        "알려주세요",
+        "말해줘",
+        "보여줘",
+        "찾아줘",
+        "작성해",
+        "작성해줘",
+        "작성해주세요",
+        "요약",
+        "요약해",
+        "요약해줘",
+        "요약해주세요",
+        "해주세요",
+        "해줘",
+        "주세요",
+        "반드시",
+        "가능한",
+        "가능하면",
+        "자세히",
+        "간단히",
+    }
+)
 
 #: 회사 이름은 거의 모든 문서에 있어 검색어로는 잡음이다(2026-11-12 실측: 「태영건설 근무규정」
 #: 이 사업법인관리 첨부를 끌어왔다). 질문이 회사 이름뿐이면 그대로 쓴다.
@@ -304,9 +334,9 @@ def _response_cache_scope(
         },
         "evidence": evidence,
     }
-    encoded = json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -315,9 +345,7 @@ _SPECIALIST_NUMBER_RE = re.compile(
     r"|[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
     r"(?:(?:퍼센트|백만원|천만원|억원|조원|만원|천원|원|년|월|일|건|명|개|회|차|배)(?![가-힣])|%)?"
 )
-_SPECIALIST_LIST_MARKER_RE = re.compile(
-    r"(?m)^\s*(?:#{1,6}\s*)?(?:[-*]\s*)?\d+[.)]\s+"
-)
+_SPECIALIST_LIST_MARKER_RE = re.compile(r"(?m)^\s*(?:#{1,6}\s*)?(?:[-*]\s*)?\d+[.)]\s+")
 _SPECIALIST_SOURCE_MARKER_RE = re.compile(r"(?i)(?:출처|source)\s*:")
 
 
@@ -344,6 +372,7 @@ def _specialist_safe_fallback(text: str) -> str:
         if _SPECIALIST_SOURCE_MARKER_RE.search(line) is None
     ]
     return "\n".join(lines).strip()
+
 
 MODEL_FLAG_RE = re.compile(r"--model=([A-Za-z0-9._\-]+)")
 # 아카이브 범위 자체를 묻는 표현. 분류기가 out_of_scope 로 잘못 보내도 여기서 되돌린다.
@@ -378,9 +407,7 @@ def _workspace_labels() -> dict[str, str]:
     return labels
 
 
-def _mentioned_workspaces(
-    question: str, labels: Mapping[str, str] | None = None
-) -> frozenset[str]:
+def _mentioned_workspaces(question: str, labels: Mapping[str, str] | None = None) -> frozenset[str]:
     """질문에 명시된 워크스페이스 키·표시 이름을 DB 메타데이터에서 찾는다."""
     found: set[str] = set()
     known = _workspace_labels() if labels is None else labels
@@ -535,8 +562,7 @@ CHANNEL_SCOPE_HINT = (
     "DM 에서는 본인이 열람할 수 있는 채널 전체에서 찾습니다."
 )
 PERMISSION_UNVERIFIED = (
-    "열람 권한 범위를 확인하지 못했습니다. 자료가 없다는 뜻이 아닙니다. "
-    "잠시 뒤 다시 물어봐 주세요."
+    "열람 권한 범위를 확인하지 못했습니다. 자료가 없다는 뜻이 아닙니다. 잠시 뒤 다시 물어봐 주세요."
 )
 NO_ACCESS_TEXT = (
     "열람 권한 범위에 아카이브된 문서가 없습니다. "
@@ -674,9 +700,7 @@ class Answer:
         if self.attachment_notes:
             shown = "; ".join(self.attachment_notes[:3])
             more = (
-                f" 외 {len(self.attachment_notes) - 3}건"
-                if len(self.attachment_notes) > 3
-                else ""
+                f" 외 {len(self.attachment_notes) - 3}건" if len(self.attachment_notes) > 3 else ""
             )
             bits.append(f"첨부 확인: {shown}{more}")
         if self.partial_attachments:
@@ -722,9 +746,7 @@ class Answer:
         if note:
             parts.append(note)
         if self.citations:
-            srcs = "\n".join(
-                f"• {citation}" for citation in _display_citations(self.citations)
-            )
+            srcs = "\n".join(f"• {citation}" for citation in _display_citations(self.citations))
             parts.append(f"출처:\n{srcs}")
         return "\n\n".join(parts)
 
@@ -859,7 +881,9 @@ class _Outcome:
 
     __slots__ = ("_attempted", "answer", "clarification", "coverage_note", "error_code", "status")
 
-    def __init__(self, status, answer=None, error_code="", clarification="", attempted=(), coverage_note=""):
+    def __init__(
+        self, status, answer=None, error_code="", clarification="", attempted=(), coverage_note=""
+    ):
         self.status = status
         self.answer = answer
         self.error_code = error_code
@@ -930,9 +954,7 @@ def _specialist_documents_ok(special, ctx, store) -> bool:
     if not docs:
         return True
     try:
-        allowed = {
-            (d.workspace, str(d.path)) for d in store.visible_docs(ctx)
-        }
+        allowed = {(d.workspace, str(d.path)) for d in store.visible_docs(ctx)}
     except Exception as exc:  # noqa: BLE001 - 검사 실패는 통과가 아니라 폴백이다
         logger.warning("전문가 출처 대조 실패: %s", exc)
         return False
@@ -966,10 +988,7 @@ def _specialist_citations(special, hits: list[SearchHit], ctx) -> list[str]:
             tail = f" ({doc.workspace})" if doc.workspace != ctx.workspace else ""
             out.append(f"{source_label(doc.channel)}{tail}, 📄{doc.path.name}")
     else:
-        out = [
-            h.citation(with_workspace=h.doc.workspace != ctx.workspace)
-            for h in hits[:5]
-        ]
+        out = [h.citation(with_workspace=h.doc.workspace != ctx.workspace) for h in hits[:5]]
     for link in (getattr(special, "live_links", ()) or ())[:3]:
         out.append(f"🔴실시간 <{link}|Slack 원문>")
     return out
@@ -984,9 +1003,7 @@ def _specialist_evidence_refs(special, hits: list[SearchHit], root) -> list:
     """
     touched = list(getattr(special, "evidence_hits", ()) or ())
     refs = refs_from_hits([*touched, *(hits or ())], root, limit=MAX_REFS)
-    for workspace, channel_id, message_ts in (
-        getattr(special, "live_messages", ()) or ()
-    ):
+    for workspace, channel_id, message_ts in getattr(special, "live_messages", ()) or ():
         ref = live_ref(workspace, channel_id, message_ts)
         if ref is not None and ref not in refs:
             refs.append(ref)
@@ -1054,9 +1071,7 @@ def _selected_attachment_ids(hits: list[SearchHit]) -> set[str]:
     return out
 
 
-def _withheld_attachments(
-    root: Path, hits: list[SearchHit]
-) -> tuple[list[str], list[str]]:
+def _withheld_attachments(root: Path, hits: list[SearchHit]) -> tuple[list[str], list[str]]:
     """근거에 언급됐지만 본문을 쓰지 못한 첨부와 **현재 이유**.
 
     원본은 외부 LLM에 보내지 않는다. 자동 변환이 실패한 사실과 파일명을 알려
@@ -1087,8 +1102,7 @@ def _withheld_attachments(
         matches = [
             item
             for item in staged
-            if (item.workspace, item.channel_id, item.name)
-            == (workspace, channel_id, name)
+            if (item.workspace, item.channel_id, item.name) == (workspace, channel_id, name)
         ]
         if len(matches) == 1 and matches[0].file_id in selected_ids:
             # 별도 정본 문서의 본문이 이번 근거에 실제로 들어갔다.
@@ -1155,6 +1169,7 @@ def _visual_originals(root: Path, hits: list[SearchHit]) -> documents.Attached:
             items.append(item)
     return documents.collect(items)
 
+
 def _guardrail_result(root: Path, hits: list[SearchHit]) -> str:
     """선택 근거에 연결된 첨부의 가장 강한 PII 판정 결과.
 
@@ -1176,8 +1191,7 @@ def _guardrail_result(root: Path, hits: list[SearchHit]) -> str:
     states: list[str] = []
     for coordinates in names:
         matches = [
-            item for item in staged
-            if (item.workspace, item.channel_id, item.name) == coordinates
+            item for item in staged if (item.workspace, item.channel_id, item.name) == coordinates
         ]
         # 같은 이름으로 여러 파일이 올라온 경우 어느 판정이 이번 근거 것인지
         # 알 수 없다. 가장 강한 값을 임의 선택하지 않고 unknown(빈 값)으로 둔다.
@@ -1216,9 +1230,7 @@ def _attachment_refs(root: Path, hits: list[SearchHit]):
         ]
         if len(matches) != 1:
             continue
-        ref = AttachmentRef(
-            workspace=workspace, channel_id=channel_id, file_id=matches[0].file_id
-        )
+        ref = AttachmentRef(workspace=workspace, channel_id=channel_id, file_id=matches[0].file_id)
         if ref not in out:
             out.append(ref)
     return out
@@ -1228,9 +1240,14 @@ def _attachment_refs(root: Path, hits: list[SearchHit]):
 # (`ArchiveStore.resolve_refs`). 이때는 넓히지 않는다 — 넓혀도 같은 권한으로
 # 찾으므로 결과가 같고, 「다시 찾아봤다」 는 말만 늘어 사람이 권한 문제를
 # 검색 문제로 읽는다. 주제가 안 맞아 못 찾은 것과는 사람이 할 일이 다르다.
-PERMISSION_MISS_CODES = frozenset({
-    "permission_changed", "channel_scope", "workspace_scope", "path_rejected",
-})
+PERMISSION_MISS_CODES = frozenset(
+    {
+        "permission_changed",
+        "channel_scope",
+        "workspace_scope",
+        "path_rejected",
+    }
+)
 
 MISSING_ATTACHMENT_STATUS = "관련 파일의 현재 변환 상태를 확인하지 못했습니다."
 
@@ -1319,10 +1336,58 @@ def _live_candidates(doc, messages, query: str, *, limit: int = LIVE_CANDIDATES_
             source_path=None,
             message_ts=ts,
         )
-        out.append(LiveHit(doc=doc, line=line, score=0, permalink=str(message.get("permalink") or "")))
+        out.append(
+            LiveHit(doc=doc, line=line, score=0, permalink=str(message.get("permalink") or ""))
+        )
         if len(out) >= limit:
             break
     out.reverse()  # 읽는 순서는 시간 순
+    return out
+
+
+#: 「요약해줘」 에 더하는 실시간 대화 상한. 근거 묶음을 실시간이 다 먹지 않게 작게 둔다.
+LIVE_SUMMARY_MAX = 30
+
+
+def _live_period_hits(doc, messages, *, cutoff: str, terms, limit: int = LIVE_SUMMARY_MAX) -> list:
+    """기간 요약에 더할 실시간 대화(B-108). `_live_candidates` 와 같은 거름망, 고르는 기준만 다르다.
+
+    질문 낱말이 아니라 **기간**(`cutoff` 이후)과 주제어(`terms`, 있으면)로 고른다 — 「이번 주
+    요약해줘」 에는 걸릴 낱말이 없다. 아카이브에 이미 있는 메시지·봇 발언·좌표 없는 것은 뺀다.
+    """
+    from . import search_index
+    from .sensitive_mask import mask_sensitive
+
+    if doc is None:
+        return []
+    tokens = search_index.tokens_of(" ".join(terms or []))
+    archived = {ln.message_ts for ln in getattr(doc, "raw_lines", ()) if ln.message_ts}
+    out: list[LiveHit] = []
+    for message in reversed(list(messages or ())):
+        ts = str(message.get("message_ts") or "")
+        stamp = str(message.get("ts") or "")
+        if not ts or ts in archived or message.get("is_bot"):
+            continue
+        if cutoff and not (TS_RE.match(stamp) and stamp[:10] >= cutoff):
+            continue
+        speaker = str(message.get("speaker") or "?")
+        text = str(message.get("text") or "")
+        if tokens and not search_index.score_line(tokens, "", speaker, text):
+            continue
+        line = RawLine(
+            ts=stamp,
+            speaker=speaker,
+            text=f"{LIVE_MARK} {mask_sensitive(text).text}",
+            lineno=0,
+            source_path=None,
+            message_ts=ts,
+        )
+        out.append(
+            LiveHit(doc=doc, line=line, score=0, permalink=str(message.get("permalink") or ""))
+        )
+        if len(out) >= limit:
+            break
+    out.reverse()
     return out
 
 
@@ -1411,6 +1476,14 @@ def _blocks_from_hits(hits: list[SearchHit], ctx) -> tuple[list, list, list, int
         doc_citations: list[str] = []
         seen: set[tuple[str, str]] = set()
         for hit in group:
+            if getattr(hit, "is_live", False):
+                # 실시간 대화의 출처는 Slack 메시지 링크다(원칙 2). 아카이브 파일 이름으로
+                # 붙이면 그 파일에 없는 내용이 된다.
+                cited = hit.citation(with_workspace=workspace != ctx.workspace)
+                if ("live", cited) not in seen:
+                    seen.add(("live", cited))
+                    doc_citations.append(cited)
+                continue
             if getattr(hit, "revision_id", ""):
                 # PDF 쪽 전사(B-80) — 출처는 원본 PDF 의 **그 쪽**이고 파생 표시가 붙는다.
                 # 파일 단위로 묶으면 다른 쪽이 한 출처로 뭉개진다.
@@ -1425,9 +1498,7 @@ def _blocks_from_hits(hits: list[SearchHit], ctx) -> tuple[list, list, list, int
             if key in seen:
                 continue
             seen.add(key)
-            doc_citations.append(
-                f"{source_label(channel)}{ws_suffix}, 📄{source.name}({date})"
-            )
+            doc_citations.append(f"{source_label(channel)}{ws_suffix}, 📄{source.name}({date})")
         citations.extend(doc_citations)
         parts.append((block, doc_citations, group))
     return blocks, citations, parts, total
@@ -1447,7 +1518,8 @@ def _question_retry_query(question: str, terms) -> str:
     from .intent import REFERENCE_STOPWORDS, STOPWORDS, TOKEN_RE
 
     words = [
-        word for word in TOKEN_RE.findall(question or "")
+        word
+        for word in TOKEN_RE.findall(question or "")
         if word not in STOPWORDS and word not in REFERENCE_STOPWORDS
     ]
     tried = set(search_index.tokens_of(" ".join(terms or [])))
@@ -1510,12 +1582,8 @@ class AnswerEngine:
         self._prompts = prompts or AnswerPrompts()
         self._workspace_labels = dict(workspace_labels or {})
         self._response_cache_namespace = str(response_cache_namespace or "").strip()
-        if (
-            isinstance(max_output_tokens, bool)
-            or (
-                max_output_tokens is not None
-                and not isinstance(max_output_tokens, int)
-            )
+        if isinstance(max_output_tokens, bool) or (
+            max_output_tokens is not None and not isinstance(max_output_tokens, int)
         ):
             raise TypeError("max_output_tokens must be an integer")
         if max_output_tokens is not None and max_output_tokens <= 0:
@@ -1632,9 +1700,8 @@ class AnswerEngine:
         if not self._master_answers_allowed(ctx):
             return False
         code = str(getattr(outcome, "error_code", "") or "")
-        return (
-            code in {"evidence_insufficient", "no-specialist-registered"}
-            or code.startswith("no-specialist-for:")
+        return code in {"evidence_insufficient", "no-specialist-registered"} or code.startswith(
+            "no-specialist-for:"
         )
 
     @classmethod
@@ -1664,9 +1731,7 @@ class AnswerEngine:
     def limit_for(self, workspace: str) -> float | None:
         return self._router.limit_for(workspace)
 
-    def _document_set_blocks(
-        self, visible_docs, ctx, *, cutoff: str, terms, wanted: list[str]
-    ):
+    def _document_set_blocks(self, visible_docs, ctx, *, cutoff: str, terms, wanted: list[str]):
         """문서 집합 요약의 근거 블록. 보고서마다 몫을 나눠 준다(설계 §11).
 
         채널당 최근 N줄과 다른 점은 하나다 — **자르는 단위가 문서**다. 첨부 하나가
@@ -1679,7 +1744,8 @@ class AnswerEngine:
         pairs = []
         for doc in visible_docs:
             lines = [
-                ln for ln in doc.raw_lines
+                ln
+                for ln in doc.raw_lines
                 if TS_RE.match(ln.ts) and (not cutoff or ln.ts[:10] >= cutoff)
             ]
             if lines:
@@ -1688,10 +1754,7 @@ class AnswerEngine:
         documents = document_evidence.group_documents(pairs)
         # 이름이 맞는 첨부만 남긴다. 일반 대화는 이 질문의 후보가 아니다 —
         # 「주간 보고를 종합해줘」 에 잡담을 섞으면 문서 종합이 아니게 된다.
-        matched = [
-            d for d in documents
-            if d.is_attachment and any(w in d.title for w in wanted)
-        ]
+        matched = [d for d in documents if d.is_attachment and any(w in d.title for w in wanted)]
         if not matched:
             # 파일명으로 못 찾으면 본문에서 찾은 것으로 되돌아간다. 여기서 포기하면
             # 「파일명이 다른 보고서」 가 통째로 사라진다.
@@ -1717,9 +1780,7 @@ class AnswerEngine:
                 continue
             source_doc = doc_by_key.get(item.key)
             ws_tag = "" if item.workspace == ctx.workspace else f"[{item.workspace}] "
-            body = "\n".join(
-                f"[{ln.ts}] {ln.speaker}: {ln.text}" for ln in picked
-            )
+            body = "\n".join(f"[{ln.ts}] {ln.speaker}: {ln.text}" for ln in picked)
             # 채널이 아니라 **문서**가 블록의 제목이다. 그래야 모델이 보고서별로
             # 읽고, 답변에서도 보고서를 구별해 쓴다.
             block = f"### {ws_tag}{item.title} (채널 {item.channel})\n{body}"
@@ -1737,13 +1798,11 @@ class AnswerEngine:
                 if key in seen:
                     continue
                 seen.add(key)
-                doc_citations.append(
-                    f"{ws_tag}{item.channel}, 📄{item.title}({date})"
-                )
+                doc_citations.append(f"{ws_tag}{item.channel}, 📄{item.title}({date})")
                 if source_doc is not None:
                     hits.append(SearchHit(doc=source_doc, line=line, score=1))
             citations.extend(doc_citations)
-            parts.append((block, doc_citations, list(hits[-len(picked):])))
+            parts.append((block, doc_citations, list(hits[-len(picked) :])))
 
         return blocks, citations, parts, hits, total, document_evidence.coverage_block(got)
 
@@ -1777,12 +1836,37 @@ class AnswerEngine:
         try:
             doc, messages = self._live_reader(ctx, LIVE_FETCH_LIMIT)
         except Exception:
-            logger.warning("실시간 후보 조회 실패 ws=%s", getattr(ctx, "workspace", ""), exc_info=True)
+            logger.warning(
+                "실시간 후보 조회 실패 ws=%s", getattr(ctx, "workspace", ""), exc_info=True
+            )
             return hits
         live = _live_candidates(doc, messages, query)
         if live:
             logger.info("실시간 후보 ws=%s ch=%s n=%d", ctx.workspace, ctx.channel_id, len(live))
         return [*hits, *live]
+
+    def _summary_live(self, ctx, *, cutoff: str, terms, workspace_filter) -> list:
+        """채널에서 「요약해줘」 면 아직 아카이브에 없는 그 채널 대화를 기간 안에서 더한다(B-108).
+
+        `_with_live` 와 같은 관문(`live_reader` → `specialist_tools.live_channel_messages`)을
+        지난다 — 요청자가 볼 수 없는 채널은 가져오지 않는다. 워크스페이스 필터가 이 채널을
+        뺐으면 더하지 않는다. 실패해도 아카이브만으로 요약한다.
+        """
+        if self._live_reader is None or not getattr(ctx, "in_channel", False):
+            return []
+        if workspace_filter and ctx.workspace not in workspace_filter:
+            return []
+        try:
+            doc, messages = self._live_reader(ctx, LIVE_FETCH_LIMIT)
+        except Exception:
+            logger.warning(
+                "요약 실시간 조회 실패 ws=%s", getattr(ctx, "workspace", ""), exc_info=True
+            )
+            return []
+        live = _live_period_hits(doc, messages, cutoff=cutoff, terms=terms)
+        if live:
+            logger.info("요약 실시간 ws=%s ch=%s n=%d", ctx.workspace, ctx.channel_id, len(live))
+        return live
 
     def _specialist_no_hits(self, outcome, q: str, ctx, *, terms=None, task=None) -> Answer:
         """마스터도 전문 봇도 근거를 못 찾았다.
@@ -1796,7 +1880,11 @@ class AnswerEngine:
             return Answer(
                 f"「{q}」에 답할 권한 범위의 근거를 확보하지 못했습니다. "
                 "자료가 없다고 단정하지 않습니다.",
-                [], None, 0.0, 0, "evidence_insufficient",
+                [],
+                None,
+                0.0,
+                0,
+                "evidence_insufficient",
                 terms=list(terms or []),
                 specialist_error_code="evidence_insufficient",
                 attempted_specialists=list(getattr(outcome, "attempted", ()) or ()),
@@ -1809,7 +1897,11 @@ class AnswerEngine:
                 "비용이나 토큰이 부족한 것은 아니며, 자료가 없다는 뜻도 아닙니다. "
                 "채널이나 기간을 좁혀 다시 물어보면 이어서 확인할 수 있습니다."
                 + (f"\n{coverage_note}" if coverage_note else ""),
-                [], None, 0.0, 0, "search_budget",
+                [],
+                None,
+                0.0,
+                0,
+                "search_budget",
                 terms=list(terms or []),
                 specialist_error_code="search-budget-exhausted",
                 attempted_specialists=list(getattr(outcome, "attempted", ()) or ()),
@@ -1825,7 +1917,11 @@ class AnswerEngine:
         return Answer(
             f"「{q}」 에 해당하는 원문을 찾지 못했습니다. 검색과 문서 읽기를 모두 "
             f"거쳤고, 추측으로 답하지 않습니다.\n\n{SCOPE_ASK}",
-            [], None, 0.0, 0, "no_hits",
+            [],
+            None,
+            0.0,
+            0,
+            "no_hits",
             terms=list(terms or []),
         )
 
@@ -1836,15 +1932,17 @@ class AnswerEngine:
         trace = {
             "specialist_error_code": outcome.error_code,
             "attempted_specialists": list(getattr(outcome, "attempted", ()) or ()),
-            "required_capability": str(
-                getattr(task, "required_capability", "") or ""
-            ),
+            "required_capability": str(getattr(task, "required_capability", "") or ""),
         }
         if outcome.status == "clarify":
             return Answer(
                 outcome.clarification
                 or "어떤 자료를 기준으로 답해야 할지 확실하지 않습니다. 대상을 조금 더 알려주세요.",
-                [], None, 0.0, hits, "clarify",
+                [],
+                None,
+                0.0,
+                hits,
+                "clarify",
                 terms=list(terms or []),
                 **trace,
             )
@@ -1855,17 +1953,27 @@ class AnswerEngine:
                 "비용이나 토큰이 부족한 것은 아니며, 자료가 없다는 뜻도 아닙니다. "
                 "채널이나 기간을 좁혀 다시 물어보면 이어서 확인할 수 있습니다."
                 + (f"\n{coverage_note}" if coverage_note else ""),
-                [], None, 0.0, hits, "search_budget",
+                [],
+                None,
+                0.0,
+                hits,
+                "search_budget",
                 terms=list(terms or []),
                 **trace,
             )
         logger.warning(
             "전문 봇 답변 불가 status=%s code=%s attempted=%s",
-            outcome.status, outcome.error_code, trace["attempted_specialists"],
+            outcome.status,
+            outcome.error_code,
+            trace["attempted_specialists"],
         )
         return Answer(
             unavailable_text(outcome, stage=stage),
-            [], None, 0.0, hits, "specialist_unavailable",
+            [],
+            None,
+            0.0,
+            hits,
+            "specialist_unavailable",
             terms=list(terms or []),
             **trace,
         )
@@ -1886,7 +1994,12 @@ class AnswerEngine:
         if getattr(ctx, "permission_unverified", False):
             # 권한 조회가 실패해 범위를 모른다. **자료 문제로 말하지 않는다.**
             return Answer(
-                PERMISSION_UNVERIFIED, [], None, 0.0, 0, "permission_unverified",
+                PERMISSION_UNVERIFIED,
+                [],
+                None,
+                0.0,
+                0,
+                "permission_unverified",
                 terms=terms,
             )
         if not in_channel:
@@ -1894,19 +2007,34 @@ class AnswerEngine:
                 return Answer(
                     "열람 권한 범위에서 해당 근거를 찾지 못했습니다. 추측으로 답하지 않습니다."
                     f"\n\n{SCOPE_ASK}",
-                    [], None, 0.0, 0, "no_hits", terms=terms,
+                    [],
+                    None,
+                    0.0,
+                    0,
+                    "no_hits",
+                    terms=terms,
                 )
             return Answer(NO_ACCESS_TEXT, [], None, 0.0, 0, "no_access", terms=terms)
         if had_documents:
             return Answer(
                 f"{CHANNEL_NO_EVIDENCE} 이 채널의 원문은 조회했고, 추측으로 답하지 않습니다."
                 f"\n\n{SCOPE_ASK}\n{CHANNEL_SCOPE_HINT}",
-                [], None, 0.0, 0, "no_hits", terms=terms,
+                [],
+                None,
+                0.0,
+                0,
+                "no_hits",
+                terms=terms,
             )
         return Answer(
             f"{CHANNEL_NO_EVIDENCE} 이 채널에는 아직 아카이브된 원문이 없습니다 — "
             "권한 문제가 아닐 수 있습니다. `수집상태` 로 수집 여부를 확인해 주세요.",
-            [], None, 0.0, 0, "channel_no_archive", terms=terms,
+            [],
+            None,
+            0.0,
+            0,
+            "channel_no_archive",
+            terms=terms,
         )
 
     def summarize(
@@ -1962,9 +2090,7 @@ class AnswerEngine:
         else:
             accessible = self._store.visible_docs(ctx)
             if ctx.preferred_workspaces:
-                accessible.sort(
-                    key=lambda doc: doc.workspace not in ctx.preferred_workspaces
-                )
+                accessible.sort(key=lambda doc: doc.workspace not in ctx.preferred_workspaces)
             had_documents = bool(accessible)
             visible_docs = [
                 doc
@@ -1973,10 +2099,7 @@ class AnswerEngine:
             ]
         # 「여태까지」 는 자르지 않는다. 사용자가 요청한 범위와 실제 조회 범위가
         # 다른데 답변은 「자료가 없다」 로 나가면, 그 차이가 어디에도 안 보인다.
-        cutoff = (
-            "" if all_time
-            else (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
-        )
+        cutoff = "" if all_time else (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
         wanted_docs = [d for d in (document_query or []) if d]
         coverage = ""
         if wanted_docs and not scoped:
@@ -1995,7 +2118,8 @@ class AnswerEngine:
         for doc in visible_docs:
             scan_visible += len(doc.raw_lines)
             recent = [
-                ln for ln in doc.raw_lines
+                ln
+                for ln in doc.raw_lines
                 if TS_RE.match(ln.ts) and (not cutoff or ln.ts[:10] >= cutoff)
             ]
             recent = _match_terms(recent, terms)
@@ -2034,8 +2158,11 @@ class AnswerEngine:
 
         if scanned:
             note_summary_scan(
-                visible_lines=scan_visible, window_lines=scan_window, used_lines=scan_used,
-                channels=scan_channels, capped_channels=scan_capped,
+                visible_lines=scan_visible,
+                window_lines=scan_window,
+                used_lines=scan_used,
+                channels=scan_channels,
+                capped_channels=scan_capped,
                 ms=round((time.perf_counter() - scan_started) * 1000),
             )
 
@@ -2044,8 +2171,10 @@ class AnswerEngine:
             # 문서 이름(`document_query`)이 있을 때. 기간 요약 전체에 전 쪽을 여는 길은
             # 두지 않는다. 찾는 폭은 `pdf_vision_guide.MAX_PAGES` 로 묶인다.
             vision_hits = self._summary_vision_hits(
-                [*(terms or []), *wanted_docs], ctx,
-                workspace_filter=workspace_filter, cutoff=cutoff,
+                [*(terms or []), *wanted_docs],
+                ctx,
+                workspace_filter=workspace_filter,
+                cutoff=cutoff,
             )
             if vision_hits:
                 v_blocks, v_citations, v_parts, v_total = _blocks_from_hits(vision_hits, ctx)
@@ -2054,6 +2183,20 @@ class AnswerEngine:
                 specialist_parts.extend(v_parts)
                 summary_hits.extend(vision_hits)
                 total += v_total
+            live_hits = self._summary_live(
+                ctx, cutoff=cutoff, terms=terms, workspace_filter=workspace_filter
+            )
+            if live_hits:
+                l_blocks, l_citations, l_parts, l_total = _blocks_from_hits(live_hits, ctx)
+                l_blocks = [b.replace("\n", f" {LIVE_MARK}\n", 1) for b in l_blocks]
+                l_parts = [(b, c, h) for b, (_, c, h) in zip(l_blocks, l_parts, strict=True)]
+                # 지금 이 채널에서 오간 이야기라 앞에 둔다. 작게 묶여 있어(상한
+                # `LIVE_SUMMARY_MAX`) 전문 봇 근거 한도를 혼자 먹지 않는다.
+                blocks[:0] = l_blocks
+                citations[:0] = l_citations
+                specialist_parts[:0] = l_parts
+                summary_hits.extend(live_hits)
+                total += l_total
 
         if not blocks and scoped:
             # 좁혀 물었는데 근거가 안 남았다. **채널 목록으로 넓히지 않는다** —
@@ -2061,7 +2204,11 @@ class AnswerEngine:
             return Answer(
                 "이전 답변이 근거로 쓴 원문을 현재 권한으로 다시 확인하지 못했습니다. "
                 "추측으로 답하지 않습니다.",
-                [], None, 0.0, 0, "no_hits",
+                [],
+                None,
+                0.0,
+                0,
+                "no_hits",
                 context_resolution="scoped_empty",
                 required_capability=str(getattr(task, "required_capability", "") or ""),
             )
@@ -2082,10 +2229,12 @@ class AnswerEngine:
                     "`share_with` 로 넘긴 문서만 조회됩니다."
                 )
             return Answer(
-                f"최근 {days}일 원문이 없습니다. 아카이브된 문서: "
-                + ", ".join(titles[:20])
-                + hint,
-                [], None, 0.0, 0, "no_hits",
+                f"최근 {days}일 원문이 없습니다. 아카이브된 문서: " + ", ".join(titles[:20]) + hint,
+                [],
+                None,
+                0.0,
+                0,
+                "no_hits",
             )
 
         # 원본 바이트는 외부 LLM에 보내지 않는다. 수집 단계에서 자동 변환하고 PII
@@ -2133,29 +2282,25 @@ class AnswerEngine:
                 specialist_evidence,
             )
             special = outcome.answer if outcome is not None and outcome.ok else None
-            if special is not None and not _specialist_documents_ok(
-                special, ctx, self._store
-            ):
+            if special is not None and not _specialist_documents_ok(special, ctx, self._store):
                 # 계약 위반이다. **마스터가 대신 쓰지 않는다** — 답은 남고 근거만
                 # 빠지면 답변과 출처가 어긋난 채로 나간다(설계 §12).
                 outcome = _Outcome("unavailable", error_code="acl-source-violation")
                 special = None
             if special is not None:
-                rendered, rendered_model, rendered_cost, _ = (
-                    self._render_specialist_answer(
-                        special.text,
-                        question or f"최근 {days}일 진행 상황을 정리해 주세요.",
-                        model=model,
-                        source_model=special.model,
-                        source_cost_usd=special.cost_usd,
-                        cache_scope=_response_cache_scope(
-                            ctx,
-                            selected_hits,
-                            self._store.root,
-                            namespace=self._response_cache_namespace,
-                        ),
-                        user_memory_prompt=ctx.user_memory_prompt,
-                    )
+                rendered, rendered_model, rendered_cost, _ = self._render_specialist_answer(
+                    special.text,
+                    question or f"최근 {days}일 진행 상황을 정리해 주세요.",
+                    model=model,
+                    source_model=special.model,
+                    source_cost_usd=special.cost_usd,
+                    cache_scope=_response_cache_scope(
+                        ctx,
+                        selected_hits,
+                        self._store.root,
+                        namespace=self._response_cache_namespace,
+                    ),
+                    user_memory_prompt=ctx.user_memory_prompt,
                 )
                 logger.info(
                     "summary ok(전문가) ws=%s specialist=%s model=%s docs=%d",
@@ -2225,17 +2370,29 @@ class AnswerEngine:
         except (UnknownModel, ModelNotAllowed) as e:
             return Answer(f"모델 선택 오류: {e}", [], model, 0.0, total, "error")
         except CostLimitExceeded as e:
-            return Answer(f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, total, "error")
+            return Answer(
+                f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, total, "error"
+            )
 
         logger.info(
             "summary ws=%s engine=%s days=%d channels=%d lines=%d model=%s cost=$%.4f",
-            ctx.workspace, self._summary_engine, days, len(blocks), total, resp.model,
+            ctx.workspace,
+            self._summary_engine,
+            days,
+            len(blocks),
+            total,
+            resp.model,
             resp.cost_usd,
         )
         return Answer(
             _with_coverage(resp.text.strip(), coverage),
-            citations, resp.model, resp.cost_usd, total,
-            "answered", withheld=withheld, attachment_notes=attachment_notes,
+            citations,
+            resp.model,
+            resp.cost_usd,
+            total,
+            "answered",
+            withheld=withheld,
+            attachment_notes=attachment_notes,
             evidence_refs=refs_from_hits(summary_hits, self._store.root),
             attachment_refs=_attachment_refs(self._store.root, summary_hits),
             subject_terms=list(terms or []),
@@ -2272,29 +2429,25 @@ class AnswerEngine:
         if self._specialist is not None:
             outcome = self._ask_specialist(task, q, ctx, _evidence_block(hits))
             special = outcome.answer if outcome is not None and outcome.ok else None
-            if special is not None and not _specialist_documents_ok(
-                special, ctx, self._store
-            ):
+            if special is not None and not _specialist_documents_ok(special, ctx, self._store):
                 outcome = _Outcome("unavailable", error_code="acl-source-violation")
                 special = None
             if special is not None:
                 citations = _specialist_citations(special, hits, ctx)
                 citations += _attachment_source_links(hits)
-                text, model_name, cost_usd, specialist_rendered = (
-                    self._render_specialist_answer(
-                        special.text,
-                        q,
-                        model=model,
-                        source_model=special.model,
-                        source_cost_usd=special.cost_usd,
-                        cache_scope=_response_cache_scope(
-                            ctx,
-                            hits,
-                            self._store.root,
-                            namespace=self._response_cache_namespace,
-                        ),
-                        user_memory_prompt=ctx.user_memory_prompt,
-                    )
+                text, model_name, cost_usd, specialist_rendered = self._render_specialist_answer(
+                    special.text,
+                    q,
+                    model=model,
+                    source_model=special.model,
+                    source_cost_usd=special.cost_usd,
+                    cache_scope=_response_cache_scope(
+                        ctx,
+                        hits,
+                        self._store.root,
+                        namespace=self._response_cache_namespace,
+                    ),
+                    user_memory_prompt=ctx.user_memory_prompt,
                 )
                 master_interim = False
                 # Hermes는 사내 근거를 읽는 전문 봇이다. 별도 판단 전문 봇이
@@ -2303,7 +2456,8 @@ class AnswerEngine:
                 if special.specialist == "hermes" and not specialist_rendered:
                     evidence = (
                         f"<원문>\n{_evidence_block(hits)}\n</원문>\n\n"
-                        if hits else "<원문>\n(관련 원문 없음)\n</원문>\n\n"
+                        if hits
+                        else "<원문>\n(관련 원문 없음)\n</원문>\n\n"
                     )
                     try:
                         comment = self._router.complete(
@@ -2312,9 +2466,7 @@ class AnswerEngine:
                                     "system",
                                     _with_user_memory(self._prompts.interim_advice, ctx),
                                 ),
-                                Message(
-                                    "user", with_prior_answer(f"{evidence}질문: {q}", task)
-                                ),
+                                Message("user", with_prior_answer(f"{evidence}질문: {q}", task)),
                             ],
                             model=model,
                             sensitivity=self._sensitivity,
@@ -2345,7 +2497,9 @@ class AnswerEngine:
                 logger.info(
                     "advice ok(전문가%s) ws=%s specialist=%s hits=%d",
                     "+master-interim" if master_interim else "",
-                    ctx.workspace, special.specialist, len(hits),
+                    ctx.workspace,
+                    special.specialist,
+                    len(hits),
                 )
                 return Answer(
                     text,
@@ -2360,9 +2514,7 @@ class AnswerEngine:
                     guardrail_result=_guardrail_result(self._store.root, hits),
                     required_capability=str(getattr(task, "required_capability", "") or ""),
                     attempted_specialists=list(outcome.attempted),
-                    evidence_refs=_specialist_evidence_refs(
-                        special, hits, self._store.root
-                    ),
+                    evidence_refs=_specialist_evidence_refs(special, hits, self._store.root),
                     subject_terms=list(terms or []),
                     context_resolution="transmitted_evidence",
                     master_interim=master_interim,
@@ -2408,7 +2560,9 @@ class AnswerEngine:
 
         # 라벨은 코드가 붙인다 — LLM 이 빼먹을 수 있는 것을 원칙에 맡기지 않는다.
         if hits:
-            head = f"💬 판단 요청으로 답합니다. 아카이브 원문 {len(hits)}건을 근거로 참고했습니다.\n\n"
+            head = (
+                f"💬 판단 요청으로 답합니다. 아카이브 원문 {len(hits)}건을 근거로 참고했습니다.\n\n"
+            )
             citations = [
                 h.citation(with_workspace=h.doc.workspace != ctx.workspace) for h in hits[:5]
             ]
@@ -2419,11 +2573,20 @@ class AnswerEngine:
 
         logger.info(
             "advice ws=%s hits=%d model=%s cost=$%.4f q=%r",
-            ctx.workspace, len(hits), resp.model, resp.cost_usd, q,
+            ctx.workspace,
+            len(hits),
+            resp.model,
+            resp.cost_usd,
+            q,
         )
         return Answer(
-            head + resp.text.strip(), citations, resp.model, resp.cost_usd, len(hits),
-            "advice", terms=list(terms or []),
+            head + resp.text.strip(),
+            citations,
+            resp.model,
+            resp.cost_usd,
+            len(hits),
+            "advice",
+            terms=list(terms or []),
         )
 
     def classify(self, question: str) -> Intent:
@@ -2482,9 +2645,7 @@ class AnswerEngine:
         model, q = parse_model_flag(question)
         if not q:
             return Answer("질문 내용이 없습니다.", [], None, 0.0, 0, "error")
-        ctx = _prefer_managed_workspace_context(
-            q, ctx, self._workspace_labels or None
-        )
+        ctx = _prefer_managed_workspace_context(q, ctx, self._workspace_labels or None)
         intent = intent or classify(q, self._router)
 
         # 사람이 **이번 질문에 붙여 올린 원문**(B-57). 「찾아야 하는 자료」가 아니라
@@ -2513,9 +2674,7 @@ class AnswerEngine:
                 ctx,
                 days=intent.days or DEFAULT_DAYS,
                 model=model,
-                workspace_filter=_named_workspace_filter(
-                    q, ctx, self._workspace_labels or None
-                ),
+                workspace_filter=_named_workspace_filter(q, ctx, self._workspace_labels or None),
                 question=q,
                 # 문서 종류가 있으면 문서 집합 요약이다 — 채널당 최근 줄이 아니라
                 # 보고서마다 몫을 나눈다(설계 §11).
@@ -2529,14 +2688,16 @@ class AnswerEngine:
                 task=task,
             )
         if intent.kind == "advice":
-            return self.advise(
-                question, ctx, terms=intent.terms, task=task, extra_hits=seed
-            )
+            return self.advise(question, ctx, terms=intent.terms, task=task, extra_hits=seed)
         if intent.kind == "smalltalk":
             return Answer(
                 "네, 대기 중입니다. 아카이브에 쌓인 원문으로 답할 수 있는 걸 물어보세요. "
                 "`도움말` 로 사용법을 볼 수 있습니다.",
-                [], None, 0.0, 0, "smalltalk",
+                [],
+                None,
+                0.0,
+                0,
+                "smalltalk",
             )
         if intent.kind == "out_of_scope":
             # 분류기가 "다른 워크스페이스 내용 알려줘" 같은 범위 질문을 외부 정보로 오인하는 일이
@@ -2568,21 +2729,21 @@ class AnswerEngine:
             )
             if probe:
                 logger.info("out_of_scope 재분류 -> 근거 %d줄로 답한다 q=%r", len(probe), q)
-                return self.answer(
-                    question, ctx, terms=intent.terms, task=task, extra_hits=probe
-                )
+                return self.answer(question, ctx, terms=intent.terms, task=task, extra_hits=probe)
             return Answer(
                 "사내 아카이브에 쌓인 원문만 근거로 답하는 봇입니다. "
                 "일반 지식이나 외부 정보는 다루지 않습니다.",
-                [], None, 0.0, 0, "out_of_scope",
+                [],
+                None,
+                0.0,
+                0,
+                "out_of_scope",
             )
         if intent.kind in ("status", "help"):
             return Answer(
                 "봇 상태·사용법은 `상태` / `도움말` 로 확인하세요.", [], None, 0.0, 0, intent.kind
             )
-        return self.answer(
-            question, ctx, terms=intent.terms, task=task, extra_hits=seed
-        )
+        return self.answer(question, ctx, terms=intent.terms, task=task, extra_hits=seed)
 
     def _respond_scoped(
         self,
@@ -2605,7 +2766,11 @@ class AnswerEngine:
             return Answer(
                 "어느 파일을 말씀하시는지 확정하지 못했습니다. 아래 중에서 알려주세요."
                 f"\n\n{listed}",
-                [], None, 0.0, 0, "clarify",
+                [],
+                None,
+                0.0,
+                0,
+                "clarify",
                 context_parent_ids=list(followup.parent_record_ids),
                 context_resolution=followup.resolution,
             )
@@ -2620,7 +2785,11 @@ class AnswerEngine:
             if not followup.editing_text or task is None:
                 return Answer(
                     "이전 답변과 원문 접근 권한을 모두 확인하지 못해 형식을 변경할 수 없습니다.",
-                    [], None, 0.0, 0, "no_hits",
+                    [],
+                    None,
+                    0.0,
+                    0,
+                    "no_hits",
                 )
             task = replace(task, editing_text=followup.editing_text)
         asked_status = bool(intent.include_attachment_status)
@@ -2631,11 +2800,13 @@ class AnswerEngine:
                 # 원문은 못 살렸지만 파일 상태는 확인됐다. 물은 것의 절반은 답이다.
                 ans = Answer(status, [], None, 0.0, 0, "answered")
             elif (
-                widen_terms := [
-                    t for t in (list(intent.terms) or list(followup.topic_terms)) if t
-                ]
-            ) and not scope_rejected and not (
-                set(followup.dropped_codes) & PERMISSION_MISS_CODES
+                (
+                    widen_terms := [
+                        t for t in (list(intent.terms) or list(followup.topic_terms)) if t
+                    ]
+                )
+                and not scope_rejected
+                and not (set(followup.dropped_codes) & PERMISSION_MISS_CODES)
             ):
                 # **되돌아 나오는 문**(2026-09-18 문제 패킷 QA ec366cd4·43142c76).
                 #
@@ -2649,7 +2820,8 @@ class AnswerEngine:
                 # 조용히 넓히면 좁게 물은 사람이 그 사실을 알 수 없다(설계 §10).
                 logger.info(
                     "followup 범위 복원 실패 -> 현재 권한으로 재검색 terms=%r dropped=%s",
-                    widen_terms, "|".join(followup.dropped_codes) or "-",
+                    widen_terms,
+                    "|".join(followup.dropped_codes) or "-",
                 )
                 ans = self.answer(q, ctx, terms=widen_terms, task=task)
                 ans.text = (
@@ -2662,7 +2834,9 @@ class AnswerEngine:
                 ans.context_parent_ids = list(followup.parent_record_ids)
                 logger.info(
                     "followup ws=%s ch=%s %s",
-                    ctx.workspace, ctx.channel_id or "-", followup.log_line(),
+                    ctx.workspace,
+                    ctx.channel_id or "-",
+                    followup.log_line(),
                 )
                 return ans
             else:
@@ -2670,9 +2844,12 @@ class AnswerEngine:
                 # 없다. 넓히면 엉뚱한 답이 그 자리에 온다.
                 ans = Answer(
                     "이전 답변이 근거로 쓴 원문을 현재 권한으로 다시 확인하지 못했습니다. "
-                    "추측으로 답하지 않습니다."
-                    + (f"\n\n{status}" if status else ""),
-                    [], None, 0.0, 0, "no_hits",
+                    "추측으로 답하지 않습니다." + (f"\n\n{status}" if status else ""),
+                    [],
+                    None,
+                    0.0,
+                    0,
+                    "no_hits",
                 )
         elif intent.kind == "summary":
             ans = self.summarize(
@@ -2697,9 +2874,7 @@ class AnswerEngine:
             # 「재무목표」 답의 40줄 안에서만 찾다가 근거 없음이 났다(이강석 14:17·14:19).
             # 자기 낱말을 가진 질문은 현재 권한으로 새로 찾고, 이전 근거를 함께 둔다.
             hits = self._widen_followup(q, ctx, intent, hits)
-            ans = self.answer(
-                q, ctx, terms=list(intent.terms), evidence_hits=hits, task=task
-            )
+            ans = self.answer(q, ctx, terms=list(intent.terms), evidence_hits=hits, task=task)
 
         if status and hits:
             ans.text = f"{ans.text}\n\n{status}"
@@ -2711,9 +2886,7 @@ class AnswerEngine:
             from .evidence_refs import AttachmentRef
 
             ans.attachment_refs = [
-                AttachmentRef(
-                    workspace=a.workspace, channel_id=a.channel_id, file_id=a.file_id
-                )
+                AttachmentRef(workspace=a.workspace, channel_id=a.channel_id, file_id=a.file_id)
                 for a in followup.attachments
             ]
         logger.info(
@@ -2767,7 +2940,8 @@ class AnswerEngine:
         if len(merged) > len(hits):
             logger.info(
                 "승인 요약 길잡이로 원문 %d줄을 더했다 ws=%s",
-                len(merged) - len(hits), ctx.workspace,
+                len(merged) - len(hits),
+                ctx.workspace,
             )
             # 품질 지표(F)가 「요약 길잡이가 근거를 보탰나」 를 센다.
             note_search_path("approved_guide")
@@ -2797,7 +2971,9 @@ class AnswerEngine:
                 merged.append(hit)
         if len(merged) > len(hits):
             logger.info(
-                "다이제스트 길잡이로 원문 %d줄을 더했다 ws=%s", len(merged) - len(hits), ctx.workspace,
+                "다이제스트 길잡이로 원문 %d줄을 더했다 ws=%s",
+                len(merged) - len(hits),
+                ctx.workspace,
             )
             note_search_path("digest_guide")
         return merged[: len(hits) + digest_guide.MAX_EXTRA_HITS]
@@ -2812,8 +2988,11 @@ class AnswerEngine:
             return self._store.search(query, ctx, limit=self._max_hits)
         # 질문 메아리(같은 것을 물어본 기록)를 빼고도 근거 수가 줄지 않게 넉넉히 받아 거른다.
         hits = self._store.search(
-            query, ctx, limit=self._max_hits + _ECHO_SPARE,
-            exhaustive=self._exhaustive_search, per_document=self._per_document_hits,
+            query,
+            ctx,
+            limit=self._max_hits + _ECHO_SPARE,
+            exhaustive=self._exhaustive_search,
+            per_document=self._per_document_hits,
             exhaustive_max_lines=self._exhaustive_max_lines,
         )
         kept = [hit for hit in hits if not is_question_echo(query, hit.line.text)]
@@ -2821,7 +3000,11 @@ class AnswerEngine:
         hits = kept[: self._max_hits]
         logger.info(
             "answer 근거 폭 ws=%s hits=%d docs=%d echoes=%d q=%r",
-            ctx.workspace, len(hits), len({str(h.doc.path) for h in hits}), echoes, query,
+            ctx.workspace,
+            len(hits),
+            len({str(h.doc.path) for h in hits}),
+            echoes,
+            query,
         )
         return hits
 
@@ -2849,8 +3032,7 @@ class AnswerEngine:
 
         def _matches(hit) -> bool:
             return bool(
-                tokens
-                and search_index.score_line(tokens, query, hit.line.speaker, hit.line.text)
+                tokens and search_index.score_line(tokens, query, hit.line.speaker, hit.line.text)
             )
 
         def _key(hit):
@@ -2868,7 +3050,11 @@ class AnswerEngine:
         limit = max(self._max_hits, len(prior))
         logger.info(
             "followup 재검색 ws=%s prior=%d fresh=%d merged=%d q=%r",
-            ctx.workspace, len(prior), len(fresh), min(len(merged), limit), query,
+            ctx.workspace,
+            len(prior),
+            len(fresh),
+            min(len(merged), limit),
+            query,
         )
         return merged[:limit]
 
@@ -2950,7 +3136,8 @@ class AnswerEngine:
             logger.warning("PDF 전사 길잡이를 쓰지 못했습니다(요약)", exc_info=True)
             return []
         return [
-            hit for hit in found
+            hit
+            for hit in found
             if (not workspace_filter or hit.doc.workspace in workspace_filter)
             and (not cutoff or (hit.line.ts or "")[:10] >= cutoff)
         ][: pdf_vision_guide.MAX_PAGES]
@@ -2976,9 +3163,7 @@ class AnswerEngine:
         if not q:
             return Answer("질문 내용이 없습니다.", [], None, 0.0, 0, "error")
 
-        ctx = _prefer_managed_workspace_context(
-            q, ctx, self._workspace_labels or None
-        )
+        ctx = _prefer_managed_workspace_context(q, ctx, self._workspace_labels or None)
         scoped = evidence_hits is not None
         if scoped:
             hits = _filter_scoped_hits(evidence_hits, ctx)
@@ -2999,7 +3184,9 @@ class AnswerEngine:
                     hits = self._search(retry, ctx)
                     logger.info(
                         "answer 핵심어 0건 -> 질문 낱말로 재검색 terms=%r hits=%d ws=%s",
-                        terms, len(hits), ctx.workspace,
+                        terms,
+                        len(hits),
+                        ctx.workspace,
                     )
                     if hits:
                         query = retry
@@ -3018,7 +3205,11 @@ class AnswerEngine:
             return Answer(
                 "이전 답변이 근거로 쓴 원문을 현재 권한으로 다시 확인하지 못했습니다. "
                 "추측으로 답하지 않습니다.",
-                [], None, 0.0, 0, "no_hits",
+                [],
+                None,
+                0.0,
+                0,
+                "no_hits",
                 context_resolution="scoped_empty",
             )
         if not hits and self._specialist is not None:
@@ -3033,26 +3224,24 @@ class AnswerEngine:
             # 만들어 넣으면 근거 자리를 더 이상 믿을 수 없게 된다.
             outcome = self._ask_specialist(task, q, ctx, "")
             special = outcome.answer if outcome is not None and outcome.ok else None
-            if special is not None and not _specialist_documents_ok(
-                special, ctx, self._store
-            ):
+            if special is not None and not _specialist_documents_ok(special, ctx, self._store):
                 outcome = _Outcome("unavailable", error_code="acl-source-violation")
                 special = None
             if special is not None:
                 citations = _specialist_citations(special, [], ctx)
-                rendered, rendered_model, rendered_cost, _ = (
-                    self._render_specialist_answer(
-                        special.text,
-                        q,
-                        model=model,
-                        source_model=special.model,
-                        source_cost_usd=special.cost_usd,
-                        user_memory_prompt=ctx.user_memory_prompt,
-                    )
+                rendered, rendered_model, rendered_cost, _ = self._render_specialist_answer(
+                    special.text,
+                    q,
+                    model=model,
+                    source_model=special.model,
+                    source_cost_usd=special.cost_usd,
+                    user_memory_prompt=ctx.user_memory_prompt,
                 )
                 logger.info(
                     "answer ok(전문가·빈 seed) ws=%s specialist=%s srcs=%d",
-                    ctx.workspace, special.specialist, len(citations),
+                    ctx.workspace,
+                    special.specialist,
+                    len(citations),
                 )
                 return Answer(
                     rendered,
@@ -3065,18 +3254,16 @@ class AnswerEngine:
                     format_retry_count=int(getattr(special, "format_retry_count", 0) or 0),
                     subject_terms=list(terms or []),
                     context_resolution="specialist_search",
-                    required_capability=str(
-                        getattr(task, "required_capability", "") or ""
-                    ),
+                    required_capability=str(getattr(task, "required_capability", "") or ""),
                     attempted_specialists=list(outcome.attempted),
-                    evidence_refs=_specialist_evidence_refs(
-                        special, [], self._store.root
-                    ),
+                    evidence_refs=_specialist_evidence_refs(special, [], self._store.root),
                 )
             # 전문 봇도 못 찾았다. **「찾지 못했다」 와 「없다」 를 구분해서** 남긴다.
             logger.info(
                 "answer no_hits(전문가도 못 찾음) q=%r ws=%s code=%s",
-                q, ctx.workspace, outcome.error_code if outcome else "-",
+                q,
+                ctx.workspace,
+                outcome.error_code if outcome else "-",
             )
             if (
                 outcome is not None
@@ -3101,8 +3288,7 @@ class AnswerEngine:
                 f"열람 가능한 문서:\n{listed}{more}\n\n"
                 "• 최근 대화 정리가 필요하면 `요약` 또는 `이번주 진행상황`\n"
                 "• 판단·권고가 필요하면 그대로 물어보세요 (예: 「어느 방향이 나을까?」)\n"
-                "• 봇 연결·수집 상태는 `상태`\n\n"
-                + SCOPE_ASK,
+                "• 봇 연결·수집 상태는 `상태`\n\n" + SCOPE_ASK,
                 [],
                 None,
                 0.0,
@@ -3115,9 +3301,7 @@ class AnswerEngine:
         withheld, attachment_notes = _withheld_attachments(self._store.root, hits)
         partial = _partial_attachments(self._store.root, hits)
         visual = _visual_originals(self._store.root, hits)
-        prompt = with_prior_answer(
-            f"<원문>\n{_evidence_block(hits)}\n</원문>\n\n질문: {q}", task
-        )
+        prompt = with_prior_answer(f"<원문>\n{_evidence_block(hits)}\n</원문>\n\n질문: {q}", task)
         note_block = _attachment_note_block(attachment_notes)
         if note_block:
             prompt = f"{prompt}\n\n{note_block}"
@@ -3134,33 +3318,27 @@ class AnswerEngine:
             # 일 때만 불렀다 — 이미지 원본이 하나라도 선택되면 마스터 LLM 이
             # 이미지를 직접 읽고 답했고, 이미지 PDF 가 많은 업무에서는 그 길이
             # 「업무 답변은 전문 봇만」 규칙의 가장 큰 구멍이었다(설계 §6.5).
-            outcome = self._ask_specialist(
-                task, q, ctx, specialist_evidence, visual=visual.blocks
-            )
+            outcome = self._ask_specialist(task, q, ctx, specialist_evidence, visual=visual.blocks)
             special = outcome.answer if outcome is not None and outcome.ok else None
-            if special is not None and not _specialist_documents_ok(
-                special, ctx, self._store
-            ):
+            if special is not None and not _specialist_documents_ok(special, ctx, self._store):
                 outcome = _Outcome("unavailable", error_code="acl-source-violation")
                 special = None
             if special is not None:
                 citations = _specialist_citations(special, hits, ctx)
                 citations += _attachment_source_links(hits)
-                rendered, rendered_model, rendered_cost, _ = (
-                    self._render_specialist_answer(
-                        special.text,
-                        q,
-                        model=model,
-                        source_model=special.model,
-                        source_cost_usd=special.cost_usd,
-                        cache_scope=_response_cache_scope(
-                            ctx,
-                            hits,
-                            self._store.root,
-                            namespace=self._response_cache_namespace,
-                        ),
-                        user_memory_prompt=ctx.user_memory_prompt,
-                    )
+                rendered, rendered_model, rendered_cost, _ = self._render_specialist_answer(
+                    special.text,
+                    q,
+                    model=model,
+                    source_model=special.model,
+                    source_cost_usd=special.cost_usd,
+                    cache_scope=_response_cache_scope(
+                        ctx,
+                        hits,
+                        self._store.root,
+                        namespace=self._response_cache_namespace,
+                    ),
+                    user_memory_prompt=ctx.user_memory_prompt,
                 )
                 logger.info(
                     "answer ok(전문가) ws=%s specialist=%s model=%s hits=%d srcs=%s",
@@ -3185,9 +3363,7 @@ class AnswerEngine:
                     partial_attachments=partial,
                     required_capability=str(getattr(task, "required_capability", "") or ""),
                     attempted_specialists=list(outcome.attempted),
-                    evidence_refs=_specialist_evidence_refs(
-                        special, hits, self._store.root
-                    ),
+                    evidence_refs=_specialist_evidence_refs(special, hits, self._store.root),
                     attachment_refs=_attachment_refs(self._store.root, hits),
                     subject_terms=list(terms or []),
                     context_resolution="transmitted_evidence",
@@ -3227,11 +3403,11 @@ class AnswerEngine:
         except (UnknownModel, ModelNotAllowed) as e:
             return Answer(f"모델 선택 오류: {e}", [], model, 0.0, len(hits), "error")
         except CostLimitExceeded as e:
-            return Answer(f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, len(hits), "error")
+            return Answer(
+                f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, len(hits), "error"
+            )
 
-        citations = [
-            h.citation(with_workspace=h.doc.workspace != ctx.workspace) for h in hits[:5]
-        ]
+        citations = [h.citation(with_workspace=h.doc.workspace != ctx.workspace) for h in hits[:5]]
         citations += _attachment_source_links(hits)
         # 4겹: 질문·답변·근거를 전부 남긴다.
         logger.info(
@@ -3248,8 +3424,14 @@ class AnswerEngine:
         # 우리가 지어낸 출처가 아니라는 점이 중요하다.
         citations += documents.citation_lines(getattr(resp.raw, "content", None))
         return Answer(
-            resp.text.strip(), citations, resp.model, resp.cost_usd, len(hits),
-            "answered", terms=list(terms or []), withheld=withheld,
+            resp.text.strip(),
+            citations,
+            resp.model,
+            resp.cost_usd,
+            len(hits),
+            "answered",
+            terms=list(terms or []),
+            withheld=withheld,
             attachment_notes=attachment_notes,
             partial_attachments=partial,
             evidence_refs=refs_from_hits(hits, self._store.root),

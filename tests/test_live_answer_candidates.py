@@ -262,3 +262,75 @@ def test_live_evidence_is_never_answered_from_the_response_cache(tmp_path):
 
     (hit,) = _live_candidates(_doc(), [_msg("1.1", "기성금 12억")], "기성금")
     assert _response_cache_scope(_ctx(), [hit], tmp_path, namespace="tybot") is None
+
+
+# --- 「요약해줘」 -------------------------------------------------------------------
+
+
+def _today_msg(ts: str, text: str, days_ago: int = 0, **kw) -> dict:
+    day = _dt.date.today() - _dt.timedelta(days=days_ago)
+    return _msg(ts, text, **kw) | {"ts": f"{day} 10:00"}
+
+
+def test_period_live_hits_use_the_period_not_question_words():
+    from tybot.answer import _live_period_hits
+
+    cutoff = (_dt.date.today() - _dt.timedelta(days=7)).isoformat()
+    got = _live_period_hits(
+        _doc(archived_ts=("1.0",)),
+        [
+            _today_msg("0.9", "지난달 이야기", days_ago=30),
+            _today_msg("1.0", "이미 아카이브"),
+            _today_msg("1.1", "봇 말", is_bot=True),
+            _today_msg("1.2", "오늘 현장 점검 완료"),
+        ],
+        cutoff=cutoff,
+        terms=None,
+    )
+    assert [h.line.message_ts for h in got] == ["1.2"]
+    narrowed = _live_period_hits(
+        _doc(), [_today_msg("1.2", "오늘 현장 점검 완료")], cutoff=cutoff, terms=["기성금"]
+    )
+    assert narrowed == []  # 주제어가 있으면 걸린 것만
+
+
+def test_a_channel_summary_includes_unarchived_talk_with_a_slack_source(tmp_path):
+    _write(tmp_path, "주간 회의 일정 공유")
+    eng, fake = _engine(tmp_path, _reader([_today_msg("1700000000.000100", "기성금 12억 확정")]))
+
+    ans = eng.summarize(_ctx(), days=7)
+
+    assert ans.reason == "answered"
+    prompt = str(fake.calls[-1][-1].content)
+    assert f"{LIVE_MARK} 기성금 12억 확정" in prompt and "주간 회의 일정 공유" in prompt
+    assert any(c.startswith("🔴실시간 <https://slack.com/archives/") for c in ans.citations)
+
+
+def test_a_new_channel_with_no_archive_yet_can_still_be_summarized(tmp_path):
+    _write(tmp_path, "옛 이야기")  # 기간 밖으로 밀어낸다
+    path = tmp_path / "channels" / "tyit" / f"{CHANNEL_ID}.md"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(str(_dt.date.today()) + " 09:00", "2020-01-01 09:00"),
+        encoding="utf-8",
+    )
+    eng, _fake = _engine(tmp_path, _reader([_today_msg("1.5", "오늘 타설 완료")]))
+    ans = eng.summarize(_ctx(), days=7)
+    assert ans.reason == "answered"
+    assert all("실시간" in c for c in ans.citations if "📄" not in c)
+
+
+def test_summary_live_respects_dm_workspace_filter_and_failures(tmp_path):
+    _write(tmp_path, "주간 회의 일정 공유")
+    called = []
+
+    def spy(store, ctx, limit):
+        called.append(ctx)
+        raise RuntimeError("slack down")
+
+    eng, _fake = _engine(tmp_path, spy)
+    eng.summarize(_ctx(channel_id="", channel=""), days=7)
+    assert called == []  # DM 에서는 채널 대화를 읽지 않는다
+    eng.summarize(_ctx(), days=7, workspace_filter=frozenset({"mgmt"}))
+    assert called == []  # 필터가 이 채널을 뺐다
+    ans = eng.summarize(_ctx(), days=7)
+    assert len(called) == 1 and ans.reason == "answered"  # 실패해도 아카이브로 요약
