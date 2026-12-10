@@ -880,7 +880,8 @@ def test_a_follow_up_with_no_prior_evidence_says_there_was_none(world, engine):
 
     ans = eng.respond(intent.question, ctx, intent, followup=resolved)
 
-    assert ans.reason == "no_hits"
+    # 「그거」 를 풀 근거가 없다 — 추측하지 않고 되묻는다(B-108 P1-4).
+    assert ans.reason == "clarify" and ans.awaiting_clarification
     assert "이전 답변의 근거가 없습니다" in ans.text
     assert "다시 확인하지 못했습니다" not in ans.text
     assert ans.context_resolution == "no_prior_evidence"

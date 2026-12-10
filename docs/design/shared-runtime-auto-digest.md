@@ -139,6 +139,31 @@ digest 전용 파일(`channel-digest-cost.json`)은 이행 기간 동안 함께 
   채널 전체 문맥으로 쓰려면 `_pick_channel`(`specialist_tools.py:554`)과 같은 기준을 붙이고,
   봇 발언 제외(`:730`)를 공통 함수로. 프롬프트 통째 삽입이 아니라 검색 후보로
 
+**구현 후 확정(2026-12-10, P1-3).** `reason` 은 `answered` 그대로 두고 QA 기록 `outcome`
+(`answered` · `answered_partial` · `clarify` · `no_hits`)으로 나눈다 — 출처·Canvas·쿼터가
+`answered` 를 본다. 부분 답변은 확인한 내용부터 쓰고, 빠진 요구가 해석에 중요할 때만 맨 끝
+한 줄 `미확인 항목: <항목>`, 대상·기간이 애매하면 맨 끝 한 줄 `확인 질문: …`(→
+`awaiting_clarification`, 다음 답은 같은 질문의 범위 보충). 모든 부분 답변에 붙는 고정
+면책 문구는 없다. 첫 줄의 포괄 「근거를 찾지 못했습니다」 는 코드가 뗀다(뒤에 내용이 있을 때).
+여러 하위질문 중 일부만 0건이면 그 섹션 대신 맨 끝 `미확인 항목: 「하위질문」` 한 줄.
+`pending_clarification` 표는 만들지 않았다 — 스레드·DM 문답 기록이 재개 저장소다.
+
+**채널 문맥 계약(2026-12-10, P1-4).** `answer.py` 모듈 docstring 이 정본이고
+`tests/test_channel_context_contract.py` 가 고정한다.
+
+| 무엇 | 계약 |
+|---|---|
+| 검색 대상 | 요청자가 볼 수 있는 아카이브 채널 **이력 전체** |
+| 아직 수집 안 된 대화 | 채널 질문일 때 그 채널 최근 **50건**(`LIVE_FETCH_LIMIT`), DM 은 안 읽음 |
+| 모델에 넘기는 후보 | 관련도로 거른 제한 후보 — 질문 **8건**(`LIVE_CANDIDATES_MAX`) · 요약 **30건**(`LIVE_SUMMARY_MAX`) |
+| 봇 발언 | 제외(`live_channel_messages`) |
+| 출처 | 실시간은 Slack 메시지 링크 — 아카이브 근거와 **따로** 세어(최대 3) 답에 쓰인 것만 단다 |
+| 수집 | 실시간으로 읽은 것을 아카이브에 쓰지 않는다 |
+| 애매한 지칭 | 풀 근거가 없으면 추측 없이 되묻는다(`clarify`) |
+
+감사: QA 기록 `live_stats`(조회마다 `read`·`eligible`·`candidates`·`chars`·`est_tokens`·`ms`,
+본문 없음)·`live_used`·`live_hit`. `answer_quality.weekly` 가 `live` 합계와 `rates.liveHit` 을 낸다.
+
 ## I. 조직장 자동 보고
 
 - 대상 해석 view: `channel(org_code)` → `org_unit(manager_emp_no)` → `employee(active,email)`

@@ -1,6 +1,21 @@
 """질의응답 파이프라인 — 환각방지 4겹을 코드로 강제한다.
 
 순서(바꾸지 말 것): 권한 필터 → 원문 검색 → (0건이면 목록만, LLM 호출 안 함) → LLM → 출처 부착 → 로깅.
+
+채널 문맥 계약(B-108 · 설계 shared-runtime-auto-digest.md §G·H) — 시험이 고정한다
+(`tests/test_channel_context_contract.py`).
+
+| 무엇 | 범위 | 값 |
+|---|---|---|
+| 검색 대상 | 요청자가 볼 수 있는 **아카이브 채널 이력 전체**(기간 제한 없음) | `ArchiveStore.search` |
+| 아직 수집 안 된 대화 | 그 채널 **최근 메시지만** 읽는다(채널 질문일 때만, DM 은 안 읽음) | `LIVE_FETCH_LIMIT` = 50 |
+| 모델에 넘기는 실시간 후보 | 관련도로 거른 일부만. 통째로 넣지 않는다 | 질문 `LIVE_CANDIDATES_MAX` = 8 · 요약 `LIVE_SUMMARY_MAX` = 30 |
+| 봇 발언 | 싣지 않는다(원칙 1) | `specialist_tools.live_channel_messages` |
+| 출처 | 실시간은 **Slack 메시지 링크**(`🔴실시간`) — 아카이브 문서로 붙이지 않는다(원칙 2) | `LiveHit.citation` |
+| 수집 | 실시간으로 읽은 것을 아카이브에 **쓰지 않는다**(재수집 금지) | 이 모듈은 아카이브에 쓰지 않는다 |
+| 애매한 지칭 | 「그거」「아까 그 파일」 이 풀리지 않으면 **추측하지 않고 되묻는다** | `reason="clarify"` |
+
+실시간 조회마다 숫자만(본문 없이) QA 기록 `live_stats` 에 남긴다 — `live_stats()` 참고.
 """
 
 from __future__ import annotations
@@ -13,6 +28,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import ClassVar
@@ -27,6 +43,7 @@ from .archive.store import (
     note_summary_scan,
 )
 from .attachment_review import find_sendable, status_line
+from .audit import CONFIRM_MARK as _AUDIT_CONFIRM_MARK
 from .channels import source_label
 from .evidence_refs import MAX_REFS, live_ref, ref_from_hit, refs_from_hits
 from .gateway.base import Message, Sensitivity
@@ -52,15 +69,19 @@ SYSTEM_PROMPT = """그럴듯하게 지어내는 것은 모른다고 하는 것�
 3. 사람 발언과 문서 내용은 구분해서 쓴다. 숫자가 엇갈리면 두 시점을 함께 표기한다.
    누군가의 평가·의견·판단을 옮길 때는 발언자와 날짜를 함께 적고, 봇 자신의
    평가처럼 바꾸어 쓰지 않는다.
-4. <원문>에 질문과 관련된 내용이 **일부라도** 있으면 그것으로 답한다. 원문에 있는 것은
-   그대로 보이고, 원문에서 확인되지 않는 부분만 끝에 "원문에서 확인되지 않음: …"으로 짧게
-   밝힌다. 질문과 표현이 달라도(재무목표↔경영목표·가이던스·KPI, 자금수지↔자금계획·시재)
+4. <원문>에 질문과 관련된 내용이 **일부라도** 있으면 확인한 내용부터 바로 답한다.
+   첫 문장을 "근거를 찾지 못했습니다" 같은 포괄적인 문장으로 시작하지 않는다.
+   질문과 표현이 달라도(재무목표↔경영목표·가이던스·KPI, 자금수지↔자금계획·시재)
    같은 내용이면 근거로 쓴다. 이때도 1·2번은 그대로다 — 원문에 없는 숫자를 채우지 않는다.
-   **관련 내용이 하나도 없을 때만** "아카이브에서 근거를 찾지 못했습니다"라고 답한다.
-   일부를 답하면서 첫 문장을 "근거를 찾지 못했습니다"로 시작하지 않는다.
    질문에 요구가 둘 이상이면(예: "A를 알려줘. 또 B도 알려줘") 요구마다 별도 항목으로
-   답한다. 한 요구의 근거만 있으면 그 부분은 답하고, 나머지만 "원문에서 확인되지 않음"으로
-   밝힌다. 둘째 요구를 생략하거나 첫 요구의 수치만 되풀이하지 않는다.
+   답한다. 둘째 요구를 생략하거나 첫 요구의 수치만 되풀이하지 않는다.
+   원문에 없는 요구가 있고 **그것이 빠지면 답을 잘못 읽을 수 있을 때만** 맨 끝 한 줄에
+   "미확인 항목: …" 으로 빠진 항목 이름만 적는다(예: "미확인 항목: 12월 부채비율").
+   빠진 것이 사소하면 적지 않는다. 모든 답에 붙이는 면책 문구가 아니다.
+   대상(현장·팀·문서)이나 기간이 애매해 고르는 쪽에 따라 답이 달라지면 추측해 고르지 않는다.
+   확인한 범위로 답한 뒤 맨 끝 한 줄을 "확인 질문: …" 으로 묻는다
+   (예: "확인 질문: 2025년과 2026년 중 어느 해 기준인가요?").
+   **관련 내용이 하나도 없을 때만** "아카이브에서 근거를 찾지 못했습니다"라고 답한다.
    자료의 표현과 질문의 표현이 다르면 가장 가까운 자료 용어를 함께 확인한다. 특히
    "새로 개설되는 현장"은 공사 자료의 "착공예정 현장"을 뜻할 수 있으므로, 기간이
    명시되지 않았다면 확인된 착공예정의 기준 연도를 함께 적어 모호함을 감추지 않는다.
@@ -547,8 +568,79 @@ def _filter_scoped_hits(hits, ctx: RequestContext) -> list[SearchHit]:
 # 사람은 무엇을 해야 할지 모르고, 수집 장애는 「자료가 없다」 로 덮인다.
 CHANNEL_NO_EVIDENCE = "현재 채널에서 해당 근거를 찾지 못했습니다."
 #: 답변 프롬프트 규칙 4 가 부분 근거 답변 끝에 붙이게 한 표시(B-108). 이 문구가 있으면
-#: 「확인한 부분은 답했고 나머지는 원문에서 확인되지 않았다」 는 뜻이다.
-PARTIAL_MARK = "원문에서 확인되지 않음"
+#: 「확인한 부분은 답했고 이 항목은 원문에서 확인되지 않았다」 는 뜻이다.
+#:
+#: **모든 부분 답변에 붙이는 면책 문구가 아니다**(2026-12-10 P1-3). 빠진 항목이 해석에
+#: 중요할 때만, 맨 끝 한 줄에 **항목 이름만** 적는다. 전에는 「원문에서 확인되지 않음」 을
+#: 늘 붙이게 해서, 거의 다 답한 답도 끝이 「확인되지 않음」 으로 읽혔다.
+PARTIAL_MARK = "미확인 항목"
+#: 옛 프롬프트(2026-12-10 이전)·전문 봇이 쓰는 같은 뜻의 표시. 기록 분류에만 쓴다.
+LEGACY_PARTIAL_MARKS = ("원문에서 확인되지 않음",)
+#: 대상·기간이 애매해 확인한 범위로 답하고 맨 끝 한 줄에 되묻는 표시(B-108 P1-3).
+#: 이 줄이 있으면 사람의 다음 답은 같은 질문의 범위 보충이다(`awaiting_clarification`).
+CONFIRM_MARK = _AUDIT_CONFIRM_MARK
+#: 「근거를 하나도 못 찾았다」 는 포괄 문장. 프롬프트 규칙 4 는 관련 내용이 하나도 없을 때만
+#: 쓰게 하지만, 모델·전문 봇이 부분 답변 **첫 줄**에 쓰는 일이 있어 코드가 한 번 더 본다.
+BLANKET_NO_EVIDENCE_RE = re.compile(
+    r"\A\s*(?:\*?\s*)?(?:(?:제공된\s*)?(?:아카이브|원문|자료)(?:에서|에는)?\s*)?"
+    r"(?:해당\s*|관련\s*|질문에\s*대한\s*|직접적인\s*)?근거를\s*찾지\s*못했습니다[.!。]?\s*\*?"
+)
+#: 포괄 문장을 떼어 낸 뒤 이어지는 접속어. 「다만 11월 회의록에는…」 이 「11월 회의록에는…」 이 된다.
+_LEAD_CONNECTOR_RE = re.compile(r"\A(?:다만|하지만|그러나|단)\s*,?\s*")
+#: 포괄 문장 뒤에 이만큼은 남아야 「부분 답변」 으로 본다. 더 짧으면 그 문장이 답의 전부다.
+_BLANKET_MIN_REST = 15
+
+
+def _strip_blanket_lead(text: str) -> str:
+    """부분 답변 **첫 줄**의 포괄 「근거를 찾지 못했습니다」 를 뗀다(B-108 P1-3).
+
+    근거가 일부라도 있어 그것으로 답했는데 첫 문장이 「근거를 찾지 못했습니다」 면, 사람은
+    첫 줄만 읽고 「봇이 모른다」 로 받는다. 뒤에 실린 확인한 내용이 묻힌다. 그 문장 **하나만**
+    떼고 나머지는 그대로 둔다 — 문장이 답의 전부(관련 내용 0)이면 건드리지 않는다.
+    """
+    body = str(text or "")
+    got = BLANKET_NO_EVIDENCE_RE.match(body)
+    if not got:
+        return body
+    rest = body[got.end() :].lstrip()
+    rest = _LEAD_CONNECTOR_RE.sub("", rest, count=1)
+    if len(rest.strip()) < _BLANKET_MIN_REST:
+        return body
+    return rest
+
+
+def _blanket_only(text: str) -> bool:
+    """답이 포괄 「근거를 찾지 못했습니다」 뿐인가 — 근거 답변 모양이지만 실제로는 0건이다."""
+    body = str(text or "")
+    got = BLANKET_NO_EVIDENCE_RE.match(body)
+    return bool(got) and len(body[got.end() :].strip()) < _BLANKET_MIN_REST
+
+
+def clarification_text(text: str) -> str:
+    """답에서 **되물음 줄만** 고른다. 없으면 빈 값.
+
+    부분 답변의 되물음은 답 맨 끝 한 줄이다. 답 전체를 다음 턴 문맥에 실으면 확인한 내용
+    (봇 출력)이 지칭 해석 자리로 넘어가고, 정작 물음은 길이 제한에 잘린다.
+    """
+    for line in reversed(str(text or "").splitlines()):
+        stripped = line.strip().strip("_*").strip()
+        if stripped.startswith(CONFIRM_MARK):
+            return stripped
+        if SCOPE_ASK in stripped:
+            return SCOPE_ASK
+    return ""
+
+
+#: 감사 기록의 답변 결말(`QARecord.outcome`, B-108 P1-3). `reason` 은 그대로 두고 —
+#: 출처·Canvas·피드백·쿼터가 `answered` 를 보고 움직인다 — 집계만 이 값으로 나눈다.
+OUTCOME_ANSWERED = "answered"
+OUTCOME_PARTIAL = "answered_partial"
+OUTCOME_CLARIFY = "clarify"
+OUTCOME_NO_HITS = "no_hits"
+#: 근거를 못 찾은 `reason` 들. 결말은 모두 `no_hits` 로 접는다(자세한 사유는 `reason`).
+NO_EVIDENCE_REASONS = frozenset(
+    {"no_hits", "no_access", "channel_no_archive", "evidence_insufficient"}
+)
 #: 근거 0건 답변 끝에 붙는 범위 확인 질문(B-108). 사람이 이어서 대상·기간을 답하면
 #: 다음 턴 분해기가 그 답을 **원래 질문의 범위 보충**으로 읽는다(`awaiting_clarification`).
 SCOPE_ASK = (
@@ -583,9 +675,13 @@ def _euro(word: str) -> str:
 #: 후속 질문으로 읽혔지만 **이어 볼 근거가 처음부터 없었다**(앞 문답이 안내·거절·
 #: 범위 상한 답이라 원문 좌표를 남기지 않았다). 「다시 열지 못했다」 와 다르다.
 NO_PRIOR_EVIDENCE = "no_prior_evidence"
+#: 「그거」「아까 그 파일」 이 무엇인지 풀 근거가 없으면 **추측하지 않고 되묻는다**
+#: (B-108 P1-4, `reason="clarify"`). 사람이 이어서 답하면 분해기가 그 답을 이 질문의
+#: 대상 보충으로 잇는다(`awaiting_clarification`).
 NO_PRIOR_EVIDENCE_TEXT = (
-    "이어서 볼 이전 답변의 근거가 없습니다 — 앞선 답변이 원문을 인용하지 않았습니다. "
-    "찾을 내용이나 채널·기간을 함께 적어 새 질문으로 보내 주세요."
+    "이어서 볼 이전 답변의 근거가 없습니다 — 앞선 답변이 원문을 인용하지 않았습니다.\n"
+    f"{CONFIRM_MARK} 어느 자료를 말씀하시는지 문서·채널·기간 중 하나를 알려 주시면 "
+    "그것으로 찾겠습니다."
 )
 
 
@@ -645,6 +741,9 @@ class Answer:
     # 판단 전문 봇 도입 전 마스터가 같은 원문 범위로 조언만 덧붙였는가.
     # 감사 기록의 최종 응답 주체를 `master-interim` 으로 남기는 표식이다.
     master_interim: bool = False
+    # 코드가 센 **빠진 요구**(B-108 P1-3). 여러 하위질문 중 일부만 근거를 찾았을 때 그
+    # 하위질문 문장이다. 비어 있으면 답변 문장의 표시(`PARTIAL_MARK`)만 본다.
+    missing_items: list[str] = field(default_factory=list)
 
     @property
     def doc_count(self) -> int:
@@ -656,19 +755,45 @@ class Answer:
 
         `reason` 을 바꾸지 않는다 — `answered` 를 보고 출처·Canvas·피드백 버튼을 붙이는
         곳이 여럿이고, 부분 답변도 그 흐름은 같다. 기록·집계만 이 값으로 나눈다.
+
+        `partial` 은 셋 중 하나다 — 빠진 항목 표시(`PARTIAL_MARK`, 옛 표시 포함), 확인한
+        범위로 답하고 대상·기간을 되물음(`CONFIRM_MARK`), 코드가 센 빠진 하위질문.
         """
         if self.reason != "answered":
             return ""
-        return "partial" if PARTIAL_MARK in (self.text or "") else "full"
+        text = self.text or ""
+        marks = (PARTIAL_MARK, *LEGACY_PARTIAL_MARKS)
+        if self.missing_items or any(m in text for m in marks) or clarification_text(text):
+            return "partial"
+        return "full"
 
     @property
     def awaiting_clarification(self) -> bool:
         """사람에게 범위·대상을 되물었나(B-108). 다음 턴이 원래 질문을 잇는 표지다.
 
-        값을 따로 두지 않는다 — `clarify` 결말이거나 0건 답변에 `SCOPE_ASK` 가 붙었으면
-        그것이 곧 되물음이다. 문구와 표지가 갈릴 수 없게 문구에서 읽는다.
+        값을 따로 두지 않는다 — `clarify` 결말이거나, 0건 답변에 `SCOPE_ASK` 가 붙었거나,
+        부분 답변 끝에 `CONFIRM_MARK` 줄이 있으면 그것이 곧 되물음이다. 문구와 표지가
+        갈릴 수 없게 문구에서 읽는다.
         """
-        return self.reason == "clarify" or SCOPE_ASK in (self.text or "")
+        return self.reason == "clarify" or bool(clarification_text(self.text or ""))
+
+    @property
+    def outcome(self) -> str:
+        """감사 기록의 결말(B-108 P1-3) — `answered` · `answered_partial` · `clarify` · `no_hits`.
+
+        그 밖의 결말(오류·전문 봇 실패·권한 확인 실패·잡담…)은 `reason` 그대로다.
+        근거 답변 모양인데 문장이 포괄 「근거를 찾지 못했습니다」 뿐이면 실제로는 0건이다.
+        0건 답에 범위 되물음이 붙은 것은 `no_hits` 로 두고 `awaiting_clarification` 이 말한다.
+        """
+        if self.reason in ("answered", "advice"):
+            if self.reason == "answered" and _blanket_only(self.text):
+                return OUTCOME_NO_HITS
+            return OUTCOME_PARTIAL if self.coverage == "partial" else OUTCOME_ANSWERED
+        if self.reason == "clarify":
+            return OUTCOME_CLARIFY
+        if self.reason in NO_EVIDENCE_REASONS:
+            return OUTCOME_NO_HITS
+        return self.reason
 
     def evidence_note(self) -> str:
         """무엇으로 검색해 몇 건 중 몇 줄을 썼는지 한 줄.
@@ -991,16 +1116,74 @@ def _specialist_citations(special, hits: list[SearchHit], ctx) -> list[str]:
     아카이브 문서로 붙이면 그 문서에는 아직 없는 내용이다.
     """
     documents = getattr(special, "documents", ()) or ()
+    text = str(getattr(special, "text", "") or "")
     if documents:
         out = []
         for doc in documents[:5]:
             tail = f" ({doc.workspace})" if doc.workspace != ctx.workspace else ""
             out.append(f"{source_label(doc.channel)}{tail}, 📄{doc.path.name}")
+        # 마스터가 붙인 실시간 후보도 전문 봇에게 근거로 갔다. 답에 쓰였으면 링크를 단다.
+        out += _live_citations(hits, ctx, text)
     else:
-        out = [h.citation(with_workspace=h.doc.workspace != ctx.workspace) for h in hits[:5]]
-    for link in (getattr(special, "live_links", ()) or ())[:3]:
-        out.append(f"🔴실시간 <{link}|Slack 원문>")
+        out = _hit_citations(hits, ctx, text)
+    for link in (getattr(special, "live_links", ()) or ())[:LIVE_CITATIONS_MAX]:
+        cited = f"🔴실시간 <{link}|Slack 원문>"
+        if cited not in out:
+            out.append(cited)
     return out
+
+
+#: 답 하나에 붙이는 실시간 대화 출처 상한(전문 봇 도구 `live_links` 와 같은 값).
+LIVE_CITATIONS_MAX = 3
+#: 아카이브 근거 출처 상한(이전부터 `hits[:5]`).
+ARCHIVE_CITATIONS_MAX = 5
+
+
+def _live_citations(hits, ctx, answer_text: str) -> list[str]:
+    """실시간 후보 중 **답에 실제로 쓰인 것**의 Slack 링크(B-108 P1-4).
+
+    전에는 근거 출처를 `hits[:5]` 로 붙였다. 실시간 후보는 아카이브 근거 **뒤에** 붙으므로
+    아카이브 근거가 5줄이면 모델에는 갔는데 출처에서는 빠졌다 — 실시간 대화로 답하고
+    출처는 아카이브 문서만 달린 답이 된다(원칙 2 위반). 지금은 따로 센다.
+
+    「쓰였나」 는 답 문장과 낱말이 겹치는가로 본다(숫자·이름은 원문 그대로 옮겨지므로
+    겹친다). 겹치는 것이 없으면 그 후보는 답에 쓰이지 않은 것이고 출처를 달지 않는다.
+    """
+    from . import search_index
+
+    live = [h for h in hits or () if getattr(h, "is_live", False)]
+    if not live:
+        return []
+    tokens = search_index.tokens_of(answer_text or "")
+    if not tokens:
+        return []
+    scored = []
+    for order, hit in enumerate(live):
+        score = search_index.score_line(tokens, "", "", hit.line.text.replace(LIVE_MARK, ""))
+        if score > 0:
+            scored.append((score, order, hit))
+    picked = sorted(scored, key=lambda item: (-item[0], -item[1]))[:LIVE_CITATIONS_MAX]
+    out: list[str] = []
+    for _score, _order, hit in sorted(picked, key=lambda item: item[1]):
+        cited = hit.citation(with_workspace=hit.doc.workspace != ctx.workspace)
+        if cited not in out:
+            out.append(cited)
+    return out
+
+
+def _hit_citations(hits, ctx, answer_text: str) -> list[str]:
+    """아카이브 근거 출처(앞 5줄) + 답에 쓰인 실시간 대화의 Slack 링크."""
+    archive = [h for h in hits or () if not getattr(h, "is_live", False)]
+    out = [
+        h.citation(with_workspace=h.doc.workspace != ctx.workspace)
+        for h in archive[:ARCHIVE_CITATIONS_MAX]
+    ]
+    return out + _live_citations(hits, ctx, answer_text)
+
+
+def live_used(citations) -> int:
+    """답에 출처로 붙은 실시간 대화 수 — QA 기록 `live_used`(B-108 P1-4)."""
+    return len({c for c in citations or () if str(c).startswith("🔴실시간")})
 
 
 def _specialist_evidence_refs(special, hits: list[SearchHit], root) -> list:
@@ -1289,9 +1472,72 @@ def _attachment_status_block(attachments, *, asked: bool = False) -> str:
 
 
 #: 채널 질문에서 근거 후보로 더하는 실시간 대화 상한과, 그 후보를 고르려고 읽는 최근 메시지 수.
+#: 계약값이다(모듈 docstring 「채널 문맥 계약」) — 바꾸면 시험과 설계 문서를 같이 고친다.
 LIVE_CANDIDATES_MAX = 8
 LIVE_FETCH_LIMIT = 50
 LIVE_MARK = "[실시간]"
+
+# --- 실시간 조회 숫자 (B-108 P1-4: QA 기록 `live_stats`) ------------------------------
+#
+# 실시간 조회가 비용·지연을 얼마나 더하고 실제로 답에 쓰이는지 숫자로 보려는 자리다.
+# **본문은 하나도 남기지 않는다.** 조회 한 번마다 한 묶음(질문 1회·요약 1회가 보통이다):
+#   mode         question | summary
+#   read         읽은 사람 발언 수(봇 발언 제외 후, `LIVE_FETCH_LIMIT` 이하)
+#   eligible     아직 아카이브에 없고 다시 열 좌표가 있는 것(재수집·좌표 없는 것 제외)
+#   candidates   관련도·기간으로 걸러 모델에 넘긴 수(질문 8·요약 30 이하)
+#   chars        넘긴 후보 줄의 글자 수(근거 블록 모양 그대로)
+#   est_tokens   그 글자 수로 어림한 입력 토큰(`LIVE_CHARS_PER_TOKEN`, 추정치)
+#   ms           조회와 거르기에 걸린 시간
+# 답에 실제로 쓰였는지는 답이 끝난 뒤 출처로 센다(`live_used`).
+# 메모장은 ContextVar 다 — 봇은 질문을 동시에 처리하므로 전역 계수기는 섞인다.
+# `begin_live_trail()` 을 부르지 않은 호출(콘솔·배치·시험)은 아무것도 모으지 않는다.
+LIVE_STAT_KEYS = ("read", "eligible", "candidates", "chars", "est_tokens", "ms")
+#: 한국어 사내 문장 기준 어림값(토큰 1개 ≈ 1.5자). 비용 추세를 보는 용도라 정밀하지 않다.
+LIVE_CHARS_PER_TOKEN = 1.5
+_LIVE_TRAIL_MAX = 8
+_live_trail: ContextVar[list[dict] | None] = ContextVar("tybot_live_trail", default=None)
+
+
+def begin_live_trail() -> None:
+    """지금 실행 중인 질문의 실시간 조회 메모장을 새로 연다(이전 값은 버린다)."""
+    _live_trail.set([])
+
+
+def live_stats() -> list[dict]:
+    """이 질문의 실시간 조회 숫자(`mode` + `LIVE_STAT_KEYS`). 메모장이 없으면 빈 목록."""
+    return [dict(item) for item in (_live_trail.get() or [])]
+
+
+def _note_live(mode: str, *, read: int, eligible: int, hits, started: float) -> None:
+    trail = _live_trail.get()
+    if trail is None or len(trail) >= _LIVE_TRAIL_MAX:
+        return
+    chars = sum(len(line) + 1 for line in _evidence_block(list(hits)).splitlines()) if hits else 0
+    trail.append(
+        {
+            "mode": mode,
+            "read": max(0, int(read)),
+            "eligible": max(0, int(eligible)),
+            "candidates": len(hits or ()),
+            "chars": chars,
+            "est_tokens": round(chars / LIVE_CHARS_PER_TOKEN),
+            "ms": max(0, round((time.perf_counter() - started) * 1000)),
+        }
+    )
+
+
+def _live_pool(doc, messages) -> list[dict]:
+    """다시 쓸 수 있는 실시간 메시지 — 봇 발언·이미 아카이브된 것·좌표 없는 것을 뺀다."""
+    if doc is None:
+        return []
+    archived = {ln.message_ts for ln in getattr(doc, "raw_lines", ()) if ln.message_ts}
+    return [
+        m
+        for m in messages or ()
+        if str(m.get("message_ts") or "")
+        and str(m.get("message_ts") or "") not in archived
+        and not m.get("is_bot")
+    ]
 
 
 @dataclass(frozen=True)
@@ -1327,12 +1573,9 @@ def _live_candidates(doc, messages, query: str, *, limit: int = LIVE_CANDIDATES_
     tokens = search_index.tokens_of(query or "")
     if doc is None or not tokens:
         return []
-    archived = {ln.message_ts for ln in getattr(doc, "raw_lines", ()) if ln.message_ts}
     out: list[LiveHit] = []
-    for message in reversed(list(messages or ())):
+    for message in reversed(_live_pool(doc, messages)):
         ts = str(message.get("message_ts") or "")
-        if not ts or ts in archived or message.get("is_bot"):
-            continue
         speaker = str(message.get("speaker") or "?")
         text = str(message.get("text") or "")
         if not search_index.score_line(tokens, "", speaker, text):
@@ -1370,13 +1613,10 @@ def _live_period_hits(doc, messages, *, cutoff: str, terms, limit: int = LIVE_SU
     if doc is None:
         return []
     tokens = search_index.tokens_of(" ".join(terms or []))
-    archived = {ln.message_ts for ln in getattr(doc, "raw_lines", ()) if ln.message_ts}
     out: list[LiveHit] = []
-    for message in reversed(list(messages or ())):
+    for message in reversed(_live_pool(doc, messages)):
         ts = str(message.get("message_ts") or "")
         stamp = str(message.get("ts") or "")
-        if not ts or ts in archived or message.get("is_bot"):
-            continue
         if cutoff and not (TS_RE.match(stamp) and stamp[:10] >= cutoff):
             continue
         speaker = str(message.get("speaker") or "?")
@@ -1842,6 +2082,7 @@ class AnswerEngine:
         """
         if self._live_reader is None or not getattr(ctx, "in_channel", False):
             return hits
+        started = time.perf_counter()
         try:
             doc, messages = self._live_reader(ctx, LIVE_FETCH_LIMIT)
         except Exception:
@@ -1850,6 +2091,13 @@ class AnswerEngine:
             )
             return hits
         live = _live_candidates(doc, messages, query)
+        _note_live(
+            "question",
+            read=len(messages or ()),
+            eligible=len(_live_pool(doc, messages)),
+            hits=live,
+            started=started,
+        )
         if live:
             logger.info("실시간 후보 ws=%s ch=%s n=%d", ctx.workspace, ctx.channel_id, len(live))
         return [*hits, *live]
@@ -1865,6 +2113,7 @@ class AnswerEngine:
             return []
         if workspace_filter and ctx.workspace not in workspace_filter:
             return []
+        started = time.perf_counter()
         try:
             doc, messages = self._live_reader(ctx, LIVE_FETCH_LIMIT)
         except Exception:
@@ -1873,6 +2122,13 @@ class AnswerEngine:
             )
             return []
         live = _live_period_hits(doc, messages, cutoff=cutoff, terms=terms)
+        _note_live(
+            "summary",
+            read=len(messages or ()),
+            eligible=len(_live_pool(doc, messages)),
+            hits=live,
+            started=started,
+        )
         if live:
             logger.info("요약 실시간 ws=%s ch=%s n=%d", ctx.workspace, ctx.channel_id, len(live))
         return live
@@ -2856,9 +3112,13 @@ class AnswerEngine:
                 # 문제 패킷 f0704418·d6291720). 앞 답이 안내·거절이라 원문을 하나도
                 # 인용하지 않았는데 「원문을 다시 확인하지 못했다」 고 하면, 사람은
                 # 권한이 바뀌었거나 자료가 지워진 줄 안다. 둘 다 아니다.
+                #
+                # 그때는 「그거」 가 무엇인지 풀 근거가 없다 — 추측하지 않고 되묻는다
+                # (B-108 P1-4, `clarify`). 사람의 다음 답은 이 질문의 대상 보충이다.
+                no_prior = "no_prior_refs" in followup.dropped_codes
                 text = (
                     NO_PRIOR_EVIDENCE_TEXT
-                    if "no_prior_refs" in followup.dropped_codes
+                    if no_prior
                     else "이전 답변이 근거로 쓴 원문을 현재 권한으로 다시 확인하지 못했습니다. "
                     "추측으로 답하지 않습니다."
                 )
@@ -2868,7 +3128,7 @@ class AnswerEngine:
                     None,
                     0.0,
                     0,
-                    "no_hits",
+                    "clarify" if no_prior else "no_hits",
                 )
         elif intent.kind == "summary":
             ans = self.summarize(
@@ -3269,7 +3529,7 @@ class AnswerEngine:
                     len(citations),
                 )
                 return Answer(
-                    rendered,
+                    _strip_blanket_lead(rendered),
                     citations,
                     rendered_model,
                     rendered_cost,
@@ -3374,7 +3634,7 @@ class AnswerEngine:
                     citations,
                 )
                 return Answer(
-                    rendered,
+                    _strip_blanket_lead(rendered),
                     citations,
                     rendered_model,
                     rendered_cost,
@@ -3432,7 +3692,8 @@ class AnswerEngine:
                 f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, len(hits), "error"
             )
 
-        citations = [h.citation(with_workspace=h.doc.workspace != ctx.workspace) for h in hits[:5]]
+        answer_text = _strip_blanket_lead(resp.text.strip())
+        citations = _hit_citations(hits, ctx, answer_text)
         citations += _attachment_source_links(hits)
         # 4겹: 질문·답변·근거를 전부 남긴다.
         logger.info(
@@ -3449,7 +3710,7 @@ class AnswerEngine:
         # 우리가 지어낸 출처가 아니라는 점이 중요하다.
         citations += documents.citation_lines(getattr(resp.raw, "content", None))
         return Answer(
-            resp.text.strip(),
+            answer_text,
             citations,
             resp.model,
             resp.cost_usd,

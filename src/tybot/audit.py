@@ -285,6 +285,17 @@ class QARecord:
     coverage: str = ""
     # 봇이 범위·대상을 되물었나(B-108). 다음 턴 문맥에서 「이 답은 원래 질문의 범위 보충」 표지.
     awaiting_clarification: bool = False
+    # 답변 결말(B-108 P1-3): answered · answered_partial · clarify · no_hits, 그 밖은 `reason`
+    # 그대로. `reason` 은 바꾸지 않는다(출처·Canvas·쿼터가 본다). 옛 기록에는 칸이 없어
+    # 빈 값이고, 집계(`answer_quality`)는 그때 `reason`·`coverage` 로 판정한다.
+    outcome: str = ""
+    # 실시간 조회 숫자(B-108 P1-4) — 조회마다 `{"mode", "read", "eligible", "candidates",
+    # "chars", "est_tokens", "ms"}`(`answer.LIVE_STAT_KEYS`). **본문 없이 숫자만.**
+    # 조회하지 않은 질문(DM·실시간 꺼짐)은 빈 목록이다.
+    live_stats: list[dict] = field(default_factory=list)
+    # 그중 답의 출처로 붙은(= 답에 쓰인) 실시간 메시지 수와 그 여부.
+    live_used: int = 0
+    live_hit: bool = False
     # --- 오케스트레이션 추적 (설계: master-specialist-orchestration.md §7) -----
     #
     # **업무 질문은 성공 여부와 관계없이 남긴다.** 예전에는 전문 봇을 못 고른
@@ -369,6 +380,18 @@ class QARecord:
 
 #: 되물음 문장을 다음 턴 문맥에 싣는 길이. 지칭 해석 전용이라 짧게 둔다.
 CLARIFY_QUESTION_CHARS = 300
+#: 부분 답변 끝 되물음 줄의 표시(B-108 P1-3). `answer.CONFIRM_MARK` 가 이 값을 쓴다 —
+#: 이 모듈은 콘솔도 읽으므로 `answer` 를 import 하지 않는다(배포 범위가 커진다).
+CONFIRM_MARK = "확인 질문:"
+
+
+def _confirm_line(text: str) -> str:
+    """답 맨 끝 쪽의 `확인 질문:` 줄. 없으면 빈 값."""
+    for line in reversed(str(text or "").splitlines()):
+        stripped = line.strip().strip("_*").strip()
+        if stripped.startswith(CONFIRM_MARK):
+            return stripped
+    return ""
 
 
 def _mark_clarification(turn: dict, row: dict) -> None:
@@ -381,8 +404,12 @@ def _mark_clarification(turn: dict, row: dict) -> None:
     asked = bool(row.get("awaiting_clarification")) or row.get("reason") == "clarify"
     if not asked:
         return
+    answer = str(row.get("answer") or "")
+    # 부분 답변의 되물음은 맨 끝 한 줄이다. 답 전체를 실으면 확인한 내용(봇 출력)이
+    # 지칭 해석 자리로 넘어오고, 정작 물음은 길이 제한에 잘린다.
+    question = _confirm_line(answer) if row.get("reason") == "answered" else ""
     turn["awaiting_clarification"] = True
-    turn["clarification_question"] = _clip(str(row.get("answer") or ""))[:CLARIFY_QUESTION_CHARS]
+    turn["clarification_question"] = _clip(question or answer)[:CLARIFY_QUESTION_CHARS]
 
 
 class QALog:

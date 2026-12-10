@@ -47,7 +47,10 @@ from ..answer import (
     VIP_SPECIALIST_MODEL,
     Answer,
     AnswerEngine,
+    begin_live_trail,
     exhaustive_max_lines,
+    live_stats,
+    live_used,
 )
 from ..archive import writer
 from ..archive.attachment_writer import raw_lines_for
@@ -521,6 +524,44 @@ def _slack_error_code(exc: Exception) -> str:
     except Exception:
         code = ""
     return str(code or type(exc).__name__)[:60]
+
+
+#: 부분 답변 끝 「미확인 항목」 줄에 싣는 하위질문 글자 수.
+MISSING_TASK_CHARS = 40
+
+
+def _fold_missing_tasks(sections: list[str], entries: list) -> tuple[list[str], Answer] | None:
+    """하위질문 일부만 근거를 찾았으면 못 찾은 것을 **맨 끝 한 줄**로 접는다(B-108 P1-3).
+
+    「A 알려줘. 그리고 B 도」 에서 A 만 찾으면, 전에는 B 의 「원문을 아카이브에서 찾지
+    못했습니다 … 열람 가능한 문서: …」 가 A 의 답 옆에 그대로 붙었다. B 가 먼저면 답의
+    **첫 줄**이 「찾지 못했습니다」 였고, 기록은 마지막 하위질문의 `no_hits` 로 남았다 —
+    A 를 답했는데 지표에서는 실패로 셌다.
+
+    지금은 확인한 답을 그대로 두고, 근거 0건(`no_hits`) 하위질문은 섹션을 빼고 마지막에
+    `미확인 항목: 「B」` 한 줄로 밝힌다. 수집·권한 안내(`no_access` 등)는 사람이 할 일이
+    달라 접지 않는다. 돌려주는 답은 기록용 기준 답이다(`missing_items` → `answered_partial`).
+    답한 하위질문이 없거나 못 찾은 하위질문이 없으면 `None`.
+    """
+    from ..answer import OUTCOME_ANSWERED, OUTCOME_PARTIAL, PARTIAL_MARK
+
+    answered = [e for e in entries if e[2].outcome in (OUTCOME_ANSWERED, OUTCOME_PARTIAL)]
+    missing = [e for e in entries if e[2].reason == "no_hits"]
+    if not answered or not missing:
+        return None
+    drop = {index for index, _q, _ans in missing}
+    kept = [text for index, text in enumerate(sections) if index not in drop]
+    names = []
+    for _index, question, _ans in missing:
+        name = " ".join(str(question or "").split())
+        if len(name) > MISSING_TASK_CHARS:
+            name = name[: MISSING_TASK_CHARS - 1] + "…"
+        if name and name not in names:
+            names.append(name)
+    kept.append(f"{PARTIAL_MARK}: " + ", ".join(f"「{n}」" for n in names) + " — 원문에서 찾지 못함")
+    base = answered[-1][2]
+    base.missing_items = list(names)
+    return kept, base
 
 
 def _carry_context(answers: list, last):
@@ -3457,6 +3498,8 @@ class WorkspaceBot:
         # 이 질문의 검색 경로 메모장을 새로 연다(B-93). 같은 작업 줄이 이전 질문을 처리하며
         # 남긴 값이 이번 기록에 섞이지 않게, 검색이 일어나기 전에 비운다.
         begin_search_trail()
+        # 실시간 조회 숫자도 같은 수명이다(B-108 P1-4).
+        begin_live_trail()
         if not private_channel_request:
             progress.start()
         try:
@@ -3509,6 +3552,7 @@ class WorkspaceBot:
                 search_path=search_trail(),
                 search_stats=search_stats(),
                 summary_stats=summary_stats(),
+                live_stats=live_stats(),
             )
             self.qa_log.write(rec)
         finally:
@@ -3832,6 +3876,8 @@ class WorkspaceBot:
                 context_resolution=(ans.context_resolution if ans else "none"),
                 coverage=(ans.coverage if ans else ""),
                 awaiting_clarification=bool(ans and ans.awaiting_clarification),
+                # 결말(B-108 P1-3) — answered · answered_partial · clarify · no_hits.
+                outcome=(ans.outcome if ans else ""),
                 decision_id=decision_id,
                 required_capability=(ans.required_capability if ans else ""),
                 # 업무 답변의 **최종 주체**. 비어 있으면 전문 봇이 답하지 못한 것이다.
@@ -3863,6 +3909,10 @@ class WorkspaceBot:
                 search_path=search_trail(),
                 search_stats=search_stats(),
                 summary_stats=summary_stats(),
+                # 실시간 조회 숫자(B-108 P1-4). 본문 없이 숫자만.
+                live_stats=live_stats(),
+                live_used=live_used(ans.citations if ans else ()),
+                live_hit=bool(ans and live_used(ans.citations)),
             )
             log.info("%s", rec.log_line())
             self.qa_log.write(rec)
@@ -3961,6 +4011,8 @@ class WorkspaceBot:
             artifact = display_request(decision.tasks)
         sections: list[str] = []
         answers: list = []
+        # 엔진이 답한 하위질문 (섹션 번호, 질문, 답) — 일부만 근거를 찾았을 때 접는다(P1-3).
+        answer_sections: list[tuple[int, str, Answer]] = []
         ctx: RequestContext | None = None
         last: Answer | None = None
         attached: QuestionFileEvidence | None = None
@@ -4033,6 +4085,7 @@ class WorkspaceBot:
             last = ans
             answers.append(ans)
             sections.append(ans.to_slack(preserve_markdown=True))
+            answer_sections.append((len(sections) - 1, q, ans))
             task_traces.append(
                 {
                     "task_index": master_task.task_index,
@@ -4048,6 +4101,12 @@ class WorkspaceBot:
                 }
             )
 
+        folded = _fold_missing_tasks(sections, answer_sections)
+        if folded is not None:
+            # 하위질문 일부만 근거를 찾았다 — 확인한 답을 앞에 두고, 못 찾은 하위질문은
+            # 맨 끝 한 줄로만 밝힌다. 기록은 부분 답변(answered_partial)이다.
+            sections, base = folded
+            last = base
         if dropped:
             sections.append(truncated_notice(dropped))
 
