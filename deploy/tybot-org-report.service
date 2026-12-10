@@ -11,11 +11,16 @@ Group=tybot
 WorkingDirectory=/opt/tybot
 Environment=TYBOT_ENV_FILE=/etc/tybot/tybot.env
 # 일정 정본은 DB report_policy 다. 기본은 꺼져 있어 켜기 전에는 아무것도 보내지 않는다.
+# 일일(17시) 보고 직전에 당일 digest 를 확정한다(B-109 P1-1). 그 쓰기는 digest 전용 DB 계정으로만
+# 한다 — tybot-channel-digest.service 와 같은 파일이다. 없으면 확정 없이 있는 digest 로 보낸다.
+Environment=TYBOT_DIGEST_DATABASE_URL_FILE=/etc/tybot/tybot-digest-database-url
 ExecStart=/opt/tybot/.venv/bin/python -m tybot.org_report
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=tybot-org-report
-TimeoutStartSec=600
+# 당일 digest 확정(LLM 호출)이 들어가 밤 배치와 같은 상한을 둔다. oneshot 이라 도는 동안 타이머가
+# 겹쳐 띄우지 않는다.
+TimeoutStartSec=3600
 ProtectSystem=strict
 ProtectHome=true
 NoNewPrivileges=true

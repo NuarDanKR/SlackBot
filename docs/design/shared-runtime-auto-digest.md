@@ -153,6 +153,11 @@ digest 전용 파일(`channel-digest-cost.json`)은 이행 기간 동안 함께 
   상태기계 재사용. 재전송은 `org_report.body` 재사용, 모델 재호출 없음
 - 관점 profile(CEO·CFO·본부장·중립)은 정렬·강조·섹션만 바꾸는 프롬프트 부록 — 시험은
   같은 입력에서 숫자·날짜 집합이 관점 간에 같아야 한다
+- **일일은 당일(2026-12-10, P1-1).** 17시 보고는 그날 00:00 ~ 실행 시각을 다룬다. 보고 직전
+  `report_day_digest` 가 보고 대상 조직 채널의 그날 digest 를 같은 batch 경로·batch 풀로 **하루 한 번**
+  확정한다(`digest_run.kind='report_day'` 가 표지 — 같은 날 다시 돌면 호출 0, 보고·전달 멱등이라 DM 0).
+  다른 digest 실행이 잠금을 쥐면 그 회차는 일일을 미룬다. 17시 이후 원문은 다음 날 밤 정규 digest 가
+  그날을 다시 만들며 당일 판은 stale(`source_changed`), 보고는 다시 보내지 않는다. 주간은 끝난 주 그대로
 - **이메일은 막혀 있다**(경로 없음). Slack DM 부터 하고, relay 정보가 오면 같은 delivery 표에
   `email` 채널로 붙인다. 인바운드 포트는 필요 없다(SMTP 아웃바운드)
 

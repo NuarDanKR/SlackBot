@@ -59,7 +59,8 @@ END $$;
 -- 실행 한 번 = 한 행. 무엇을 몇 개 만들고 얼마를 썼나. 본문은 담지 않는다.
 CREATE TABLE IF NOT EXISTS digest_run (
     id               bigserial PRIMARY KEY,
-    kind             text NOT NULL CHECK (kind IN ('nightly', 'backfill', 'manual')),
+    kind             text NOT NULL
+                     CHECK (kind IN ('nightly', 'backfill', 'manual', 'report_day')),
     actor            text NOT NULL CHECK (actor <> ''),
     since_day        date,
     until_day        date,
@@ -81,6 +82,13 @@ CREATE TABLE IF NOT EXISTS digest_run (
     finished_at      timestamptz
 );
 CREATE INDEX IF NOT EXISTS digest_run_started ON digest_run (started_at DESC);
+-- 'report_day'(B-109 P1-1): 17시 일일 보고 직전에 그날 digest 를 확정한 실행. 하루 한 행이
+-- 「이미 확정했다」 표지다(같은 날 다시 돌아도 모델을 부르지 않는다). 이미 깔린 표는 CHECK 를
+-- 바꿔 단다 — 기존 값은 모두 새 목록 안이라 재적용해도 안전하다.
+ALTER TABLE digest_run DROP CONSTRAINT IF EXISTS digest_run_kind_check;
+ALTER TABLE digest_run ADD CONSTRAINT digest_run_kind_check
+    CHECK (kind IN ('nightly', 'backfill', 'manual', 'report_day'));
+CREATE INDEX IF NOT EXISTS digest_run_kind_day ON digest_run (kind, since_day);
 
 -- 모델 비용 원장 — 날짜·풀·워크스페이스별 누적. 배치가 대화형 몫을 쓰지 못하게 하는 근거.
 --   interactive: 질문 답변 · batch: digest·소급 · report: 조직장 보고(B-109)

@@ -173,9 +173,16 @@ def org_channels(conn, root, active: list[tuple[str, str]]) -> list[OrgChannel]:
 
 
 def period_of(kind: str, today: date) -> date:
-    """보고 기간 시작일. 일일 = 어제(밤 배치가 만든 마지막 날), 주간 = 끝난 최근 주의 월요일."""
+    """보고 기간 시작일. 일일 = **오늘**, 주간 = 끝난 최근 주의 월요일.
+
+    일일(17시)은 그날 00:00 ~ 보고 실행 시각을 다룬다(2026-12-10, P1-1). 그날 digest 는 보고
+    직전에 `report_day_digest.finalize_for_report` 가 확정한다 — 밤 배치는 끝나지 않은 오늘을
+    만들지 않는다. 17시 이후 원문은 다음 날 밤 정규 digest 가 그날을 다시 만들 때 들어가고
+    (당일 판은 stale), 이 보고는 다시 보내지 않는다(`report_day_digest` 머리말의 정책).
+    주간(월 07:30)은 직전에 끝난 주 그대로다.
+    """
     if kind == "daily":
-        return today - timedelta(days=1)
+        return today
     from .channel_week_digest import last_complete_week
 
     return last_complete_week(today)
@@ -421,7 +428,8 @@ def render_block(block: dict) -> str:
 def report_head(title: str, kind: str, start: date) -> str:
     title = slack_escape(title)
     if kind == "daily":
-        return f"📋 {title} 일일 보고 · {start.isoformat()}"
+        # 당일 보고 — 보고 시각 이후 대화는 다음 날 밤 정리에 들어가고, 이 보고는 다시 안 간다.
+        return f"📋 {title} 일일 보고 · {start.isoformat()} (당일, 보고 시각까지)"
     return f"📋 {title} 주간 보고 · {start.isoformat()} 주"
 
 
@@ -593,6 +601,47 @@ def due_kinds(policy: dict[str, dict], now: datetime) -> list[str]:
     return out
 
 
+def prepare_daily(
+    conn, root, now: datetime, kinds: list[str], *, forced: str | None = None, finalize=None
+) -> tuple[list[str], list[str]]:
+    """일일 보고를 계획하기 **전에** 당일 digest 를 확정한다(P1-1).
+
+    돌려주는 것: (조직장 보고 종류, 관점 보고 종류). 다른 digest 실행이 잠금을 쥐고 있어
+    확정하지 못하면(`busy`) 두 쪽 모두에서 일일을 뺀다 — 확정 전 digest 로 보고를 만들지
+    않고 다음 회차(5분 뒤)가 다시 본다. 확정은 하루 한 번이라 그 뒤 회차는 모델을 부르지 않는다.
+    """
+    from . import perspective_report as pr
+    from . import report_day_digest as rdd
+
+    try:
+        view_policy = pr.load_policy(conn)
+    except Exception:  # noqa: BLE001 - 관점 스키마 미적용이면 조직장 보고만
+        conn.rollback()
+        view_policy = {}
+    enabled = {k: p for k, p in view_policy.items() if p.get("enabled")}
+    if forced:
+        view_kinds = [forced] if enabled else []
+    elif enabled:
+        view_kinds = pr.due_kinds(load_policy(conn), view_policy, now)
+    else:
+        view_kinds = []
+    daily_views = (
+        sorted(k for k, p in enabled.items() if "daily" in p.get("kinds", []))
+        if "daily" in view_kinds
+        else []
+    )
+    org_daily = "daily" in kinds
+    if not (org_daily or daily_views):
+        return list(kinds), view_kinds
+    result = (finalize or rdd.finalize_for_report)(
+        conn, root, now.date(), org_daily=org_daily, perspective_keys=daily_views
+    )
+    logger.info("당일 digest 확정 %s", result)
+    if result.get("state") == "busy":
+        return [k for k in kinds if k != "daily"], [k for k in view_kinds if k != "daily"]
+    return list(kinds), view_kinds
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -626,6 +675,8 @@ def main(argv: list[str] | None = None) -> int:
             logger.info("만들 종류=%s", ",".join(kinds) or "-")
             conn.rollback()
             return 0
+        # 일일은 당일 digest 를 먼저 확정한다(같은 batch 경로·batch 예산, 하루 한 번).
+        kinds, view_kinds = prepare_daily(conn, archive, now, kinds, forced=args.kind)
         for kind in kinds:
             stats = plan(conn, archive, kind, period_of(kind, now.date()))
             logger.info("보고 계획 kind=%s %s", kind, stats.to_json())
@@ -638,9 +689,7 @@ def main(argv: list[str] | None = None) -> int:
         # B-110: VIPBot 관점 보고(CEO·CFO·본부장). 관점 정책이 꺼져 있으면 아무것도 안 한다.
         from . import perspective_report
 
-        views = perspective_report.run(
-            conn, archive, now, kinds=[args.kind] if args.kind else None, limit=args.limit
-        )
+        views = perspective_report.run(conn, archive, now, kinds=view_kinds, limit=args.limit)
     logger.info("보고 발송 %s", result.to_json())
     logger.info("관점 보고 %s", views)
     return 0

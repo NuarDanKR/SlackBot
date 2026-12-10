@@ -352,7 +352,8 @@ def test_due_kinds_follow_the_policy():
 
 
 def test_periods():
-    assert rep.period_of("daily", date(2026, 11, 11)) == DAY
+    # 일일(17시)은 당일 — 보고 직전에 그날 digest 를 확정한다(P1-1, 2026-12-10)
+    assert rep.period_of("daily", DAY) == DAY
     assert rep.period_of("weekly", date(2026, 11, 16)) == date(2026, 11, 9)
 
 
