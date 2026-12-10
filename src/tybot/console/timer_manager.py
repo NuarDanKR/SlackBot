@@ -21,6 +21,15 @@ TIMERS = {
         "default": "fixed-twice-daily",
         "presets": {},
     },
+    "tybot-channel-digest.timer": {
+        "label": "자동 요약(일일·주간·소급)",
+        "description": "매일 밤 수집 중 전 채널의 최근 3일·끝난 주를 요약하고 소급 큐를 처리합니다. "
+        "**기본으로 켜져 있습니다**(배포가 처음 한 번 켬, 끄면 배포가 다시 켜지 않음). 원문 지문이 "
+        "같은 날은 모델을 부르지 않고, batch 예산 풀 상한에 닿으면 남은 것은 다음 밤으로 넘깁니다. "
+        "꺼 두면 요약·조직장 보고의 재료가 멈춥니다(원문 검색은 그대로).",
+        "default": "fixed-daily-0410",
+        "presets": {},
+    },
     "tybot-collect.timer": {
         "label": "정기 백필",
         "description": "실시간 수집에서 빠진 업무시간 대화를 보충합니다.",
@@ -99,6 +108,7 @@ FIXED_LABELS = {
     "fixed-30m": "30분마다(고정)",
     "fixed-hourly": "매시(고정)",
     "fixed-twice-daily": "매일 07:10·12:40(고정)",
+    "fixed-daily-0410": "매일 04:10(고정)",
 }
 
 

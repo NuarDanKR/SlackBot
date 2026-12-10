@@ -117,14 +117,17 @@ def test_dsn_must_be_the_dedicated_role(tmp_path, monkeypatch):
         batch.resolve_dsn()
 
 
-def test_units_use_the_dedicated_dsn_and_the_timer_is_not_enabled_by_install():
+def test_units_use_the_dedicated_dsn_and_only_update_turns_the_timer_on():
     unit = (ROOT / "deploy/tybot-channel-digest.service").read_text(encoding="utf-8")
     assert "TYBOT_DIGEST_DATABASE_URL_FILE=/etc/tybot/tybot-digest-database-url" in unit
     assert "DATABASE_URL=" not in unit.replace("TYBOT_DIGEST_DATABASE_URL_FILE=", "")
     assert "ReadOnlyPaths=/var/lib/tybot/archive" in unit
-    for name in ("install.sh", "update.sh"):
-        text = (ROOT / "deploy" / name).read_text(encoding="utf-8")
-        assert "enable --now tybot-channel-digest" not in text, name
+    # 설치(install.sh)는 스키마 전이라 켜지 않는다. 자동 요약은 기본 운영이므로(B-107 P0-4)
+    # update.sh 가 스키마 적용 뒤 처음 한 번 켠다 — tests/test_auto_digest_ops.py 가 조건을 건다.
+    install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    assert "enable --now tybot-channel-digest" not in install
+    update = (ROOT / "deploy" / "update.sh").read_text(encoding="utf-8")
+    assert "DIGEST_TIMER=tybot-channel-digest.timer" in update
 
 
 def test_schema_is_applied_after_bot_source():

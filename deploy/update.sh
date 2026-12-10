@@ -231,6 +231,31 @@ done
 
 # 사람 요약 검토(tybot-review-dm)는 B-107 에서 퇴역했다. 켜지 않는다 — install.sh 의
 # RETIRED_TIMERS 가 끈다. 요약은 tybot-channel-digest 가 매일 만든다.
+#
+# 자동 요약 타이머는 **기본으로 켠다**(B-107 P0-4). 사람 승인이 없어진 뒤 요약을 만드는 것은
+# 이 타이머뿐이라, 꺼져 있으면 오류 없이 요약이 멈춘다. 조건:
+#   - 위에서 스키마를 적용한 뒤다(digest 표·원장이 있어야 실행이 실패하지 않는다)
+#   - 전용 DSN 파일이 있다(없으면 매일 밤 DSN 오류로 끝난다 — 켜지 않고 알린다)
+#   - **처음 한 번만** 켠다. 표지를 남기고, 그 뒤 운영자가 콘솔에서 끈 것은 되살리지 않는다
+# 재배포해도 중복 실행은 없다: 이미 켜진 타이머의 enable 은 아무것도 안 하고, oneshot 서비스는
+# 도는 동안 다시 뜨지 않으며, 스크립트는 advisory lock 으로 한 번에 하나만 돈다. 같은 지문의
+# 날은 모델을 다시 부르지 않는다(channel_digest_batch.plan).
+DIGEST_TIMER=tybot-channel-digest.timer
+DIGEST_DSN_FILE=/etc/tybot/tybot-digest-database-url
+DIGEST_DEFAULT_MARK=/var/lib/tybot/deploy-defaults/$DIGEST_TIMER
+if [[ -e "$DIGEST_DEFAULT_MARK" ]]; then
+  :
+elif [[ ! -f "$DIGEST_DSN_FILE" ]]; then
+  log "자동 요약 타이머를 켜지 않았습니다 — 전용 DSN 이 없습니다: $DIGEST_DSN_FILE"
+else
+  if systemctl enable --now "$DIGEST_TIMER"; then
+    install -d -m 0755 "$(dirname "$DIGEST_DEFAULT_MARK")"
+    date '+%F %T' > "$DIGEST_DEFAULT_MARK"
+    log "자동 요약 타이머를 기본으로 켰습니다: $DIGEST_TIMER (이후 켜고 끄기는 콘솔 배치 관리)"
+  else
+    log "자동 요약 타이머 켜기 실패 — systemctl status $DIGEST_TIMER 확인"
+  fi
+fi
 
 # 실시간 재처리 큐는 배포가 켠다.
 #

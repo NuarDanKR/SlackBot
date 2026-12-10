@@ -292,6 +292,23 @@ def build_router(
             ],
         }
 
+    @router.get("/api/digest/health")
+    def health(days: int = 7, user: ConsoleUser = user_dependency) -> dict:
+        """서버 진단(`scripts/diag_digest.py`)과 같은 숫자. 전 워크스페이스 집계라 전체 관리자만.
+
+        마지막 성공 시각·채널 처리/원문 없음/미완·소급 잔량·비용·캐시 적중률·stale 수. 본문 없음.
+        """
+        _global_reader(user)
+        if not 1 <= days <= 90:
+            raise HTTPException(status_code=422, detail="days 는 1~90 입니다.")
+        from .. import digest_health
+        from ..channel_digest_batch import today_kst
+
+        root = os.getenv("ARCHIVE_DIR", "").strip()
+        root = root if root and Path(root).is_dir() else None
+        with open_db() as conn:
+            return digest_health.snapshot(conn, root, today=today_kst(), days=days)
+
     @router.get("/api/digest/channels")
     def channels(user: ConsoleUser = user_dependency) -> dict:
         """수집 중 전 채널의 자동 요약 현황. 부분 관리자는 자기 워크스페이스만 본다."""
