@@ -343,7 +343,12 @@ def _bash() -> str | None:
         return None
     try:
         ok = subprocess.run(
-            [bash, "-c", "echo ok"], capture_output=True, text=True, timeout=20
+            [bash, "-c", "echo ok"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
         ).stdout.strip()
     except Exception:
         return None
