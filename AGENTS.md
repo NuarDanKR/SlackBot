@@ -31,12 +31,32 @@ ruff check src tests scripts        # 0 errors
 (과 아직 수집 전인 실시간 Slack 대화)을 근거로 답한다. 멀티 LLM(Claude·GPT 등)을 게이트웨이로 라우팅하며 모델 선택을 지원한다.
 
 ## 절대 원칙 (위반 시 데이터 자산 오염 — 리뷰에서 반려)
-1. **원문 보존·요약 재귀 금지** — 봇 답변/요약을 아카이브에 되먹이지 않는다. 원문만 저장.
-   실시간 조회로 읽은 대화에도 같다 — **봇 발언은 싣지 않는다.**
+1. **원문 보존 · 봇 출력은 원문 좌표를 물고 있을 때만 근거가 된다** — 원문 아카이브에는
+   원문만 쌓는다. 봇이 만든 요약(digest)은 **별도 derived 저장소**(`channel_day_digest` 등)에만
+   두고 원문 아카이브에 쓰지 않는다. 실시간 조회로 읽은 대화에도 같다 — **봇 발언은 싣지 않는다.**
    후속 질문도 같다 — 이어 가는 것은 이전 답변 문장이 아니라 그 답변이 읽은 **원문
-   좌표**(`EvidenceRef`)이고, 매번 현재 권한으로 다시 연다.
+   좌표**(`EvidenceRef`)이고, 매번 현재 권한으로 다시 연다(현재 ACL 재검사).
    설계: [`docs/design/thread-follow-up-evidence.md`](docs/design/thread-follow-up-evidence.md)
-2. **출처 강제** — 모든 답변에 `출처: #채널, 📄문서(날짜)`. 출처 없으면 근거 없는 답.
+
+   > **2026-12-08 (오너 결정) — 사람 요약 승인 폐지, 자동 digest 도 근거로 쓴다(사람 승인 없음).**
+   >
+   > 요약은 봇이 매일 자동으로 만든다. 사람 검토·승인 단계는 없다(B-107). 대신 아래를 **전부**
+   > 지킨다 — 막으려던 것(봇이 자기 출력을 되먹여 편향되는 것)은 그대로다.
+   >
+   > 1. **원문 좌표 상속** — digest 문장은 자기가 읽은 원문의 `EvidenceRef` 집합을 물고,
+   >    출처는 끝까지 원문 링크다. 좌표를 잃은 digest 는 근거로 쓰지 않는다. 쓸 때마다
+   >    그 좌표를 **요청자의 현재 권한(ACL)으로 다시 연다**
+   > 2. **원문 우선** — digest 와 원문의 숫자·날짜가 엇갈리면 원문을 따른다.
+   >    digest 의 숫자·날짜는 원문에 있는 것만 쓴다
+   > 3. **stale** — 원문이 수정·삭제되면 그 digest 는 근거에서 빠지고 다시 만든다
+   > 4. **세대 상한 2 · 단일 채널** — 원문 → 일일 → 주간에서 멈추고, 주간의 입력은 원문
+   >    좌표다(일일 digest 를 다시 요약하지 않는다). 한 digest 는 한 채널만 묶는다
+   > 5. **재수집 금지** — 봇 답변·digest 를 원문 아카이브로 다시 거두지 않는다.
+   >    봇 출력이 봇 출력의 원문이 되는 순환을 막는 마지막 자리다
+   >
+   > 설계: [`docs/design/shared-runtime-auto-digest.md`](docs/design/shared-runtime-auto-digest.md)
+2. **출처 강제** — 모든 답변 끝에 `출처: [조직명]업무명, 📄문서(날짜)`. 출처 없으면 근거 없는 답.
+   채널명이 아니라 사람이 부르는 조직 이름이다(`channels.source_label`, 예: `[전산팀]공지`).
    아직 아카이브에 없는 실시간 대화는 **Slack 메시지 링크**를 출처로 붙인다.
    아카이브 문서로 붙이면 그 문서에 없는 내용이 되어 사람이 확인하러 갔다가 못 찾는다.
 3. **권한은 막는 쪽이 기본값** — `visibility: public` 명시 없으면 비공개. 답변 생성 **이전에** 권한 필터.
@@ -61,6 +81,27 @@ ruff check src tests scripts        # 0 errors
 6. **시크릿은 저장소 밖** — 토큰/API키는 서버 시크릿 매니저에만. 저장소엔 `.env.example`만.
 7. **사람 발언 ↔ 문서 분리**, 엇갈리면 두 시점 병기.
 8. **봇 단일 인스턴스** — 같은 토큰으로 2곳 기동 금지(중복 답변·비용 2배). force push 금지.
+
+## 봇은 공유 런타임 위의 profile 이다 (2026-12-08 오너 결정 · B-105)
+
+- 새 봇은 **공유 `WorkspaceBot` 런타임 위의 선언형 profile**(`tybot.bot_profile`)과 등록된
+  순수 hook 으로만 만든다. VIPBot 이 본보기다
+- 봇마다 별도 프로세스·systemd 단위·Socket Mode 연결·RPC worker·archive writer·LLM gateway·
+  비용 원장을 두지 않는다 — **독립 런타임 금지**. 독립 실행(`independent`) 봇은 새로 등록하지
+  않고 운영 중인 것도 종료한다
+- 봇 코드가 Slack 토큰·API 키·env 를 직접 읽지 않고, 검색·ACL 을 복제하지 않는다
+- 예외는 오너 승인과 BACKLOG 결정 번호가 있어야 하며 `tests/test_shared_runtime_contract.py`
+  의 허용 목록이 막는다
+
+## Hermes 요약 런타임 폐지 (2026-12-10 · B-106 P0-1)
+
+- TYBot·VIPBot 요약은 공통 엔진 한 경로다 — profile `summary_engine=internal` 이 기본값이다.
+  요약을 위해 Hermes(전문 봇 RPC)를 부르지 않는다
+- 공통 설치·업데이트는 `hermes-rpc@*`·`hermes-rpc-shared`·`hermes`·`hermes-archive-pull` 을
+  설치·enable·기동하지 않고, 돌고 있으면 멈추고 끈다. unit 파일·코드는 롤백용으로만 남는다
+- Hermes 는 필수 앱이 아니다 — 초대 배치가 넣지 않고 `/채널 상태` 는 `해당 없음(내부 요약)`
+- DB 에 옛 `specialist` 판이 남아 있으면 `legacy_specialist_rollout` 으로 보이고,
+  배포 절차의 `python -m tybot.bot_profile_store --migrate-internal --apply` 로 옮긴다
 
 > **2026-09-11 (오너 결정) — 근거 범위를 「아카이브」 에서 「아카이브 + 실시간」 으로.**
 >
@@ -103,6 +144,7 @@ ruff check src tests scripts        # 0 errors
 | DB 선택·조직 권한 | [`docs/design/db-and-acl.md`](docs/design/db-and-acl.md) |
 | 그룹웨어 연동 | [`docs/design/oracle-sync.md`](docs/design/oracle-sync.md) |
 | 서버 배치 | [`docs/deploy/rocky8.md`](docs/deploy/rocky8.md) |
+| 공유 런타임·Hermes 폐지·자동 digest | [`docs/design/shared-runtime-auto-digest.md`](docs/design/shared-runtime-auto-digest.md) |
 
 ## 판단이 필요할 때
 - **원문(`## 원문` 블록)을 수정하는 변경**은 제안하지 말 것. 예외는 PII 삭제(사람 승인 + 묘비)뿐.
