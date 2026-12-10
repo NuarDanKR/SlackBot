@@ -13,6 +13,14 @@ import pytest
 
 from tybot.console import channel_admin as ca
 
+
+@pytest.fixture(autouse=True)
+def _review_live(monkeypatch):
+    """이 파일은 검토 운영 중의 동작을 지킨다. 퇴역 뒤 동작은 test_review_retired_ui.py."""
+    from tybot import summary_review
+
+    monkeypatch.setattr(summary_review, "RETIRED", False)
+
 WS = "tyit"
 LABEL = "전산팀"
 

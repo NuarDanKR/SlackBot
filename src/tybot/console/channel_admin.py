@@ -63,8 +63,14 @@ class ChannelRow:
 
     @property
     def needs_reviewer(self) -> bool:
-        """검토자가 없다 = 요약 후보가 아무에게도 가지 않는다."""
-        return not self.reviewers
+        """검토자가 없다 = 요약 후보가 아무에게도 가지 않는다.
+
+        검토가 퇴역했으면(B-107) 검토자는 할 일이 아니다 — 요약은 봇이 매일 만든다.
+        「검토자 없음」 을 계속 세면 관리자는 하지 않아도 될 지정을 하러 다닌다.
+        """
+        from ..channel_management import review_retired
+
+        return not self.reviewers and not review_retired()
 
     def urgency(self) -> tuple:
         """정렬 키. **고칠 수 없는데 사람이 쓰는 채널**이 맨 위로 온다.
@@ -202,12 +208,20 @@ def build_rows(
     return _merge(list(by_channel.values()))
 
 
+def _review_retired() -> bool:
+    from ..channel_management import review_retired
+
+    return review_retired()
+
+
 def summary(rows: list[ChannelRow]) -> dict:
     """머리글 숫자. **무엇부터 해야 하는지**를 먼저 말한다."""
     return {
         "channels": len(rows),
         "missingOwner": sum(1 for r in rows if r.needs_owner),
         "missingReviewer": sum(1 for r in rows if r.needs_reviewer),
+        # 화면이 검토자 칸·필터를 숨길지 정한다(B-107).
+        "reviewRetired": _review_retired(),
         # 담당자가 없는데 사람이 쓰는 채널. 이게 급한 것이다.
         "activeMissingOwner": sum(1 for r in rows if r.needs_owner and r.answers),
     }

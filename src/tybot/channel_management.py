@@ -50,6 +50,25 @@ SCHEDULE_NOTICE_BLOCK = "review_schedule_notice"
 _SHORT_WEEKDAYS = "월화수목금토일"
 
 
+#: 사람 검토가 퇴역한 뒤(B-107) 일정 자리에 보이는 안내.
+AUTO_DIGEST_NOTICE = (
+    "*채널 요약* — 봇이 매일 자동으로 만듭니다. 사람 승인 단계는 없고, 요약 항목은 "
+    "원문 링크를 달고 원문이 고쳐지면 다시 만듭니다."
+)
+
+
+def review_retired() -> bool:
+    """사람 요약 검토가 퇴역했나(B-107 · `summary_review.RETIRED`).
+
+    퇴역 뒤에도 검토자 칸을 보이면 사람은 그 칸이 무언가를 한다고 믿는다 — 생성
+    화면은 검토자를 **필수**로 요구하면서 「없으면 요약이 반영되지 않는다」 고까지 했다.
+    함수 안에서 불러온다(`summary_review` 가 무거운 모듈을 끌어온다).
+    """
+    from . import summary_review
+
+    return bool(getattr(summary_review, "RETIRED", False))
+
+
 def global_review_label() -> str:
     """화면과 상태에 보이는 **유일한** 일정 문구.
 
@@ -208,7 +227,17 @@ def _schedule_blocks(schedule_kind: str = "daily", weekday: int | None = None) -
 
     인자는 받되 쓰지 않는다 — 호출부와 옛 DB 값이 그대로 들어와도 깨지지 않게
     둔다.
+
+    검토가 퇴역했으면(B-107) 검토 일정 대신 자동 요약 안내 한 줄만 보인다.
     """
+    if review_retired():
+        return [
+            {
+                "type": "context",
+                "block_id": SCHEDULE_NOTICE_BLOCK,
+                "elements": [{"type": "mrkdwn", "text": AUTO_DIGEST_NOTICE}],
+            }
+        ]
     return [
         {
             "type": "section",
@@ -268,7 +297,7 @@ def request_from_view(view: dict, *, include_channel_options: bool) -> ChannelRe
         reviewers = tuple(
             _selected(state, REVIEWER_BLOCK, "reviewers").get("selected_users") or ()
         )
-        if not reviewers:
+        if not reviewers and not review_retired():
             raise ChannelNameError(
                 "검토 승인자를 한 명 이상 골라 주세요. 승인자가 없으면 요약이 "
                 "반영되지 않습니다.",
@@ -492,8 +521,8 @@ def create_modal(
             },
             *_schedule_blocks(schedule_kind, weekday),
             # 검토 승인자는 **필수**다. 선택으로 두면 요약 후보가 아무에게도 가지 않고
-            # 반영되지 않는다. 기본값은 만든 사람 자신이다.
-            {
+            # 반영되지 않는다. 기본값은 만든 사람 자신이다. 검토가 퇴역했으면(B-107) 뺀다.
+            *([] if review_retired() else [{
                 "type": "input",
                 "block_id": REVIEWER_BLOCK,
                 "label": {"type": "plain_text", "text": "검토 승인자"},
@@ -508,7 +537,7 @@ def create_modal(
                     "text": "봇이 만든 요약 후보를 선택한 주기에 이 사람에게 DM 으로 보냅니다. "
                             "확인한 것만 반영됩니다.",
                 },
-            },
+            }]),
         ]
     )
     return {
@@ -640,7 +669,9 @@ def edit_modal(
             *manager_blocks,
             {"type": "divider"},
             *_schedule_blocks(schedule_kind, weekday),
-            {
+            # 검토가 퇴역했으면(B-107) 칸을 뺀다. 칸이 없던 제출은 `edit_from_view` 가
+            # 「그대로 두기」 로 읽으므로 옛 검토자 행은 지워지지 않는다(롤백용 보존).
+            *([] if review_retired() else [{
                 "type": "input",
                 "block_id": REVIEWER_BLOCK,
                 "optional": True,
@@ -656,7 +687,7 @@ def edit_modal(
                     "text": "검토 승인자가 없으면 요약을 반영하지 않습니다. 첨부 변환 상세는 "
                             "관리 콘솔에서 확인합니다. 비우고 저장하면 전부 해제됩니다.",
                 },
-            },
+            }]),
         ],
     }
 
