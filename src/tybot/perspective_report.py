@@ -207,9 +207,22 @@ def units(conn, perspective: Perspective, vip_workspaces: list[str]) -> list[Uni
 
 
 def plan(
-    conn, root, kind: str, start: date, *, vip_workspaces: list[str], policy=None, active=None
+    conn,
+    root,
+    kind: str,
+    start: date,
+    *,
+    vip_workspaces: list[str],
+    policy=None,
+    active=None,
+    summarizer=None,
 ) -> rep.PlanStats:
-    """켜진 관점마다 보고를 만들고 받는 사람마다 전달을 큐에 넣는다. 멱등이다."""
+    """켜진 관점마다 보고를 만들고 받는 사람마다 전달을 큐에 넣는다. 멱등이다.
+
+    `summarizer(unit, revision, report_id, start, blocks, org_names)` 를 주면 보고마다 관점 머리
+    요약을 만든다(`perspective_summary.ensure` — 같은 입력이면 다시 부르지 않는다). 실패해도
+    보고·전달은 그대로 — 보낼 때 요약이 없으면 조립만 간다.
+    """
     from . import channel_digest_batch as batch
 
     if kind not in rep.KINDS:
@@ -244,8 +257,10 @@ def plan(
             if not blocks:
                 stats.empty_orgs += 1
                 continue
-            _store(conn, unit, kind, start, blocks, used, stats)
+            rev, rid = _store(conn, unit, kind, start, blocks, used, stats)
             conn.commit()
+            if summarizer is not None:
+                summarizer(unit, rev, rid, start, blocks, set(names.values()))
     return stats
 
 
@@ -259,7 +274,9 @@ _INSERT_DELIVERY = """INSERT INTO org_report_delivery
     ON CONFLICT (report_id, channel, recipient_emp_no) DO NOTHING"""
 
 
-def _store(conn, unit: Unit, kind: str, start: date, blocks, used, stats: rep.PlanStats) -> None:
+def _store(
+    conn, unit: Unit, kind: str, start: date, blocks, used, stats: rep.PlanStats
+) -> tuple[str, str]:
     rev = rep.report_revision(unit.code, kind, start, used)
     rid = rep.report_id(unit.code, kind, start, rev)
     with conn.cursor() as cur:
@@ -285,6 +302,7 @@ def _store(conn, unit: Unit, kind: str, start: date, blocks, used, stats: rep.Pl
                 _INSERT_DELIVERY, (rid, DELIVERY_CHANNEL, rec.emp_no, rec.workspace, rec.slack_user)
             )
             stats.deliveries += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+    return rev, rid
 
 
 # ---------------------------------------------------------------------------
@@ -303,12 +321,17 @@ def title_of(org_code: str, org_names_by_code: dict[str, str] | None = None) -> 
     return title
 
 
-def render(title: str, kind: str, start: date, blocks: list[dict]) -> str:
-    """조직마다 머리를 달고 채널 블록을 그린다. 블록 그리기는 조직장 보고와 같은 함수다."""
+def render(title: str, kind: str, start: date, blocks: list[dict], *, summary: str = "") -> str:
+    """조직마다 머리를 달고 채널 블록을 그린다. 블록 그리기는 조직장 보고와 같은 함수다.
+
+    `summary` 는 받는 사람에게 보이는 문장만 남긴 관점 머리 요약이다(없으면 조립만).
+    """
     parts = [
         rep.report_head(title, kind, start),
         "봇이 팀 채널 기록을 자동으로 정리했습니다. 숫자·날짜는 원문을 따릅니다.",
     ]
+    if summary:
+        parts.append("\n" + summary)
     current = None
     for block in blocks:
         name = str(block.get("orgName") or block.get("orgCode") or "")
@@ -333,7 +356,7 @@ def visible_blocks(blocks: list[dict], sources: frozenset[tuple[str, str]]) -> l
 
 
 _DUE = """SELECT d.id, d.workspace, d.slack_user, d.attempts, r.org_code, r.kind,
-       r.period_start, r.blocks
+       r.period_start, r.blocks, r.report_revision
   FROM org_report_delivery d
   JOIN org_report r ON r.id = d.report_id
  WHERE d.status = 'queued' AND d.channel = %s AND d.next_attempt_at <= now()
@@ -349,6 +372,24 @@ PERMANENT = rep.PERMANENT | {
     "unknown_employee",
     "no_identity",
 }
+
+
+def _summary_for(conn, row: dict, stored: list[dict], shown: list[dict]) -> str:
+    """이 수신자에게 보이는 문장만 남긴 머리 요약. 없거나 못 읽으면 빈 값(조립만 간다)."""
+    from . import perspective_summary as ps
+
+    key = ps.cache_key(
+        str(row.get("report_revision") or ""), row["org_code"], row["period_start"].isoformat()
+    )
+    try:
+        got = ps.load(conn, key)
+    except Exception:  # noqa: BLE001 - 표가 없으면(스키마 미적용) 요약 없이
+        conn.rollback()
+        return ""
+    if got is None:
+        return ""
+    lines, _code = got
+    return ps.render_lines(ps.visible_lines(lines, stored, shown), stored)
 
 
 def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = None) -> rep.SendStats:
@@ -374,14 +415,19 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
             code = decision.code
             status = "failed" if code in PERMANENT else "queued"
         else:
-            blocks = visible_blocks(row["blocks"] or [], sources)
+            stored = row["blocks"] or []
+            blocks = visible_blocks(stored, sources)
             blocks = rep.current_blocks(conn, row["kind"], blocks)
             shown = len(blocks)
             if not blocks:
                 status = "empty"
             else:
                 text = render(
-                    title_of(row["org_code"], names), row["kind"], row["period_start"], blocks
+                    title_of(row["org_code"], names),
+                    row["kind"],
+                    row["period_start"],
+                    blocks,
+                    summary=_summary_for(conn, row, stored, blocks),
                 )
                 try:
                     opened = client.conversations_open(users=row["slack_user"])
@@ -435,7 +481,14 @@ def vip_clients() -> dict:
 
 
 def run(
-    conn, archive, now: datetime, *, kinds: list[str] | None = None, limit: int = 50, clients=None
+    conn,
+    archive,
+    now: datetime,
+    *,
+    kinds: list[str] | None = None,
+    limit: int = 50,
+    clients=None,
+    summarize: bool = True,
 ) -> dict:
     """`org_report.main` 이 조직장 보고 뒤에 부른다. 관점 정책이 모두 꺼져 있으면 아무것도 안 한다."""
     try:
@@ -451,6 +504,8 @@ def run(
     clients = vip_clients() if clients is None else clients
     vip_workspaces = sorted(clients)
     planned = {}
+    summaries: dict[str, int] = {}
+    summarizer = make_summarizer(conn, now, summaries) if summarize else None
     for kind in kinds:
         stats = plan(
             conn,
@@ -459,10 +514,64 @@ def run(
             rep.period_of(kind, now.date()),
             vip_workspaces=vip_workspaces,
             policy=policy,
+            summarizer=summarizer,
         )
         planned[kind] = stats.to_json()
     sent = send_due(conn, clients, limit=limit, now=now)
-    return {"planned": planned, "sent": sent.to_json()}
+    return {"planned": planned, "summaries": summaries, "sent": sent.to_json()}
+
+
+def _summary_model() -> str:
+    """관점 머리 요약 모델. digest 와 같은 등급(공통 gateway) — Hermes 가 아니다."""
+    from .channel_digest_batch import DIGEST_MODEL
+
+    return DIGEST_MODEL
+
+
+def make_summarizer(conn, now: datetime, counts: dict[str, int], *, router_factory=None):
+    """보고마다 머리 요약을 한 번 만든다. 예산은 `report` 풀. 실패는 코드로만 센다."""
+    import os
+
+    from . import perspective_summary as ps
+    from .digest_jobs import Budget
+
+    budget = Budget.load(conn, now.date(), pool=ps.POOL)
+    holder: dict = {}
+
+    def factory():
+        if "router" not in holder:
+            if router_factory is not None:
+                holder["router"] = router_factory()
+            else:
+                from .channel_digest_batch import build_router
+
+                state = os.path.join(os.getenv("QA_LOG_DIR", "./qa-log"), "report-cost-state.json")
+                holder["router"] = build_router(cost_state_path=state)
+        return holder["router"]
+
+    def summarize(unit: Unit, revision: str, report_id: str, start: date, blocks, names) -> str:
+        key = ps.cache_key(revision, unit.code, start.isoformat())
+        try:
+            code = ps.ensure(
+                conn,
+                factory,
+                key=key,
+                report_id=report_id,
+                perspective=unit.perspective.key,
+                blocks=blocks,
+                model=_summary_model(),
+                org_names=set(names),
+                budget=budget,
+            )
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - 요약 실패가 보고를 막지 않는다
+            conn.rollback()
+            logger.warning("관점 요약 실패 code=%s", type(exc).__name__)
+            code = "summary_error"
+        counts[code] = counts.get(code, 0) + 1
+        return code
+
+    return summarize
 
 
 __all__ = [

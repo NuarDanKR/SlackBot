@@ -37,16 +37,36 @@ ALTER TABLE org_report_delivery DROP CONSTRAINT IF EXISTS org_report_delivery_ch
 ALTER TABLE org_report_delivery
     ADD CONSTRAINT org_report_delivery_channel_check CHECK (channel IN ('slack', 'email', 'vipbot'));
 
+-- B-110 2단계 관점 머리 요약(LLM). **derived 표 — 검색·답변·digest 는 읽지 않는다.**
+-- CLAUDE.md 원칙 1 조건 4 의 오너 예외(2026-12-10): DM 전용, 문장마다 인용한 digest 항목 위치만
+-- 남긴다(원문 좌표는 그 항목의 refs). 같은 입력(보고 지문·관점·기간·프롬프트 판)이면 한 행.
+CREATE TABLE IF NOT EXISTS perspective_summary (
+    id               text PRIMARY KEY,                -- perspective_summary.cache_key
+    report_id        text NOT NULL REFERENCES org_report(id),
+    perspective      text NOT NULL CHECK (perspective IN ('ceo', 'cfo', 'hq_head')),
+    prompt_revision  text NOT NULL,
+    lines            jsonb NOT NULL CHECK (jsonb_typeof(lines) = 'array'),
+    code             text NOT NULL DEFAULT '',        -- 실패·가드 결말 코드(빈 값 = 성공)
+    model            text NOT NULL DEFAULT '',
+    cost_usd         numeric(12, 6) NOT NULL DEFAULT 0,
+    dropped          integer NOT NULL DEFAULT 0,      -- 가드가 버린 문장 수
+    created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE perspective_summary IS
+    'B-110 관점 머리 요약. derived — 근거로 재사용 금지, 아카이브로 거두지 않는다(원칙 1 조건 5).';
+
 COMMENT ON TABLE perspective_recipient IS
     'B-110 CEO·CFO 관점 보고 수신자(사번). VIPBot 사용 권한이 있어야 실제로 받는다.';
 
-REVOKE ALL ON perspective_policy, perspective_recipient FROM PUBLIC;
+REVOKE ALL ON perspective_policy, perspective_recipient, perspective_summary FROM PUBLIC;
 
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
         EXECUTE 'GRANT SELECT, INSERT, UPDATE ON perspective_policy TO tyslackai';
         EXECUTE 'GRANT SELECT, INSERT, DELETE ON perspective_recipient TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT ON perspective_summary TO tyslackai';
     END IF;
 END
 $$;

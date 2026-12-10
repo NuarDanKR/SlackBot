@@ -109,10 +109,16 @@ def test_view_codes_round_trip():
     assert pr.parse_view("ABB110") is None and pr.parse_view("view:nope") is None
 
 
-def test_no_model_is_called_anywhere():
-    src = (ROOT / "src/tybot/perspective_report.py").read_text(encoding="utf-8")
-    for word in ("Router", "complete(", "gateway", "AnswerEngine"):
-        assert word not in src
+def test_the_view_uses_the_common_gateway_never_hermes():
+    """머리 요약만 모델을 부르고, 그것도 공통 gateway 다(Hermes·전문 봇 경로 없음)."""
+    for name in ("perspective_report.py", "perspective_summary.py"):
+        src = (ROOT / "src/tybot" / name).read_text(encoding="utf-8")
+        for word in ("specialist", "hermes", "Hermes", "AnswerEngine"):
+            assert word not in src.replace("Hermes 를 부르지 않는다", "").replace(
+                "Hermes 가 아니다", ""
+            ), (name, word)
+    report = (ROOT / "src/tybot/perspective_report.py").read_text(encoding="utf-8")
+    assert "complete(" not in report  # 보고 조립 자체는 모델을 부르지 않는다
 
 
 # --- 관점으로 고르기 ---------------------------------------------------------------
