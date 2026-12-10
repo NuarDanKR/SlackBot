@@ -43,7 +43,8 @@ def build_engine(
     specialist=None,
     specialist_factory: Callable[[Router], object] | None = None,
     workspace_labels: Mapping[str, str] | None = None,
-    summary_engine: str = "specialist",
+    # B-106 P0-1: Hermes 요약 런타임 폐지 — 기본은 공통 엔진. 운영은 profile 값을 넘긴다.
+    summary_engine: str = "internal",
     summary_model: str = "",
     on_spend=None,
 ) -> AnswerEngine:

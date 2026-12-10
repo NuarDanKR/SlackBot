@@ -41,9 +41,13 @@ SLACK_CONNECTIONS = ("workspace", "bot_connection")
 #: - `vip_access`: 관리자가 정한 VIP 근거 범위(`vip_access.authorize_slack`)
 EVIDENCE_POLICIES = ("requester_acl", "vip_access")
 
-#: 요약을 누가 쓰나 (B-106). `specialist` 는 Hermes 등 전문 봇 경유(현행),
-#: `internal` 은 공통 엔진 한 경로. 절체는 이 값 하나로 하고 되돌릴 때도 이 값이다.
+#: 요약을 누가 쓰나 (B-106). `internal` 은 공통 엔진 한 경로(기본, 2026-12-10 P0-1),
+#: `specialist` 는 Hermes 경유 — **퇴역한 옛 값**이다. 검증은 통과시키되(롤백 기록을 읽어야
+#: 한다) 런타임이 읽으면 `legacy_specialist_rollout` 으로 표시한다(`bot_profile_store`).
 SUMMARY_ENGINES = ("specialist", "internal")
+
+#: 값을 적지 않은 profile 의 요약 경로. Hermes 요약 런타임은 폐지됐다(B-106).
+DEFAULT_SUMMARY_ENGINE = "internal"
 
 #: 허용 capability. 여기 없는 것을 적으면 거절한다.
 CAPABILITIES = frozenset(
@@ -267,13 +271,14 @@ def validate(raw: Mapping, *, models: frozenset[str] | None = None) -> BotProfil
         ),
         hooks=tuple(dict.fromkeys(hooks)),
         summary_engine=_choice(
-            "summary_engine", data.get("summary_engine", "specialist"), SUMMARY_ENGINES
+            "summary_engine", data.get("summary_engine", DEFAULT_SUMMARY_ENGINE), SUMMARY_ENGINES
         ),
     )
 
 
 # ---------------------------------------------------------------------------
-# 기본 profile — 지금 운영 중인 두 봇. 값은 **현재 동작 그대로**다(B-105 는 동작을 바꾸지 않는다).
+# 기본 profile — 지금 운영 중인 두 봇. B-105 는 동작을 바꾸지 않았고, B-106 P0-1(2026-12-10)이
+# 요약 경로만 `internal` 로 바꿨다 — Hermes 요약 런타임 폐지. DB 판이 없거나 판 0 인 서버도 이 값이다.
 # 모델 값은 `answer.py` 의 B-96 등급표와 같아야 한다 — 시험이 고정한다.
 # ---------------------------------------------------------------------------
 
@@ -294,7 +299,7 @@ TYBOT = {
     "cost": {"pool": "interactive"},
     "report_perspective": "none",
     "hooks": [],
-    "summary_engine": "specialist",
+    "summary_engine": "internal",
 }
 
 VIPBOT = {
@@ -315,7 +320,7 @@ VIPBOT = {
     "cost": {"pool": "interactive"},
     "report_perspective": "none",
     "hooks": ["strip_model_override"],
-    "summary_engine": "specialist",
+    "summary_engine": "internal",
 }
 
 BUILTIN: dict[str, BotProfile] = {p.key: p for p in (validate(TYBOT), validate(VIPBOT))}
@@ -329,6 +334,7 @@ def builtin(key: str) -> BotProfile:
 __all__ = [
     "BUILTIN",
     "CAPABILITIES",
+    "DEFAULT_SUMMARY_ENGINE",
     "HOOKS",
     "RUNTIME_KEYS",
     "SCHEMA",

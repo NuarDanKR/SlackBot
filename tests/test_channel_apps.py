@@ -285,10 +285,16 @@ def test_an_internal_summary_engine_makes_hermes_optional(row, mode):
 
 def test_the_probe_takes_the_summary_engine_from_the_tybot_profile(monkeypatch):
     """probe 는 따로 묻지 않고 TYBot profile 을 따른다 — 두 곳이 어긋나지 않게."""
+    from tybot import bot_profile_store
     from tybot.bot_profile import builtin
 
     monkeypatch.setattr(probe, "_connections", lambda ws: {})
     monkeypatch.setattr(probe, "_hermes_route_mode", lambda ws: "disabled")
+    monkeypatch.setattr(
+        bot_profile_store,
+        "current",
+        lambda key, read=None: bot_profile_store.Loaded(builtin(key), 0, True),
+    )
 
     default = probe.bindings("tec", converter_ids=[RHWP_APP], delegated=True)[-1]
     internal = probe.bindings(
@@ -682,3 +688,70 @@ def test_the_probe_marks_the_app_id_lookup_as_unresolved_on_failure():
 
     assert facts.member_ids == frozenset({RHWP_USER})
     assert facts.member_app_ids is None
+# --- B-106 P0-1: Hermes 요약 런타임 폐지 -----------------------------------------
+
+
+def test_channel_status_says_not_applicable_because_of_the_internal_summary():
+    """`/채널 상태` 의 Hermes 줄은 `해당 없음(내부 요약)` 이다."""
+    binding = ca.hermes_binding(_row(HERMES_USER), route_mode="active", summary_engine="internal")
+    got = _by_role(
+        ca.evaluate(
+            _facts(
+                bindings=(*_bindings()[:3], binding),
+                member_ids=frozenset({ARCHIVER_USER, TYBOT_USER, RHWP_USER}),
+            )
+        )
+    )
+
+    line = next(row for row in ca.lines(got.values()) if "Hermes" in row)
+    assert "해당 없음(내부 요약)" in line
+    # 다른 「해당 없음」 에는 붙지 않는다.
+    other = ca.AppStatus(ca.RHWP, "rhwp", ca.NOT_APPLICABLE, ca.DELEGATION_OFF)
+    assert "(내부 요약)" not in ca.lines([other])[0]
+
+
+def _probe_with(monkeypatch, loaded):
+    from tybot import bot_profile_store
+
+    monkeypatch.setattr(probe, "_connections", lambda ws: {"hermes": _row(HERMES_USER)})
+    monkeypatch.setattr(probe, "_hermes_route_mode", lambda ws: "active")
+    monkeypatch.setattr(bot_profile_store, "current", lambda key, read=None: loaded)
+    return probe.bindings("tec", converter_ids=[RHWP_APP], delegated=True)[-1]
+
+
+def test_the_probe_marks_hermes_optional_on_the_default_profile(monkeypatch):
+    from tybot.bot_profile import builtin
+    from tybot.bot_profile_store import Loaded
+
+    hermes = _probe_with(monkeypatch, Loaded(builtin("tybot"), 0, True))
+
+    assert hermes.required is False
+    assert hermes.missing_code == ca.SUMMARY_INTERNAL
+
+
+def test_the_probe_shows_a_legacy_specialist_rollout(monkeypatch):
+    """DB 에 옛 specialist 판이 적용돼 있으면 Hermes 를 실제로 부른다 — 숨기지 않고 적는다."""
+    from dataclasses import replace
+
+    from tybot.bot_profile import builtin
+    from tybot.bot_profile_store import LEGACY_SPECIALIST_ROLLOUT, Loaded
+
+    legacy = Loaded(
+        replace(builtin("tybot"), summary_engine="specialist"),
+        3,
+        True,
+        warning=LEGACY_SPECIALIST_ROLLOUT,
+    )
+    hermes = _probe_with(monkeypatch, legacy)
+
+    assert hermes.required is True
+    assert LEGACY_SPECIALIST_ROLLOUT in hermes.note
+    got = _by_role(
+        ca.evaluate(
+            _facts(
+                bindings=(*_bindings()[:3], hermes),
+                member_ids=frozenset({ARCHIVER_USER, TYBOT_USER, RHWP_USER}),
+            )
+        )
+    )
+    assert LEGACY_SPECIALIST_ROLLOUT in got[ca.HERMES].detail

@@ -68,6 +68,18 @@ _2026-12-08 · Claude · 상태: 설계 조사 끝, 구현 전 오너 확인 대
 5. 안정화 뒤 Hermes 자산 제거. **Hermes 외 전문봇(legal·tax·construction)과 공통 hook 은 남긴다**
    — v3 브리지는 Hermes 전용이 아니다(`specialist_router.py:1050-1063`)
 
+**구현(2026-12-10, P0-1) — Hermes 요약 런타임 폐지.** TYBot·VIPBot 기본 profile 이
+`summary_engine=internal` 이다(DB 판 없음·판 0 서버 포함). DB 에 `specialist` 판이 **명시적으로**
+적용돼 있으면 덮지 않고 그대로 돌되 `bot_profile_runtime.load_error=legacy_specialist_rollout`
+(`load_ok` 참), 콘솔 `/api/bot-profiles` 의 `warnings`·`load.warning`, `/채널 상태` Hermes 줄에
+같은 낱말을 보인다. 옮기는 것은 멱등 CLI `python -m tybot.bot_profile_store --migrate-internal`
+(dry-run 기본, `--apply` 는 옛 판을 복사해 `summary_engine` 만 바꾼 새 판 append + rollout, 감사 기록).
+공통 설치(`install.sh`, `update.sh` 가 부름)는 Hermes RPC unit 을 더 깔지 않고
+`retire_hermes_summary_runtime` 이 `hermes-rpc@*`·`hermes-rpc-shared`·`hermes`·`hermes-archive-pull`
+(service·timer)을 `disable --now` 한다(멱등, unit 이 없어도 성공). unit 파일·helper 는 롤백용으로 남는다.
+필수 앱 초대 배치는 DB 적용 판을 보고(`bot_profile_store.current`) internal 이면 Hermes 를 넣지 않는다.
+`/채널 상태` 는 `해당 없음(내부 요약)`. 계약 시험이 공통 경로의 enable/start 를 막는다.
+
 **PF 직접 Hermes**(`src/tybot_pf/*`, `pf-hermes-console.service`, `hermes-archiver@`,
 `hermes-privacy-manifest@`) 와 요약 검토용 `gateway/hermes_review.py` 는 범위 밖으로 inventory 만.
 

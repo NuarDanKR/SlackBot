@@ -1,7 +1,9 @@
 """B-106 — 요약은 봇 profile 의 `summary_engine` 이 고른 한 경로로만 간다.
 
 `internal` 이면 Hermes(전문 봇)를 **한 번도 부르지 않고** 공통 엔진이 쓴다.
-`specialist` 는 현행 — 절체 전 기본값이고, 되돌릴 때의 값이다.
+B-106 P0-1(2026-12-10)부터 TYBot·VIPBot 기본 profile 이 `internal` 이다 — Hermes 요약
+런타임 폐지. `specialist` 는 DB 에 명시적으로 남은 옛 판뿐이고 `legacy_specialist_rollout`
+으로 드러난다(`tests/test_hermes_summary_retired.py`).
 """
 
 from __future__ import annotations
@@ -109,13 +111,28 @@ def test_internal_summary_does_not_wait_for_the_master_rollout_gate(tmp_path):
     assert len(fake.models) == 1
 
 
-def test_the_specialist_engine_is_still_the_default(tmp_path):
-    """절체 전에는 동작이 바뀌지 않는다 — 전문 봇이 먼저 불린다."""
-    engine, _, hermes = _engine(tmp_path)
+def test_the_engine_still_honours_an_explicit_specialist_choice(tmp_path):
+    """엔진 자체는 `specialist` 를 받으면 전문 봇을 먼저 부른다 — 옛 판으로 되돌릴 때의 길.
+
+    운영 기본값은 엔진이 아니라 profile 이 정한다(아래 시험).
+    """
+    engine, _, hermes = _engine(tmp_path, summary_engine="specialist")
 
     engine.summarize(_exec(), days=7)
 
     assert hermes.calls == 1
+
+
+@pytest.mark.parametrize("key", ["tybot", "vipbot"])
+def test_both_running_bots_summarize_internally_by_default(key):
+    """B-106 P0-1: DB 판이 없거나 판 0 인 서버도 Hermes 를 부르지 않는다."""
+    from tybot import bot_profile_store
+    from tybot.bot_profile import builtin
+
+    assert builtin(key).summary_engine == "internal"
+    loaded = bot_profile_store.resolve(key, read=lambda _key: (0, None))
+    assert loaded.profile.summary_engine == "internal"
+    assert loaded.warning == ""
 
 
 def test_an_unknown_summary_engine_is_refused(tmp_path):
@@ -154,12 +171,78 @@ def test_an_internal_summary_makes_zero_hermes_rpc_calls_through_the_real_hook(
     monkeypatch.setattr(
         specialist_router, "serve", lambda *a, **k: served.append(1) or None
     )
+    from tybot.bot_profile import builtin
+
+    tybot = builtin("tybot")
     engine, _fake, _ = _engine(
-        tmp_path, summary_engine="internal", summary_model="claude-sonnet-5-5"
+        tmp_path, summary_engine=tybot.summary_engine, summary_model=tybot.summary_model
     )
-    engine._specialist = pilot.specialist_hook(engine._router, store=engine._store)
+    engine._specialist = pilot.specialist_hook(
+        engine._router, store=engine._store, specialist_model=pilot.TYBOT_SPECIALIST_MODEL
+    )
 
     answer = engine.summarize(_exec(), days=7)
 
     assert served == [], "internal 인데 Hermes RPC 를 불렀다"
     assert answer.reason == "answered"
+    assert _fake.models == [tybot.summary_model]
+
+
+def test_the_vipbot_summary_makes_zero_hermes_rpc_calls_through_the_real_hook(
+    tmp_path, monkeypatch
+):
+    """VIPBot 도 따로 센다 — 엔진을 만드는 길(`vip_workspace.build_engine`)이 다르다.
+
+    운영과 같은 모양으로 만든다: 기본 profile 의 `summary_engine`·`summary_model`, 운영 훅
+    `pilot.specialist_hook`(VIP 전문 봇 모델), VIP 프롬프트. 공유 출구 `specialist_router.serve`
+    가 한 번이라도 불리면 Hermes RPC 가 나간 것이다.
+    """
+    from tybot import specialist_router, vip_workspace
+    from tybot.bot_profile import builtin
+    from tybot.slack import pilot
+    from tybot.vip_profile import load_profile
+
+    served = []
+    monkeypatch.setattr(
+        specialist_router, "serve", lambda *a, **k: served.append(1) or None
+    )
+    base = tmp_path / "channels" / "pilot"
+    base.mkdir(parents=True)
+    (base / "자금.md").write_text(
+        _doc("#팀_자금(ABB540)_주간보고", "김해외동 기성금 3억 2천만원 청구 완료"),
+        encoding="utf-8",
+    )
+    fake = FakeProvider()
+    registry = {
+        name: ModelSpec(name, "anthropic", 4.0, 20.0, Sensitivity.CONFIDENTIAL)
+        for name in ("claude-opus-5-5", "claude-sonnet-5-5")
+    }
+    monkeypatch.setattr(
+        vip_workspace.Router,
+        "from_default_registry",
+        lambda **kw: Router(
+            providers={"anthropic": fake},
+            registry=registry,
+            cost_guard=CostGuard(10.0),
+            default_model=kw["default_model"],
+        ),
+    )
+    vip = builtin("vipbot")
+    profile = load_profile({"VIPBOT_MODEL": "claude-opus-5-5", "VIPBOT_DAILY_LIMIT_USD": "5"})
+    store = ArchiveStore(tmp_path)
+    engine = vip_workspace.build_engine(
+        store=store,
+        profile=profile,
+        summary_engine=vip.summary_engine,
+        summary_model=vip.summary_model,
+        specialist_factory=lambda vip_router: pilot.specialist_hook(
+            vip_router, store=store, specialist_model=pilot.VIP_SPECIALIST_MODEL
+        ),
+    )
+
+    answer = engine.summarize(_exec(), days=7)
+
+    assert vip.summary_engine == "internal"
+    assert served == [], "VIPBot internal 인데 Hermes RPC 를 불렀다"
+    assert answer.reason == "answered"
+    assert fake.models == [vip.summary_model], "VIPBot 요약 모델은 profile 의 summary_model"

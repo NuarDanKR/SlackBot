@@ -64,9 +64,10 @@ TIMERS = {
     },
     "tybot-required-apps.timer": {
         "label": "필수 앱 강제 초대",
-        "description": "TYBot 이 있는 채널마다 빠진 필수 앱(Archiver·rhwp·Hermes)을 TYBot 권한으로 "
+        "description": "TYBot 이 있는 채널마다 빠진 필수 앱(Archiver·rhwp)을 TYBot 권한으로 "
         "다시 초대합니다. 사람이 내보낸 앱도 넣습니다(2026-12-09 오너 결정). TYBot 이 없는 "
-        "채널은 넣지 못하고 실행 로그에 목록으로 남깁니다.",
+        "채널은 넣지 못하고 실행 로그에 목록으로 남깁니다. Hermes 는 요약을 TYBot 이 직접 하게 "
+        "되어 넣지 않습니다(B-106).",
         "default": "fixed-hourly",
         "presets": {},
     },

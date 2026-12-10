@@ -282,7 +282,8 @@ def test_the_list_shows_builtins_even_with_no_rows():
     keys = {r["key"]: r for r in got}
     assert set(keys) == {"tybot", "vipbot"}
     assert keys["tybot"]["builtin"] is True
-    assert keys["tybot"]["profile"]["summary_engine"] == "specialist"
+    assert keys["tybot"]["profile"]["summary_engine"] == "internal"  # B-106 P0-1
+    assert keys["tybot"]["warnings"] == []
     # 바꾼 적 없는 봇은 기다릴 재시작이 없다 — 기본 profile 로 돈다.
     # 런타임이 실제로 읽었는지는 `load.ok` 가 따로 말한다(기록 없음 = None).
     assert keys["tybot"]["rollout"]["state"] == "active"
@@ -513,4 +514,260 @@ def test_on_a_disposable_database_profiles_round_trip():
                 )
         finally:
             store.clear_loaded()
+            conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+# --- B-106 P0-1: 옛 specialist 판은 조용히 덮지 않는다 · 멱등 이관 CLI ---------------
+
+
+def test_an_explicit_specialist_rollout_is_honoured_but_flagged():
+    """DB 에 사람이 적용한 `specialist` 판은 그대로 읽고 `legacy_specialist_rollout` 으로 남긴다."""
+    loaded, recorded = _load(lambda key: (4, _tybot(summary_engine="specialist")))
+
+    assert loaded.profile.summary_engine == "specialist"
+    assert loaded.ok and loaded.error == ""
+    assert loaded.warning == store.LEGACY_SPECIALIST_ROLLOUT
+    assert recorded[0][1].status_code == store.LEGACY_SPECIALIST_ROLLOUT
+    # 런타임 표 CHECK(고정 낱말)를 넘지 않는다.
+    assert re.fullmatch(r"[a-z0-9_-]{0,64}", recorded[0][1].status_code)
+
+
+def _without_engine() -> dict:
+    return {k: v for k, v in _tybot().items() if k != "summary_engine"}
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda key: (0, None),
+        lambda key: (2, _tybot(summary_engine="internal")),
+        # 옛 판에 칸이 없으면 기본(internal)이다 — 옛 「기본 = specialist」 로 돌아가지 않는다.
+        lambda key: (2, _without_engine()),
+    ],
+)
+def test_no_warning_unless_a_specialist_revision_is_applied(read):
+    loaded, _ = _load(read)
+    assert loaded.profile.summary_engine == "internal"
+    assert loaded.warning == "" and loaded.status_code == ""
+
+
+def test_current_prefers_what_this_process_loaded():
+    """콘솔·배치는 DB 를 보고, 봇 프로세스는 기동 때 읽은 것을 본다."""
+    store.clear_loaded()
+    try:
+        seen = store.current("tybot", read=lambda key: (3, _tybot(summary_engine="specialist")))
+        assert seen.warning == store.LEGACY_SPECIALIST_ROLLOUT
+        _load(lambda key: (0, None))
+        assert store.current("tybot", read=lambda key: 1 / 0).profile.summary_engine == "internal"
+    finally:
+        store.clear_loaded()
+
+
+def test_the_console_shows_a_legacy_specialist_rollout():
+    state = _state(active=2, loaded=2, latest=2)
+    state["tybot"]["runtime"]["load_error"] = store.LEGACY_SPECIALIST_ROLLOUT
+    revs = [
+        {
+            "revision": 2,
+            "body": _tybot(summary_engine="specialist"),
+            "created_by": "a@x",
+            "reason": "r",
+            "created_at": NOW,
+        }
+    ]
+    endpoints, _ = _routes(state=lambda: state, revisions=lambda key, limit=50: revs)
+    listed = endpoints[("GET", "/api/bot-profiles")](user=_user())["profiles"]
+    got = {r["key"]: r for r in listed}
+
+    assert got["tybot"]["warnings"] == [store.LEGACY_SPECIALIST_ROLLOUT]
+    # 경고는 실패가 아니다 — error 가 아니라 warning 에 싣는다.
+    assert got["tybot"]["load"]["error"] == ""
+    assert got["tybot"]["load"]["warning"] == store.LEGACY_SPECIALIST_ROLLOUT
+    assert got["vipbot"]["warnings"] == []
+    assert store.LEGACY_SPECIALIST_ROLLOUT in store.catalog(frozenset(_models()))["warning_codes"]
+
+
+class _Result:
+    def __init__(self, row=None):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class _FakeDB:
+    """`migrate_internal` 이 쓰는 쿼리만 아는 가짜 DB. 표 셋을 dict·list 로 들고 있다."""
+
+    def __init__(self, revisions: dict, rollouts: dict):
+        self.revisions = {k: dict(v) for k, v in revisions.items()}  # (key, rev) -> body
+        self.rollouts = dict(rollouts)  # key -> active
+        self.audit: list[tuple] = []
+        self.writes = 0
+
+    def transaction(self):
+        import contextlib
+
+        return contextlib.nullcontext()
+
+    def execute(self, sql: str, params=()):
+        text = " ".join(sql.split())
+        if "pg_advisory_xact_lock" in text:
+            return _Result()
+        if text.startswith("SELECT active_revision, version"):
+            key = params[0]
+            if key not in self.rollouts:
+                return _Result()
+            return _Result(
+                {
+                    "active_revision": self.rollouts[key],
+                    "version": 1,
+                    "updated_by": "a",
+                    "updated_at": NOW,
+                }
+            )
+        if text.startswith("SELECT body FROM bot_profile_revision"):
+            body = self.revisions.get((params[0], int(params[1])))
+            return _Result({"body": body} if body is not None else None)
+        if text.startswith("SELECT coalesce(max(revision), 0)"):
+            revs = [r for (k, r) in self.revisions if k == params[0]]
+            return _Result({"n": max(revs, default=0)})
+        if text.startswith("INSERT INTO bot_profile_revision"):
+            key, rev, body = params[0], params[1], params[2]
+            self.revisions[(key, rev)] = dict(getattr(body, "obj", body))
+            self.writes += 1
+            return _Result()
+        if text.startswith("UPDATE bot_profile_rollout"):
+            target, actor, key = params
+            self.rollouts[key] = target
+            self.writes += 1
+            return _Result(
+                {"active_revision": target, "version": 2, "updated_by": actor, "updated_at": NOW}
+            )
+        if text.startswith("INSERT INTO bot_profile_rollout_audit"):
+            self.audit.append(params)
+            self.writes += 1
+            return _Result()
+        raise AssertionError(f"모르는 쿼리: {text[:80]}")
+
+
+def _legacy_db() -> _FakeDB:
+    vip = copy.deepcopy(bot_profile.VIPBOT)
+    vip["summary_engine"] = "specialist"
+    return _FakeDB(
+        {
+            ("tybot", 1): _tybot(summary_engine="specialist", models__summary="claude-opus-5-5"),
+            ("vipbot", 1): vip,
+            ("vipbot", 2): {**vip, "display_name": "VIP 초안"},  # 적용 안 된 초안
+        },
+        {"tybot": 1, "vipbot": 1},
+    )
+
+
+def test_migrate_internal_is_a_dry_run_by_default():
+    db = _legacy_db()
+
+    steps = store.migrate_internal(conn=db)
+
+    assert [(s.key, s.action, s.active_revision, s.new_revision) for s in steps] == [
+        ("tybot", "migrate", 1, 2),
+        ("vipbot", "migrate", 1, 3),
+    ]
+    assert db.writes == 0
+
+
+def test_migrate_internal_appends_a_new_internal_revision_and_is_idempotent():
+    db = _legacy_db()
+
+    steps = store.migrate_internal(apply=True, conn=db)
+
+    assert [(s.key, s.action, s.new_revision) for s in steps] == [
+        ("tybot", "migrated", 2),
+        ("vipbot", "migrated", 3),
+    ]
+    # 옛 판은 그대로 남는다(append-only) — 되돌리기는 콘솔에서 옛 판으로 rollback.
+    assert db.revisions[("tybot", 1)]["summary_engine"] == "specialist"
+    new = db.revisions[("tybot", 2)]
+    assert new["summary_engine"] == "internal"
+    assert new["models"]["summary"] == "claude-opus-5-5", "summary_engine 말고는 바꾸지 않는다"
+    assert db.rollouts == {"tybot": 2, "vipbot": 3}
+    # 감사: (bot_key, action, from, to, actor, reason)
+    assert [a[:5] for a in db.audit] == [
+        ("tybot", "rollout", 1, 2, store.MIGRATE_ACTOR),
+        ("vipbot", "rollout", 1, 3, store.MIGRATE_ACTOR),
+    ]
+    assert all("B-106" in a[5] for a in db.audit)
+    loaded, _ = _load(lambda key: (2, db.revisions[("tybot", 2)]))
+    assert loaded.warning == ""
+
+    writes = db.writes
+    again = store.migrate_internal(apply=True, conn=db)
+    assert [s.action for s in again] == ["internal", "internal"]
+    assert db.writes == writes, "두 번째 실행은 아무것도 쓰지 않는다"
+
+
+def test_migrate_internal_does_nothing_on_a_default_server():
+    db = _FakeDB({}, {})
+
+    steps = store.migrate_internal(apply=True, conn=db)
+
+    assert [s.action for s in steps] == ["none", "none"]
+    assert db.writes == 0
+
+
+def test_the_migrate_cli_is_a_dry_run_without_apply(monkeypatch, capsys):
+    import json
+
+    seen = {}
+
+    def fake(**kw):
+        seen.update(kw)
+        return [store.MigrationStep("tybot", "migrate", 1, 2)]
+
+    monkeypatch.setattr(store, "migrate_internal", fake)
+    monkeypatch.setattr("tybot.envfile.load_env_file", lambda: "")
+
+    assert store._main(["--migrate-internal"]) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[0])
+    assert seen["apply"] is False and out["apply"] is False
+    assert out["steps"][0]["action"] == "migrate"
+    assert store._main([]) == 2, "옵션 없이 부르면 아무것도 하지 않는다"
+
+
+@pytest.mark.skipif(not _DSN, reason="전용 시험 DB 가 없다")
+def test_on_a_disposable_database_migrate_internal_round_trips():
+    """**폐기 가능한 전용 DB 에서만** 돈다. 운영 DB 는 쓰지 않는다."""
+    import psycopg
+
+    sql = (ROOT / "deploy/sql/bot_profile_schema.sql").read_text(encoding="utf-8")
+    schema = "b106_migrate_internal_test"
+    with psycopg.connect(_DSN, autocommit=True, row_factory=psycopg.rows.dict_row) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        conn.execute(f"CREATE SCHEMA {schema}")
+        try:
+            conn.execute(f"SET search_path TO {schema}")
+            conn.execute(sql)
+            rev = store.save_draft(
+                _tybot(summary_engine="specialist"),
+                key="tybot",
+                actor="a",
+                reason="옛 판",
+                expected_latest=0,
+                conn=conn,
+            )
+            store.set_active(
+                "tybot",
+                revision=rev,
+                action="rollout",
+                actor="a",
+                reason="옛 판",
+                expected_active=0,
+                conn=conn,
+            )
+            assert [s.action for s in store.migrate_internal(conn=conn)] == ["migrate", "none"]
+            steps = store.migrate_internal(apply=True, conn=conn)
+            assert [(s.action, s.new_revision) for s in steps] == [("migrated", 2), ("none", 0)]
+            assert store._read_active("tybot", conn=conn)[1]["summary_engine"] == "internal"
+            assert [s.action for s in store.migrate_internal(apply=True, conn=conn)] == [
+                "internal",
+                "none",
+            ]
+        finally:
             conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")

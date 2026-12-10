@@ -21,6 +21,17 @@ profile 과 다르면 적용을 거절한다(`runtime-field-fixed`). 배선이 �
 런타임이 만드는 봇은 `RUNTIME_BOTS` 뿐이다. 다른 key 는 초안까지만 저장된다
 (`runtime-unsupported`) — 새 봇을 공유 런타임에 올리는 일은 B-105 다음 단계다.
 
+## 옛 `specialist` 판은 조용히 덮지 않는다 (B-106 P0-1, 2026-12-10)
+
+Hermes 요약 런타임은 폐지됐고 기본 profile 은 `summary_engine=internal` 이다. 그런데 DB 에
+`specialist` 판이 **명시적으로** 적용돼 있으면 그것은 사람이 고른 값(되돌리기일 수도 있다)이다.
+런타임은 그 값을 그대로 읽되 `bot_profile_runtime.load_error = legacy_specialist_rollout`
+(`load_ok` 는 참 — 기동은 정상)으로 남기고, 콘솔·`/채널 상태` 가 같은 낱말로 보인다.
+옮기는 것은 배포 절차의 멱등 CLI 다::
+
+    python -m tybot.bot_profile_store --migrate-internal           # dry-run(기본)
+    python -m tybot.bot_profile_store --migrate-internal --apply   # 새 internal 판 append + 적용
+
 ## 모르면 기본값으로, 그러나 그렇다고 적는다
 
 DB 를 못 읽거나 판이 검증을 못 통과하면 런타임은 기본 profile 로 뜬다. 봇이 멈추는 것보다
@@ -57,6 +68,16 @@ DB_UNCONFIGURED = "db_unconfigured"
 DB_UNAVAILABLE = "db_unavailable"
 TABLE_MISSING = "table_missing"
 REVISION_MISSING = "revision_missing"
+#: 경고(실패 아님). 적용된 DB 판이 퇴역한 `summary_engine=specialist` 다(B-106).
+LEGACY_SPECIALIST_ROLLOUT = "legacy_specialist_rollout"
+
+#: 화면이 라벨을 붙이는 경고 낱말. 거절 코드(`ERROR_CODES`)와 따로 둔다 — 거절이 아니다.
+WARNING_CODES = frozenset({LEGACY_SPECIALIST_ROLLOUT})
+
+#: 마이그레이션 CLI 가 남기는 실행자·사유(감사 기록). 사람이 실행해도 같은 값이 남는다 —
+#: 누가 쳤는지는 `--actor` 로 덮어쓴다.
+MIGRATE_ACTOR = "deploy:migrate-internal"
+MIGRATE_REASON = "B-106 P0-1: Hermes 요약 런타임 폐지 — summary_engine=internal 로 이관"
 
 CONNECT_TIMEOUT_SECONDS = 5
 MAX_REASON = 500
@@ -170,6 +191,7 @@ def catalog(models: frozenset[str] | None = None) -> dict:
         "runtime_bots": sorted(RUNTIME_BOTS),
         "runtime_mutable": list(RUNTIME_MUTABLE),
         "error_codes": sorted(ERROR_CODES),
+        "warning_codes": sorted(WARNING_CODES),
     }
 
 
@@ -424,6 +446,13 @@ class Loaded:
     revision: int
     ok: bool
     error: str = ""
+    #: 기동은 정상이지만 사람이 봐야 하는 것(`WARNING_CODES`). 실패가 아니다.
+    warning: str = ""
+
+    @property
+    def status_code(self) -> str:
+        """`bot_profile_runtime.load_error` 에 적는 낱말. 실패가 경고보다 먼저다."""
+        return self.error or self.warning
 
 
 _LOADED: dict[str, Loaded] = {}
@@ -445,42 +474,74 @@ def _read_active(key: str, conn=None) -> tuple[int, Mapping | None]:
     return int(row["active_revision"]), row["body"]
 
 
-def load(key: str, *, read=None, record=None) -> Loaded:
-    """런타임 기동 때 한 번. 실패해도 기본 profile 로 뜨고 그 사실을 남긴다."""
+def _legacy_warning(profile: BotProfile, revision: int) -> str:
+    """DB 판이 명시적으로 퇴역한 Hermes 요약 경로를 골랐나(B-106)."""
+    if revision > 0 and profile.summary_engine == "specialist":
+        return LEGACY_SPECIALIST_ROLLOUT
+    return ""
+
+
+def resolve(key: str, *, read=None) -> Loaded:
+    """적용된 판을 읽어 런타임이 쓸 profile 을 만든다. **기록·캐시하지 않는다.**
+
+    실패해도 기본 profile 을 돌려준다 — 봇이 멈추는 것보다 낫다. 대신 `ok`/`error` 로 적는다.
+    """
     read = read or _read_active
-    record = record if record is not None else record_runtime
     builtin = bot_profile.builtin(key)
     try:
         revision, body = read(key)
         if body is None:
-            loaded = Loaded(builtin, 0, True)
-        else:
-            check_runtime_fit(body)
-            loaded = Loaded(bot_profile.validate(effective_raw(key, body)), revision, True)
+            return Loaded(builtin, 0, True)
+        check_runtime_fit(body)
+        profile = bot_profile.validate(effective_raw(key, body))
+        return Loaded(profile, revision, True, warning=_legacy_warning(profile, revision))
     except StoreUnavailable as exc:
         # 표가 아직 없으면(스키마 미적용) 기본 profile 이 정답이다 — 실패로 적지 않는다.
         # DB 가 아예 없는 설치(개발 PC·단위 시험)도 같다.
         ok = exc.reason in (TABLE_MISSING, DB_UNCONFIGURED)
-        loaded = Loaded(builtin, 0, ok, "" if ok else exc.reason)
+        return Loaded(builtin, 0, ok, "" if ok else exc.reason)
     except BotProfileError as exc:
-        loaded = Loaded(builtin, 0, False, exc.code)
+        return Loaded(builtin, 0, False, exc.code)
     except Exception as exc:  # noqa: BLE001 - 봇 기동을 막지 않는다
         log.warning("profile 로드 실패 key=%s: %s", key, type(exc).__name__)
-        loaded = Loaded(builtin, 0, False, DB_UNAVAILABLE)
+        return Loaded(builtin, 0, False, DB_UNAVAILABLE)
+
+
+def load(key: str, *, read=None, record=None) -> Loaded:
+    """런타임 기동 때 한 번. 실패해도 기본 profile 로 뜨고 그 사실을 남긴다."""
+    record = record if record is not None else record_runtime
+    loaded = resolve(key, read=read)
     _LOADED[key] = loaded
     log.info(
         "profile key=%s revision=%d ok=%s error=%s summary_engine=%s",
         key,
         loaded.revision,
         loaded.ok,
-        loaded.error or "-",
+        loaded.status_code or "-",
         loaded.profile.summary_engine,
     )
+    if loaded.warning == LEGACY_SPECIALIST_ROLLOUT:
+        log.warning(
+            "profile key=%s revision=%d 이 퇴역한 summary_engine=specialist 입니다(Hermes 요약)."
+            " 배포 절차: python -m tybot.bot_profile_store --migrate-internal --apply",
+            key,
+            loaded.revision,
+        )
     try:
         record(key, loaded)
     except Exception as exc:  # noqa: BLE001 - 기록 실패가 기동을 막지 않는다
         log.warning("profile 로드 기록 실패 key=%s: %s", key, type(exc).__name__)
     return loaded
+
+
+def current(key: str, *, read=None) -> Loaded:
+    """이 프로세스가 기동 때 읽은 것. 안 읽은 프로세스(콘솔·배치)는 DB 에서 지금 값을 본다.
+
+    `/채널 상태`·필수 앱 초대 배치가 봇과 **같은 판**을 보게 한다 — 배치가 코드 기본값만
+    보면, DB 에 남은 옛 판과 어긋난 채 Hermes 를 넣거나 뺀다.
+    """
+    hit = _LOADED.get(key)
+    return hit if hit is not None else resolve(key, read=read)
 
 
 def loaded(key: str) -> BotProfile:
@@ -501,7 +562,7 @@ def record_runtime(key: str, loaded: Loaded, conn=None) -> None:
                 f" VALUES (%s, %s, %s, %s)"
                 f" ON CONFLICT (bot_key) DO UPDATE SET loaded_revision = EXCLUDED.loaded_revision,"
                 f" load_ok = EXCLUDED.load_ok, load_error = EXCLUDED.load_error, loaded_at = now()",
-                (key, loaded.revision, loaded.ok, loaded.error),
+                (key, loaded.revision, loaded.ok, loaded.status_code),
             )
     except StoreUnavailable as exc:
         if exc.reason in (TABLE_MISSING, DB_UNCONFIGURED):
@@ -509,21 +570,169 @@ def record_runtime(key: str, loaded: Loaded, conn=None) -> None:
         raise
 
 
+# ---------------------------------------------------------------------------
+# B-106 P0-1 — 옛 `specialist` 판을 `internal` 로 옮긴다(배포 절차, 멱등)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MigrationStep:
+    key: str
+    #: `none`(적용 판 0 — 기본 profile 이 이미 internal) · `internal`(이미 옮겨짐)
+    #: · `migrate`(옮길 것) · `migrated`(이번에 옮김)
+    action: str
+    active_revision: int
+    new_revision: int = 0
+
+
+def _plan_one(c, key: str) -> tuple[MigrationStep, dict | None, int]:
+    rollout = _rollout_row(c, key, lock=True)
+    active = int(rollout["active_revision"]) if rollout else 0
+    if active == 0:
+        return MigrationStep(key, "none", 0), None, 0
+    row = c.execute(
+        f"SELECT body FROM {REVISION_TABLE} WHERE bot_key = %s AND revision = %s",
+        (key, active),
+    ).fetchone()
+    if not row:
+        raise BotProfileError("revision-missing", f"{key}:{active}")
+    body = dict(row["body"])
+    if bot_profile.validate(effective_raw(key, body)).summary_engine != "specialist":
+        return MigrationStep(key, "internal", active), None, 0
+    latest = c.execute(
+        f"SELECT coalesce(max(revision), 0) AS n FROM {REVISION_TABLE} WHERE bot_key = %s",
+        (key,),
+    ).fetchone()
+    new_body = copy.deepcopy(body)
+    new_body["summary_engine"] = "internal"
+    # 적용 전에 검사한다 — 옮긴 판이 적용 거절되면 판만 쌓이고 적용은 안 된다.
+    check_runtime_fit(new_body)
+    latest_n = int(latest["n"])
+    return MigrationStep(key, "migrate", active, latest_n + 1), new_body, latest_n
+
+
+def migrate_internal(
+    *,
+    apply: bool = False,
+    actor: str = MIGRATE_ACTOR,
+    reason: str = MIGRATE_REASON,
+    keys=None,
+    conn=None,
+) -> list[MigrationStep]:
+    """적용된 판이 `summary_engine=specialist` 인 봇을 `internal` 로 옮긴다.
+
+    - **멱등**: 이미 internal 이거나 적용 판이 0 이면 아무것도 쓰지 않는다
+    - 옛 판을 고치지 않는다. 그 판을 복사해 `summary_engine` 만 바꾼 **새 판을 append** 하고
+      적용한다(`bot_profile_revision`·`bot_profile_rollout_audit` 에 실행자·사유가 남는다).
+      되돌리기는 콘솔에서 옛 판으로 rollback 하면 된다
+    - `apply=False`(기본)는 읽기만 한다
+    - 반영은 재시작 뒤다(`tybot.service`)
+    """
+    targets = sorted(keys or RUNTIME_BOTS)
+    actor, note = _actor(actor), _reason(reason)
+    out: list[MigrationStep] = []
+    with _Conn(conn) as c, c.transaction():
+        for key in targets:
+            if key not in RUNTIME_BOTS:
+                raise BotProfileError("runtime-unsupported", key)
+            c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"bot_profile:{key}",))
+            step, body, latest = _plan_one(c, key)
+            if step.action != "migrate" or not apply:
+                out.append(step)
+                continue
+            revision = save_draft(
+                body, key=key, actor=actor, reason=note, expected_latest=latest, conn=c
+            )
+            set_active(
+                key,
+                revision=revision,
+                action="rollout",
+                actor=actor,
+                reason=note,
+                expected_active=step.active_revision,
+                conn=c,
+            )
+            out.append(MigrationStep(key, "migrated", step.active_revision, revision))
+    return out
+
+
+def _main(argv=None) -> int:
+    import argparse
+    import json
+    import sys
+
+    parser = argparse.ArgumentParser(
+        prog="python -m tybot.bot_profile_store",
+        description="봇 profile 정본 운영 명령(B-105·B-106).",
+    )
+    parser.add_argument(
+        "--migrate-internal",
+        action="store_true",
+        help="적용 판이 summary_engine=specialist 인 봇을 internal 새 판으로 옮긴다",
+    )
+    parser.add_argument("--apply", action="store_true", help="실제로 쓴다(없으면 dry-run)")
+    parser.add_argument("--actor", default=MIGRATE_ACTOR)
+    parser.add_argument("--reason", default=MIGRATE_REASON)
+    args = parser.parse_args(argv)
+    if not args.migrate_internal:
+        parser.print_help()
+        return 2
+
+    from .envfile import load_env_file
+
+    load_env_file()
+    try:
+        steps = migrate_internal(apply=args.apply, actor=args.actor, reason=args.reason)
+    except StoreUnavailable as exc:
+        if exc.reason in (TABLE_MISSING, DB_UNCONFIGURED):
+            # 표가 없으면 DB 판도 없다 — 기본 profile(internal)이 돈다. 할 일이 없다.
+            print(json.dumps({"apply": args.apply, "steps": [], "note": exc.reason}))
+            return 0
+        print(f"실패: {exc.reason}", file=sys.stderr)
+        return 1
+    except (BotProfileError, StoreConflict) as exc:
+        print(f"실패: {exc}", file=sys.stderr)
+        return 1
+    print(
+        json.dumps(
+            {
+                "apply": args.apply,
+                "steps": [step.__dict__ for step in steps],
+                "restart_needed": any(step.action == "migrated" for step in steps),
+            },
+            ensure_ascii=False,
+        )
+    )
+    if not args.apply and any(step.action == "migrate" for step in steps):
+        print("dry-run 이었습니다. 옮기려면 --apply 를 붙여 다시 실행하세요.", file=sys.stderr)
+    return 0
+
+
 __all__ = [
     "ERROR_CODES",
+    "LEGACY_SPECIALIST_ROLLOUT",
     "RUNTIME_BOTS",
     "RUNTIME_MUTABLE",
+    "WARNING_CODES",
     "Loaded",
+    "MigrationStep",
     "StoreConflict",
     "StoreUnavailable",
     "catalog",
     "check_runtime_fit",
+    "current",
     "effective_raw",
     "load",
     "loaded",
+    "migrate_internal",
+    "resolve",
     "revisions",
     "rollout_history",
     "save_draft",
     "set_active",
     "state",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

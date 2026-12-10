@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Invite every required app (Archiver · rhwp · Hermes) into TYBot's channels.
+"""Invite every required app (Archiver · rhwp) into TYBot's channels.
+
+Hermes 는 필수 앱이 아니다(B-106 P0-1, 2026-12-10) — 요약은 TYBot 이 직접 한다
+(`summary_engine=internal`). 이 배치는 Hermes 를 다시 넣지 않는다. 예외는 DB 에 퇴역한
+`specialist` 판이 명시적으로 적용돼 있을 때뿐이고, 그때도 결과에 `legacy_specialist_rollout`
+이 적힌다(`--migrate-internal` 로 옮긴다).
 
 2026-12-09 오너 결정: **필수 앱은 사람이 내보냈더라도 다시 넣는다.** 실수로 내보낸
 경우와, 감사를 피하려고 일부러 내보낸 경우를 구분할 수 없기 때문이다. 그래서 이
 스크립트(와 이것을 부르는 배치)는 「예전에 있었나」 를 보지 않고 **지금 없으면 넣는다.**
 
 - 필수 앱의 정체성은 `/채널 상태` 와 같은 곳에서 읽는다(`channel_app_probe.bindings`,
-  B-87). 이름으로 추측하지 않는다. 필수가 아니거나(rhwp 위임 꺼짐, Hermes 외부 RPC·
-  내부 요약) 정체성을 모르면 넣지 않고 사유를 적는다
+  B-87). 요약 경로는 봇과 같은 DB 적용 판을 본다(`bot_profile_store.current`) — 코드
+  기본값만 보면 DB 와 어긋난다. 이름으로 추측하지 않는다. 필수가 아니거나(rhwp 위임 꺼짐,
+  Hermes 내부 요약·외부 RPC) 정체성을 모르면 넣지 않고 사유를 적는다
 - 초대는 **TYBot 토큰으로** 한다. 채널에 있는 봇만 다른 봇을 넣을 수 있고, TYBot 은
   `channels:manage`·`groups:write` 를 가졌다. Archiver 는 읽기 전용이라 초대 권한이
   없다 — 그래서 TYBot 이 빠진 채널은 넣지 못하고 **목록으로 보고**한다(사람이 초대)

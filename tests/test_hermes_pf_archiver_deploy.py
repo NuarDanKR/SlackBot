@@ -151,7 +151,9 @@ def test_install_places_templates_without_enabling_an_unconfigured_instance():
         assert f"enable --now {name}" not in text
     assert 'deploy/hermes-archiver-run" /usr/local/libexec/hermes-archiver-run' in text
     assert 'deploy/hermes-bot-locks.conf" /etc/tmpfiles.d/hermes-bot-locks.conf' in text
-    assert 'bash "$APP_DIR/subbots/hermes/deploy/install-rpc.sh"' in text
+    # B-106 P0-1: Hermes 요약 런타임 폐지 — 공통 설치는 RPC unit 을 더 깔지 않는다.
+    assert 'bash "$APP_DIR/subbots/hermes/deploy/install-rpc.sh"' not in text
+    assert 'bash "$APP_DIR/subbots/hermes/deploy/install-rpc-shared.sh"' not in text
     assert 'enable --now hermes-rpc@' not in text
     assert 'systemctl start hermes-rpc@' not in text
 

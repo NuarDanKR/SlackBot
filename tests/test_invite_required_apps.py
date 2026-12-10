@@ -172,3 +172,45 @@ def test_report_never_prints_tokens_and_names_kinds():
     text = "\n".join(job.report(result, apply=False))
 
     assert "G2 · 비공개 · #자금" in text and "xox" not in text
+# --- B-106 P0-1: 내부 요약이면 Hermes 를 다시 넣지 않는다 ---------------------------
+
+
+def test_hermes_is_not_reinvited_when_the_summary_is_internal(monkeypatch):
+    """운영 배선(`channel_app_probe.bindings`) 그대로 — 기본 profile 이면 Hermes 는 대상이 아니다.
+
+    Slack 연결이 켜져 있고 채널에 Hermes 가 빠져 있어도 넣지 않는다.
+    """
+    from tybot import bot_profile_store
+    from tybot import channel_app_probe as probe
+    from tybot.bot_profile import builtin
+
+    row = {"state": "enabled", "bot_user_id": "U_HER", "identity_ok": True}
+    monkeypatch.setattr(
+        probe,
+        "_connections",
+        lambda ws: {
+            "archiver": {**row, "bot_user_id": "U_ARCH"},
+            "master": {**row, "bot_user_id": "U_TY"},
+            "hermes": row,
+        },
+    )
+    monkeypatch.setattr(probe, "_hermes_route_mode", lambda ws: "active")
+    monkeypatch.setattr(
+        bot_profile_store,
+        "current",
+        lambda key, read=None: bot_profile_store.Loaded(builtin("tybot"), 0, True),
+    )
+    bindings = probe.bindings("tyit", converter_ids=["A_RHWP"], delegated=True)
+    master = Client()
+
+    result = _run(
+        master,
+        joined=[Channel("C1", "#팀_자금(ABB540)_주간보고", False)],
+        members={"C1": (frozenset({"U_TY"}), "")},
+        bindings=bindings,
+    )
+
+    hermes = next(t for t in result.targets if t.role == "hermes")
+    assert hermes.user_id == "" and "summary_internal" in hermes.skip_reason
+    assert "U_HER" not in {user for _, user in master.invites}
+    assert {user for _, user in master.invites} == {"U_ARCH", "U_RHWP"}

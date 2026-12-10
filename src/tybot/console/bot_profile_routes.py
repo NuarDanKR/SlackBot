@@ -92,6 +92,7 @@ def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping])
         # 기본 profile 이 없는 봇(새 봇)은 적용된 판이 없다 — 마지막 판을 보여 준다.
         profile = latest.get("body")
     loaded_revision = int(runtime["loaded_revision"]) if runtime else None
+    runtime_error = str((runtime["load_error"] or "") if runtime else "")
     if key not in store.RUNTIME_BOTS:
         state = "draft"
     elif loaded_revision is None and active == 0:
@@ -101,9 +102,20 @@ def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping])
         state = "pending_restart"
     else:
         state = "active"
+    # 퇴역한 Hermes 요약 경로(B-106 P0-1). 적용 판이 그것이거나, 런타임이 그렇게 읽었다.
+    # 조용히 덮지 않는다 — 화면이 보여 주고 사람이 `--migrate-internal` 이나 새 판으로 옮긴다.
+    warnings = []
+    legacy = (
+        active > 0
+        and isinstance(profile, Mapping)
+        and profile.get("summary_engine", bot_profile.DEFAULT_SUMMARY_ENGINE) == "specialist"
+    ) or runtime_error == store.LEGACY_SPECIALIST_ROLLOUT
+    if legacy:
+        warnings.append(store.LEGACY_SPECIALIST_ROLLOUT)
     out = {
         "key": key,
         "profile": profile,
+        "warnings": warnings,
         "revision": active,
         "builtin": builtin,
         "latestRevision": int(latest.get("revision") or 0),
@@ -118,7 +130,9 @@ def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping])
         },
         "load": {
             "ok": bool(runtime["load_ok"]) if runtime else None,
-            "error": (runtime["load_error"] or "") if runtime else "",
+            # 경고 낱말(`WARNING_CODES`)은 실패가 아니다 — `error` 가 아니라 `warning` 에 싣는다.
+            "error": runtime_error if runtime_error not in store.WARNING_CODES else "",
+            "warning": runtime_error if runtime_error in store.WARNING_CODES else "",
             "revision": loaded_revision,
             "loadedAt": _iso(runtime["loaded_at"]) if runtime else "",
         },

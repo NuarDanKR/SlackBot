@@ -105,14 +105,20 @@ def bindings(
 ) -> tuple:
     """네 역할의 정체성. Slack 은 부르지 않는다.
 
-    `summary_engine` 을 안 주면 이 프로세스가 기동 때 읽은 TYBot profile 의 값을 쓴다(B-106) — `internal` 이면
-    Hermes 는 필수가 아니다.
+    `summary_engine` 을 안 주면 TYBot profile 의 값을 쓴다(B-106) — 봇 프로세스는 기동 때 읽은 것,
+    콘솔·필수 앱 초대 배치는 DB 의 지금 적용 판(`bot_profile_store.current`). `internal` 이면
+    Hermes 는 필수가 아니다. 적용 판이 퇴역한 `specialist` 면 그 사실(`legacy_specialist_rollout`)을
+    Hermes 줄에 적는다.
     """
     from .archive import converter_bots
-    from .bot_profile_store import loaded as loaded_profile
+    from .bot_profile_store import LEGACY_SPECIALIST_ROLLOUT
+    from .bot_profile_store import current as current_profile
 
+    legacy = False
     if summary_engine is None:
-        summary_engine = loaded_profile("tybot").summary_engine
+        state = current_profile("tybot")
+        summary_engine = state.profile.summary_engine
+        legacy = state.warning == LEGACY_SPECIALIST_ROLLOUT
 
     try:
         rows = _connections(workspace)
@@ -152,6 +158,7 @@ def bindings(
             rows.get(CATALOG_KEYS[HERMES]) if known else None,
             route_mode=_hermes_route_mode(workspace) if known else "disabled",
             summary_engine=summary_engine,
+            legacy_rollout=legacy,
         )
     )
     return tuple(out)

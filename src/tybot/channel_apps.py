@@ -36,7 +36,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # --- 역할 ---------------------------------------------------------------------
 
@@ -80,6 +80,8 @@ APP_ID_UNRESOLVED = "app_id_unresolved"
 EXTERNAL_RPC = "external_rpc"
 #: 요약을 TYBot 이 직접 한다 — 봇 profile 의 `summary_engine=internal`(B-106).
 SUMMARY_INTERNAL = "summary_internal"
+#: 적용된 DB 판이 퇴역한 Hermes 요약 경로다(B-106 P0-1). 코드 기본값은 internal 이다.
+LEGACY_SPECIALIST_ROLLOUT = "legacy_specialist_rollout"
 DELEGATION_OFF = "delegation_off"
 #: rhwp 위임 여부를 모른다(변환 정책 DB 를 못 읽었거나 값이 틀렸다). B-89 후속.
 POLICY_UNKNOWN = "policy_unknown"
@@ -91,6 +93,9 @@ CODES = frozenset({
     APP_ID_UNRESOLVED, EXTERNAL_RPC, DELEGATION_OFF, POLICY_UNKNOWN, MEMBER, ABSENT,
     SUMMARY_INTERNAL,
 })
+
+#: 상태 낱말 뒤에 붙이는 한정어. 「해당 없음」 만으로는 왜인지 모른다.
+STATE_QUALIFIERS = {SUMMARY_INTERNAL: "내부 요약"}
 
 MARKS = {JOINED: "✅", NOT_INVITED: "❌", UNKNOWN: "❓", NOT_APPLICABLE: "➖"}
 
@@ -257,6 +262,8 @@ def lines(statuses: Iterable[AppStatus]) -> list[str]:
     out: list[str] = []
     for status in statuses:
         word = STATE_WORDS[status.state]
+        if status.state == NOT_APPLICABLE and status.code in STATE_QUALIFIERS:
+            word = f"{word}({STATE_QUALIFIERS[status.code]})"
         detail = f" — {status.detail}" if status.detail else ""
         out.append(f"{status.mark} {status.label}: {word}{detail}")
         if status.fix:
@@ -365,7 +372,11 @@ def converter_binding(app_ids: Iterable[str], *, delegated: bool | None) -> AppB
 
 
 def hermes_binding(
-    row: Mapping | None, *, route_mode: str, summary_engine: str = "specialist"
+    row: Mapping | None,
+    *,
+    route_mode: str,
+    summary_engine: str = "specialist",
+    legacy_rollout: bool = False,
 ) -> AppBinding:
     """Hermes. **외부 RPC 구성이면 Slack 앱이 필요 없다.**
 
@@ -378,6 +389,10 @@ def hermes_binding(
     단, 요약을 TYBot 이 직접 하면(`summary_engine=internal`, B-106) Hermes 는
     **어떤 구성이든** 필요 없다. 그때 Hermes 가 빠졌다고 빨강을 띄우면, 사람은
     퇴역하는 앱을 초대하러 간다.
+
+    `legacy_rollout` 은 DB 에 퇴역한 `specialist` 판이 **명시적으로** 적용돼 있다는 뜻이다
+    (B-106 P0-1). 그때는 실제로 Hermes 를 부르므로 판정은 그대로 하되, 그 사실을 적는다 —
+    조용히 「해당 없음」 으로 덮으면 요약이 Hermes 로 가는데 화면은 퇴역했다고 말한다.
     """
     if summary_engine == "internal":
         return AppBinding(
@@ -385,6 +400,14 @@ def hermes_binding(
             note="요약은 TYBot 이 직접 합니다(Hermes 불필요).",
         )
     binding = binding_from_connection(HERMES, row)
+    if legacy_rollout:
+        legacy_note = (
+            f"{LEGACY_SPECIALIST_ROLLOUT}: 적용된 profile 판이 퇴역한 Hermes 요약 경로입니다 — "
+            "배포 절차의 --migrate-internal 로 옮기세요."
+        )
+        binding = replace(
+            binding, note=" ".join(part for part in (binding.note, legacy_note) if part)
+        )
     if binding.identified:
         return binding
     if str(route_mode or "disabled") != "disabled":
@@ -411,6 +434,7 @@ __all__ = [
     "INVITE_HINT",
     "JOINED",
     "LABELS",
+    "LEGACY_SPECIALIST_ROLLOUT",
     "MARKS",
     "MEMBER",
     "MEMBERS_UNREADABLE",
@@ -420,6 +444,7 @@ __all__ = [
     "RHWP",
     "ROLES",
     "STATES",
+    "STATE_QUALIFIERS",
     "STATE_WORDS",
     "SUMMARY_INTERNAL",
     "TYBOT",

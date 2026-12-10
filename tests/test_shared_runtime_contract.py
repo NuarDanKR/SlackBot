@@ -226,3 +226,205 @@ def test_the_vip_hook_strips_model_overrides():
 
     assert transform("--model=claude-haiku-4-5 요약해 줘") == "요약해 줘"
     assert bot_profile_hooks.question_transform(bot_profile.builtin("tybot")) is None
+# --- B-106 P0-1: Hermes 요약 런타임은 공통 설치가 다시 살리지 않는다 --------------------
+#
+# unit 파일·helper 는 롤백용으로 저장소에 남는다(`subbots/hermes/deploy/`). 막는 것은
+# **공통 설치·업데이트·콘솔·배치 경로**가 그것을 깔거나 켜는 것이다. 다시 켜려면 오너
+# 결정과 BACKLOG 번호를 적고 이 시험을 고친다.
+
+#: 폐지한 Hermes 요약 런타임 단위.
+RETIRED_HERMES_UNITS = (
+    "hermes-rpc@.service",
+    "hermes-rpc-shared.service",
+    "hermes.service",
+    "hermes-archive-pull.service",
+    "hermes-archive-pull.timer",
+)
+
+#: Hermes 요약 런타임 단위 이름. PF 직접 Hermes(`hermes-archiver@`·`hermes-privacy-manifest@`·
+#: `pf-hermes-console`)는 범위 밖이라 걸리지 않는다.
+_HERMES_UNIT = re.compile(
+    r"(?<![\w-])hermes(?:-rpc-shared|-rpc@[^\s\"']*|-rpc|-archive-pull)?(?:\.service|\.timer)?"
+    r"(?![\w@-])"
+)
+_STARTS = re.compile(
+    r"\bsystemctl\b[^#\n]*\b(?:enable|start|restart|reenable|unmask|try-restart|reload-or-restart)\b"
+)
+_UNIT_DEPENDS = re.compile(r"^\s*(?:Wants|Requires|BindsTo|PartOf|Upholds)\s*=")
+
+#: 공통 설치·업데이트·콘솔·배치 경로. Hermes 자기 설치 자산(subbots/hermes)은 롤백용이라 뺀다.
+_COMMON_ROOTS = ("deploy", "scripts", "src")
+_TEXT_SUFFIXES = {"", ".sh", ".py", ".service", ".timer", ".path", ".target", ".sudoers", ".conf"}
+
+
+def _common_files():
+    for base in _COMMON_ROOTS:
+        for path in sorted((ROOT / base).rglob("*")):
+            if not path.is_file() or path.suffix not in _TEXT_SUFFIXES:
+                continue
+            if "__pycache__" in path.parts or "node_modules" in path.parts:
+                continue
+            yield path
+
+
+def _code_lines(path: Path):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        yield number, line
+
+
+def test_no_common_path_enables_or_starts_the_hermes_summary_runtime():
+    offenders = []
+    for path in _common_files():
+        rel = path.relative_to(ROOT).as_posix()
+        for number, line in _code_lines(path):
+            if _STARTS.search(line) and _HERMES_UNIT.search(line):
+                offenders.append(f"{rel}:{number}: {line.strip()}")
+            if path.suffix in {".service", ".timer", ".path", ".target"} and (
+                _UNIT_DEPENDS.match(line) and _HERMES_UNIT.search(line)
+            ):
+                offenders.append(f"{rel}:{number}: {line.strip()}")
+
+    assert not offenders, f"공통 경로가 퇴역한 Hermes 요약 런타임을 켠다(B-106): {offenders}"
+
+
+def test_no_common_path_installs_the_hermes_rpc_units():
+    """RPC unit 을 깔던 helper 를 공통 설치가 더 부르지 않는다."""
+    offenders = [
+        f"{path.relative_to(ROOT).as_posix()}:{number}"
+        for path in _common_files()
+        for number, line in _code_lines(path)
+        if re.search(r"install-rpc(?:-shared)?\.sh", line)
+    ]
+
+    assert not offenders, offenders
+
+
+def test_hermes_is_not_a_timer_the_installer_or_the_console_turns_on():
+    install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    timers = next(row for row in install.splitlines() if row.startswith("TIMERS="))
+    wrapper = (ROOT / "deploy" / "tybot-console-timers").read_text(encoding="utf-8")
+    from tybot.console import timer_manager
+
+    assert "hermes" not in timers
+    assert not _HERMES_UNIT.search(wrapper)
+    assert not [name for name in timer_manager.TIMERS if "hermes" in name]
+
+
+def test_the_installer_retires_every_hermes_summary_unit():
+    install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    listed = next(row for row in install.splitlines() if row.startswith("RETIRED_HERMES_UNITS="))
+
+    for unit in RETIRED_HERMES_UNITS:
+        if "@" in unit:
+            assert "hermes-rpc@?*.service" in install, "템플릿 인스턴스를 찾아 끄지 않는다"
+        else:
+            assert unit in listed, f"{unit} 을 끄지 않는다"
+    assert "\nretire_hermes_summary_runtime\n" in install
+    # 롤백 자산은 남는다(지우는 것은 안정화 뒤 B-106 마지막 단계).
+    for unit in RETIRED_HERMES_UNITS:
+        assert (ROOT / "subbots" / "hermes" / "deploy" / unit).is_file()
+
+
+def _retire_snippet() -> str:
+    install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    start = install.index("RETIRED_HERMES_UNITS=(")
+    end = install.index("\nretire_hermes_summary_runtime\n", start)
+    return install[start:end] + "\nretire_hermes_summary_runtime\n"
+
+
+def _bash() -> str | None:
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if not bash:
+        return None
+    try:
+        ok = subprocess.run(
+            [bash, "-c", "echo ok"], capture_output=True, text=True, timeout=20
+        ).stdout.strip()
+    except Exception:
+        return None
+    return bash if ok == "ok" else None
+
+
+@pytest.mark.parametrize("scenario", ["running", "clean"])
+def test_the_retirement_stops_what_runs_and_is_idempotent(tmp_path, scenario):
+    """install.sh 의 퇴역 토막을 가짜 systemctl 로 실제 실행한다(`set -euo pipefail`).
+
+    - running: 공유 worker·독립 봇·동기화 타이머가 켜져 있고, 인스턴스 하나는 떠 있고
+      하나는 enable 링크만 있다 → 전부 `disable --now`
+    - clean: 아무것도 없다(unit 도 없음) → 아무것도 하지 않고 성공
+    """
+    import subprocess
+
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash 가 없다")
+    units = tmp_path / "systemd"
+    wants = units / "multi-user.target.wants"
+    wants.mkdir(parents=True)
+    if scenario == "running":
+        (wants / "hermes-rpc@tec.service").write_text("", encoding="utf-8")
+        enabled = "hermes-rpc-shared.service hermes-archive-pull.timer"
+        active = "hermes.service"
+        listed = "hermes-rpc@tyit.service loaded active running Hermes"
+    else:
+        enabled = active = listed = ""
+    log = tmp_path / "calls.log"
+    script = f"""set -euo pipefail
+export SYSTEMD_UNIT_DIR='{units.as_posix()}'
+systemctl() {{
+  echo "$*" >> '{log.as_posix()}'
+  case "$1" in
+    is-enabled) [[ " {enabled} " == *" ${{@: -1}} "* ]] ;;
+    is-active) [[ " {active} " == *" ${{@: -1}} "* ]] ;;
+    list-units) [[ -n "{listed}" ]] && echo "{listed}"; return 0 ;;
+    disable) return 0 ;;
+    *) echo "unexpected $*" >&2; return 9 ;;
+  esac
+}}
+""" + _retire_snippet()
+    (tmp_path / "retire.sh").write_text(script, encoding="utf-8", newline="\n")
+
+    run = subprocess.run(
+        [bash, (tmp_path / "retire.sh").as_posix()],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+
+    assert run.returncode == 0, run.stderr
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    disabled = sorted(c.split()[-1] for c in calls if c.startswith("disable --now"))
+    if scenario == "running":
+        assert disabled == sorted(
+            [
+                "hermes-rpc-shared.service",
+                "hermes.service",
+                "hermes-archive-pull.timer",
+                "hermes-rpc@tyit.service",
+                "hermes-rpc@tec.service",
+            ]
+        )
+    else:
+        assert disabled == []
+    assert not [c for c in calls if re.match(r"(enable|start|restart)\b", c)]
+
+
+def test_the_summary_runtime_is_internal_for_both_running_bots():
+    """기본 profile 이 internal 이어야 필수 앱 초대·`/채널 상태` 가 Hermes 를 빼고 본다."""
+    from tybot import channel_apps
+
+    for key in ("tybot", "vipbot"):
+        assert bot_profile.builtin(key).summary_engine == "internal"
+    binding = channel_apps.hermes_binding(
+        {"state": "enabled", "bot_user_id": "U1", "identity_ok": True},
+        route_mode="active",
+        summary_engine=bot_profile.builtin("tybot").summary_engine,
+    )
+    assert binding.required is False

@@ -1,5 +1,5 @@
 [Unit]
-Description=TYBot required-app invite batch (Archiver · rhwp · Hermes into TYBot channels)
+Description=TYBot required-app invite batch (Archiver · rhwp into TYBot channels; Hermes retired B-106)
 After=network-online.target
 Wants=network-online.target
 
