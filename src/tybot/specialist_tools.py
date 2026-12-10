@@ -357,7 +357,10 @@ def pick_visible_channel(store, ctx, name: str):
     if not wanted:
         return None
     docs = store.visible_docs(ctx)
-    exact = [d for d in docs if d.channel.lstrip("#") == wanted]
+    # 채널 ID(요청 채널)가 먼저다. 이름은 바뀔 수 있지만 ID 는 같은 방을 가리킨다.
+    exact = [d for d in docs if getattr(d, "channel_id", "") == wanted] or [
+        d for d in docs if d.channel.lstrip("#") == wanted
+    ]
     if exact:
         return exact[0]
     partial = [d for d in docs if wanted in d.channel]

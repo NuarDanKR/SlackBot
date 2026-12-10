@@ -117,7 +117,7 @@ profile(`tybot.bot_profile`)과 등록된 순수 hook 으로만 다르다 — VI
 >
 > 넓힌 것은 **근거의 범위**뿐이고 나머지는 그대로다.
 > - 권한은 아카이브와 **같은 기준**으로 본다. 요청자가 볼 수 있는 채널만
->   (`specialist_tools.ToolBox._fetch_recent`)
+>   (`specialist_tools.live_channel_messages` — 전문 봇 도구와 채널 질문의 실시간 후보가 같은 함수를 쓴다)
 > - 봇 발언은 안 싣는다(원칙 1)
 > - 출처는 Slack 메시지 링크로 붙고, 답변에 `[실시간]` 으로 구분해 보인다(원칙 2)
 > - 실시간으로 읽은 것을 **아카이브에 쓰지 않는다.** 수집은 마스터 몫이다

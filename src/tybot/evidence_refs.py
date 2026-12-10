@@ -236,6 +236,14 @@ def ref_from_hit(hit, root: Path | str) -> EvidenceRef | None:
     line = getattr(hit, "line", None)
     if doc is None or line is None:
         return None
+    if getattr(hit, "is_live", False):
+        # 실시간 대화(B-108). 아카이브 줄이 아니므로 문서 좌표를 만들지 않는다 —
+        # 다음 요청은 메시지 좌표를 현재 권한으로 다시 가져온다.
+        return live_ref(
+            str(getattr(doc, "workspace", "") or ""),
+            str(getattr(doc, "channel_id", "") or ""),
+            str(getattr(line, "message_ts", "") or ""),
+        )
     if getattr(hit, "revision_id", ""):
         # PDF 쪽 전사(B-80). 줄 지문도 남기지 않는다 — 좌표만.
         return vision_ref(
@@ -277,12 +285,12 @@ def ref_from_hit(hit, root: Path | str) -> EvidenceRef | None:
 def refs_from_hits(hits, root: Path | str, *, limit: int = MAX_REFS) -> list[EvidenceRef]:
     """검색 결과 -> 참조 목록. 중복은 합치고 상한을 건다."""
     out: list[EvidenceRef] = []
-    seen: set[tuple[str, str, int, str]] = set()
+    seen: set[tuple[str, str, int, str, str]] = set()
     for hit in hits or ():
         ref = ref_from_hit(hit, root)
         if ref is None:
             continue
-        key = (ref.workspace, ref.document_path, ref.line_no, ref.revision_id)
+        key = (ref.workspace, ref.document_path, ref.line_no, ref.revision_id, ref.message_ts)
         if key in seen:
             continue
         seen.add(key)

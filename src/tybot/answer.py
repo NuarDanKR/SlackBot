@@ -14,10 +14,11 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import ClassVar
 
 from . import document_evidence, documents, summary_guide
 from .access import RequestContext, can_access
-from .archive.store import ArchiveStore, SearchHit, note_summary_scan
+from .archive.store import ArchiveStore, RawLine, SearchHit, note_summary_scan
 from .attachment_review import find_sendable, status_line
 from .channels import source_label
 from .evidence_refs import MAX_REFS, live_ref, ref_from_hit, refs_from_hits
@@ -257,7 +258,8 @@ def _response_cache_scope(
     base = Path(root)
     for hit in hits or ():
         ref = ref_from_hit(hit, base)
-        if ref is None:
+        # 실시간 대화(B-108)는 문서 경로가 없다 — `root / ""` 는 디렉터리라 stat 이 성공한다.
+        if ref is None or getattr(hit, "is_live", False) or not ref.document_path:
             return None
         try:
             stat = (base / ref.document_path).stat()
@@ -1254,6 +1256,70 @@ def _attachment_status_block(attachments, *, asked: bool = False) -> str:
     return "*관련 파일 상태*\n" + "\n".join(lines)
 
 
+#: 채널 질문에서 근거 후보로 더하는 실시간 대화 상한과, 그 후보를 고르려고 읽는 최근 메시지 수.
+LIVE_CANDIDATES_MAX = 8
+LIVE_FETCH_LIMIT = 50
+LIVE_MARK = "[실시간]"
+
+
+@dataclass(frozen=True)
+class LiveHit(SearchHit):
+    """아직 아카이브에 없는 채널 대화 한 건(B-108). 근거 후보로만 쓴다.
+
+    - 출처는 **Slack 메시지 링크**다. 아카이브 문서로 붙이면 그 문서에 없는 내용이 된다(원칙 2)
+    - 좌표는 메시지 좌표(`live_ref`)다. 다음 요청은 현재 권한으로 다시 가져온다
+    - 아카이브에 쓰지 않는다. 수집은 마스터(수집기) 몫이다
+    """
+
+    permalink: str = ""
+    is_live: ClassVar[bool] = True
+
+    def citation(self, *, with_workspace: bool = False) -> str:
+        tail = f" ({self.doc.workspace})" if with_workspace else ""
+        if self.permalink:
+            return f"🔴실시간 <{self.permalink}|Slack 원문>{tail}"
+        return f"🔴실시간 {source_label(self.doc.channel)}{tail}"
+
+
+def _live_candidates(doc, messages, query: str, *, limit: int = LIVE_CANDIDATES_MAX) -> list:
+    """질문 낱말이 걸린 실시간 대화만 근거 후보로. **프롬프트에 통째로 넣지 않는다.**
+
+    - 이미 아카이브에 들어간 메시지(같은 `message_ts`)는 뺀다 — 같은 말이 두 번 근거가 된다
+    - 메시지 좌표가 없는 것(Canvas 등)은 뺀다. 다시 열 수 없는 근거는 남기지 않는다
+    - 본문은 아카이브와 같은 마스커를 거친다. 실시간 대화는 수집 단계의 마스킹을 안 거쳤다
+    - 최신부터 `limit` 건
+    """
+    from . import search_index
+    from .sensitive_mask import mask_sensitive
+
+    tokens = search_index.tokens_of(query or "")
+    if doc is None or not tokens:
+        return []
+    archived = {ln.message_ts for ln in getattr(doc, "raw_lines", ()) if ln.message_ts}
+    out: list[LiveHit] = []
+    for message in reversed(list(messages or ())):
+        ts = str(message.get("message_ts") or "")
+        if not ts or ts in archived or message.get("is_bot"):
+            continue
+        speaker = str(message.get("speaker") or "?")
+        text = str(message.get("text") or "")
+        if not search_index.score_line(tokens, "", speaker, text):
+            continue
+        line = RawLine(
+            ts=str(message.get("ts") or ""),
+            speaker=speaker,
+            text=f"{LIVE_MARK} {mask_sensitive(text).text}",
+            lineno=0,
+            source_path=None,
+            message_ts=ts,
+        )
+        out.append(LiveHit(doc=doc, line=line, score=0, permalink=str(message.get("permalink") or "")))
+        if len(out) >= limit:
+            break
+    out.reverse()  # 읽는 순서는 시간 순
+    return out
+
+
 def _evidence_block(hits: list[SearchHit]) -> str:
     return "\n".join(
         f"[{h.line.ts}] ({h.doc.channel}) {h.line.speaker}: {h.line.text}" for h in hits
@@ -1422,9 +1488,13 @@ class AnswerEngine:
         planner_model: str = "",
         summary_engine: str = "specialist",
         summary_model: str = "",
+        live_reader=None,
     ) -> None:
         self._store = store
         self._router = router
+        # B-108 — `(ctx, limit) -> (채널 문서, 사람 발언 목록)`. 호출부가
+        # `specialist_tools.live_channel_messages` 로 만든다(권한·봇 발언 제외는 거기서).
+        self._live_reader = live_reader
         # 전문가 훅. `(question, ctx, evidence) -> SpecialistAnswer | None`.
         #
         # **엔진은 전문가를 모른다.** 라우팅·DB·계약은 호출부(`slack/pilot.py`)가
@@ -1689,6 +1759,24 @@ class AnswerEngine:
             logger.warning("전문 봇 훅 실패: %s", exc)
             return _Outcome("unavailable", error_code="hook-error")
         return _Outcome.read(raw)
+
+    def _with_live(self, query: str, hits: list, ctx) -> list:
+        """채널 질문이면 아직 아카이브에 없는 그 채널 대화를 근거 후보로 더한다(B-108).
+
+        아카이브 근거가 먼저고 실시간은 뒤에 붙는다. 실패하면 아카이브만으로 답한다 —
+        실시간 조회 장애가 답변 장애가 되면 안 된다. DM 질문에는 붙이지 않는다(채널이 없다).
+        """
+        if self._live_reader is None or not getattr(ctx, "in_channel", False):
+            return hits
+        try:
+            doc, messages = self._live_reader(ctx, LIVE_FETCH_LIMIT)
+        except Exception:
+            logger.warning("실시간 후보 조회 실패 ws=%s", getattr(ctx, "workspace", ""), exc_info=True)
+            return hits
+        live = _live_candidates(doc, messages, query)
+        if live:
+            logger.info("실시간 후보 ws=%s ch=%s n=%d", ctx.workspace, ctx.channel_id, len(live))
+        return [*hits, *live]
 
     def _specialist_no_hits(self, outcome, q: str, ctx, *, terms=None, task=None) -> Answer:
         """마스터도 전문 봇도 근거를 못 찾았다.
@@ -2915,6 +3003,7 @@ class AnswerEngine:
             # 검색을 끄지는 않는다. 「이 목록이 슬랙 어디 있나」 같은 질문은
             # 첨부만으로 답할 수 없다.
             hits = self._with_seed(extra_hits, hits)
+            hits = self._with_live(query, hits, ctx)
 
         if not hits and scoped:
             return Answer(

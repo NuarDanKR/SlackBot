@@ -5053,6 +5053,8 @@ class WorkspaceBot:
             is_bot = bool(message.get("bot_id")) or message.get("subtype") == "bot_message"
             out.append({
                 "ts": _kst_stamp(ts),
+                # 메시지 좌표. 실시간 근거를 다음 요청에서 현재 권한으로 다시 열 때 쓴다.
+                "message_ts": ts,
                 "speaker": self._user_name(self.app.client, str(message.get("user") or "")),
                 "text": str(message.get("text") or ""),
                 "is_bot": is_bot,
@@ -5585,8 +5587,18 @@ def build_bots() -> list[WorkspaceBot]:
         bot = live_bots.get(workspace)
         return bot.recent_messages(channel_id, limit) if bot else []
 
+    def live_reader(ctx, limit: int):
+        """채널 질문의 실시간 후보(B-108). 권한·봇 발언 제외는 `live_channel_messages` 가 한다."""
+        from ..specialist_tools import live_channel_messages
+
+        bound = _bind_request_live_fetch(ctx, live_fetch)
+        return live_channel_messages(
+            store, ctx, bound, ctx.channel_id or ctx.channel, limit
+        )
+
     engine = AnswerEngine(
         store, router,
+        live_reader=live_reader,
         specialist=specialist_hook(
             router,
             store=store,
