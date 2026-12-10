@@ -67,12 +67,25 @@ def test_unwired_fields_cannot_be_rolled_out(path, value, field):
     assert field in caught.value.detail
 
 
-def test_a_new_bot_key_saves_but_cannot_roll_out():
+def test_a_new_bot_key_cannot_roll_out_tybot_only_fields():
+    """B-105 P0-2: 새 key 는 공유 런타임 profile 봇이 될 수 있지만, TYBot 몫의 칸
+    (워크스페이스 연결·운영 소유자)을 그대로 베낀 판은 적용할 수 없다."""
     raw = _tybot(key="legal", display_name="법무")
     bot_profile.validate(raw)  # 저장은 된다
     with pytest.raises(BotProfileError) as caught:
         store.check_runtime_fit(raw)
+    assert caught.value.code == "runtime-field-fixed"
+    assert "slack_connection" in caught.value.detail
+    assert "capabilities.operational" in caught.value.detail
+
+
+@pytest.mark.parametrize("key", sorted(store.RESERVED_KEYS))
+def test_another_runtimes_key_is_never_a_profile_bot(key):
+    raw = _tybot(key=key, display_name="x", slack_connection="bot_connection")
+    with pytest.raises(BotProfileError) as caught:
+        store.check_runtime_fit(raw)
     assert caught.value.code == "runtime-unsupported"
+    assert store.runtime_supported(key) is False
 
 
 def test_the_runtime_overlay_ignores_hand_edited_unwired_fields():

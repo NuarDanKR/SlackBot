@@ -18,8 +18,26 @@ DB 값이 그것을 바꾼다고 적어 두고 실제로는 무시하면, 화면
 그래서 **실제로 배선된 칸만** 바꿀 수 있게 한다(`RUNTIME_MUTABLE`). 나머지 칸이 기본
 profile 과 다르면 적용을 거절한다(`runtime-field-fixed`). 배선이 늘면 이 목록이 는다.
 
-런타임이 만드는 봇은 `RUNTIME_BOTS` 뿐이다. 다른 key 는 초안까지만 저장된다
-(`runtime-unsupported`) — 새 봇을 공유 런타임에 올리는 일은 B-105 다음 단계다.
+위 규칙은 **코드에 기본 profile 이 있는 봇**(`RUNTIME_BOTS` = tybot·vipbot) 의 것이다.
+
+## 새 봇 — 기본 profile 이 없는 공유 런타임 봇 (B-105 P0-2, 2026-12-10)
+
+tybot·vipbot 이 아닌 key 는 **적용된 DB 판이 곧 profile** 이다(되돌아갈 코드 기본값이 없다).
+공유 런타임(`slack/pilot.build_bots` → `profile_bots`)이 기동 때 그 판을 읽어 같은 프로세스·
+같은 `ArchiveStore`·같은 LLM gateway 비용 장부 위에 `WorkspaceBot` 변형으로 만든다.
+그래서 런타임이 **배선한 칸만** 고를 수 있다(`check_generic_fit`):
+
+- 바꿀 수 있는 것: 표시 이름·모델 세 칸·근거 정책(기존 둘 중 하나)·프롬프트 묶음·전달·
+  capability(`operational` 제외)·hook·`summary_engine=internal`
+- 고정: `slack_connection=bot_connection`(워크스페이스 연결은 TYBot 몫), `summary_engine`
+  은 `internal` 만(Hermes 요약은 퇴역), `report_perspective=none`(보고는 보고 잡 몫),
+  `cost.daily_limit_usd` 없음(상한은 공유 gateway 의 것 — 봇별 장부를 따로 두지 않는다),
+  `operational` 없음(운영 소유자는 워크스페이스당 TYBot 하나)
+- 다른 런타임의 카탈로그 key(`RESERVED_KEYS`)는 profile 봇이 될 수 없다 — 같은 Slack 앱
+  연결을 두 프로세스가 열게 된다
+
+판 0(되돌리기)·판 없음 = **만들지 않는다**. 만들지 못하면 그 봇만 빠지고 TYBot 기동은
+계속된다 — 사유는 `bot_profile_runtime.load_error` 의 고정 낱말(`RUNTIME_FAILURE_CODES`).
 
 ## 옛 `specialist` 판은 조용히 덮지 않는다 (B-106 P0-1, 2026-12-10)
 
@@ -57,8 +75,24 @@ ROLLOUT_TABLE = "bot_profile_rollout"
 ROLLOUT_AUDIT_TABLE = "bot_profile_rollout_audit"
 RUNTIME_TABLE = "bot_profile_runtime"
 
-#: 공유 런타임이 실제로 만드는 봇.
+#: 코드에 기본 profile 이 있는 봇(판 0 = 코드 기본값으로 돈다).
 RUNTIME_BOTS = frozenset({"tybot", "vipbot"})
+
+#: 공유 런타임 profile 봇이 될 수 없는 key. 다른 런타임이 같은 key 로 Slack 앱 연결
+#: (`bot_connection.bot_key`)을 쓴다 — profile 봇으로 만들면 같은 앱 토큰으로 Socket Mode
+#: 가 두 번 열려 이벤트가 갈린다. 카탈로그 확인(`profile_bots`)이 한 번 더 막는다.
+RESERVED_KEYS = frozenset({"master", "archiver", "hermes", "rhwp"})
+
+#: 새 profile 봇에서 런타임이 받지 않는 값 → 고정해야 하는 값.
+GENERIC_FIXED = {
+    "slack_connection": "bot_connection",
+    "summary_engine": "internal",
+    "report_perspective": "none",
+    "cost.daily_limit_usd": None,
+}
+
+#: 새 profile 봇이 가질 수 없는 capability.
+GENERIC_DENIED_CAPABILITIES = frozenset({"operational"})
 
 #: 런타임이 DB 판에서 실제로 받는 칸(점 경로). 여기 없는 칸은 기본 profile 과 같아야 한다.
 RUNTIME_MUTABLE = ("summary_engine", "models.summary")
@@ -73,6 +107,33 @@ LEGACY_SPECIALIST_ROLLOUT = "legacy_specialist_rollout"
 
 #: 화면이 라벨을 붙이는 경고 낱말. 거절 코드(`ERROR_CODES`)와 따로 둔다 — 거절이 아니다.
 WARNING_CODES = frozenset({LEGACY_SPECIALIST_ROLLOUT})
+
+# 새 profile 봇을 **만들지 못한** 사유(B-105 P0-2). `bot_profile_runtime.load_error` 에 적는다.
+#: 검증된·켜진 `bot_connection` 이 한 곳도 없다(또는 관리 워크스페이스 밖뿐이다).
+CONNECTION_MISSING = "connection-missing"
+#: 연결은 있는데 TYBot·VIPBot·다른 profile 봇과 같은 토큰이다. 그 워크스페이스는 뺀다.
+CONNECTION_DUPLICATE = "connection-duplicate"
+#: 연결 목록이나 토큰을 읽지 못했다(DB·복호화).
+CONNECTION_UNAVAILABLE = "connection-unavailable"
+#: `bot_catalog` 에 공유 런타임 봇(orchestrator·Slack 연결 가능·active)으로 없다.
+CATALOG_NOT_SHARED_RUNTIME = "catalog-not-shared-runtime"
+#: `evidence_policy=vip_access` 인데 `bot_access.BOTS` 에 key 가 없다 — 권한 판정이 늘 거절.
+EVIDENCE_POLICY_UNREGISTERED = "evidence-policy-unregistered"
+#: 그 밖의 구성 실패(예외 종류는 로그에만).
+RUNTIME_BUILD_FAILED = "runtime-build-failed"
+
+#: 「profile 은 읽었지만 봇을 만들지 못함」 낱말. 연결 계열은 화면이 「연결 없음」 으로 묶는다.
+RUNTIME_FAILURE_CODES = frozenset(
+    {
+        CONNECTION_MISSING,
+        CONNECTION_DUPLICATE,
+        CONNECTION_UNAVAILABLE,
+        CATALOG_NOT_SHARED_RUNTIME,
+        EVIDENCE_POLICY_UNREGISTERED,
+        RUNTIME_BUILD_FAILED,
+    }
+)
+CONNECTION_CODES = frozenset({CONNECTION_MISSING, CONNECTION_DUPLICATE, CONNECTION_UNAVAILABLE})
 
 #: 마이그레이션 CLI 가 남기는 실행자·사유(감사 기록). 사람이 실행해도 같은 값이 남는다 —
 #: 누가 쳤는지는 `--actor` 로 덮어쓴다.
@@ -140,7 +201,9 @@ def check_runtime_fit(raw: Mapping) -> BotProfile:
     """
     profile = bot_profile.validate(raw)
     if profile.key not in RUNTIME_BOTS:
-        raise BotProfileError("runtime-unsupported", profile.key)
+        if profile.key in RESERVED_KEYS:
+            raise BotProfileError("runtime-unsupported", profile.key)
+        return check_generic_fit(raw)
     got = _normalized(raw)
     base = _normalized(_builtin_raw(profile.key))
     fixed = sorted(
@@ -151,6 +214,41 @@ def check_runtime_fit(raw: Mapping) -> BotProfile:
     if fixed:
         raise BotProfileError("runtime-field-fixed", ", ".join(fixed))
     return profile
+
+
+def runtime_supported(key: str) -> bool:
+    """이 key 의 판을 공유 런타임에 **적용할 수 있나**(값 검사 전, key 만 본다)."""
+    if key in RUNTIME_BOTS:
+        return True
+    return bool(bot_profile.KEY_RE.fullmatch(str(key or ""))) and key not in RESERVED_KEYS
+
+
+def check_generic_fit(raw: Mapping) -> BotProfile:
+    """기본 profile 이 없는 새 봇의 판을 런타임이 **그대로** 받을 수 있나(B-105 P0-2).
+
+    배선되지 않은 칸이 고정값과 다르면 `runtime-field-fixed` — 화면에 「적용됨」 인데
+    봇은 그 값을 무시하는 상태를 만들지 않는다. 근거 정책은 기존 둘 중 하나만
+    (`bot_profile.EVIDENCE_POLICIES`) — 새 정책은 없다.
+    """
+    profile = bot_profile.validate(raw)
+    if profile.key in RUNTIME_BOTS or profile.key in RESERVED_KEYS:
+        raise BotProfileError("runtime-unsupported", profile.key)
+    got = _normalized(raw)
+    fixed = sorted(name for name, value in GENERIC_FIXED.items() if got[name] != value)
+    denied = sorted(profile.capabilities & GENERIC_DENIED_CAPABILITIES)
+    fixed += [f"capabilities.{name}" for name in denied]
+    if fixed:
+        raise BotProfileError("runtime-field-fixed", ", ".join(fixed))
+    return profile
+
+
+def generic_fit_rules() -> dict:
+    """화면이 새 봇 판을 그리기 전에 읽는 고정 칸. 화면은 목록을 따로 들지 않는다."""
+    return {
+        "fixed": dict(GENERIC_FIXED),
+        "deniedCapabilities": sorted(GENERIC_DENIED_CAPABILITIES),
+        "reservedKeys": sorted(RUNTIME_BOTS | RESERVED_KEYS),
+    }
 
 
 def effective_raw(key: str, body: Mapping | None) -> dict:
@@ -190,8 +288,11 @@ def catalog(models: frozenset[str] | None = None) -> dict:
         "cost_pools": list(bot_profile.COST_POOLS),
         "runtime_bots": sorted(RUNTIME_BOTS),
         "runtime_mutable": list(RUNTIME_MUTABLE),
+        # B-105 P0-2: 기본 profile 이 없는 새 봇의 고정 칸.
+        "generic_runtime": generic_fit_rules(),
         "error_codes": sorted(ERROR_CODES),
         "warning_codes": sorted(WARNING_CODES),
+        "runtime_failure_codes": sorted(RUNTIME_FAILURE_CODES),
     }
 
 
@@ -212,6 +313,7 @@ ERROR_CODES = frozenset(
         "key-mismatch",
         "revision-missing",
     }
+    | RUNTIME_FAILURE_CODES
 )
 
 
@@ -348,7 +450,7 @@ def set_active(
     """
     if action not in ("rollout", "rollback"):
         raise ValueError(action)
-    if key not in RUNTIME_BOTS:
+    if not runtime_supported(key):
         raise BotProfileError("runtime-unsupported", key)
     actor, note = _actor(actor), _reason(reason)
     target = int(revision)
@@ -442,7 +544,9 @@ def state(conn=None) -> dict[str, dict]:
 
 @dataclass(frozen=True)
 class Loaded:
-    profile: BotProfile
+    #: 런타임이 쓸 profile. 기본 profile 이 있는 봇은 늘 있다. 새 profile 봇은 적용 판이
+    #: 없거나(판 0) 읽지 못하면 `None` — 만들지 않는다.
+    profile: BotProfile | None
     revision: int
     ok: bool
     error: str = ""
@@ -532,6 +636,50 @@ def load(key: str, *, read=None, record=None) -> Loaded:
     except Exception as exc:  # noqa: BLE001 - 기록 실패가 기동을 막지 않는다
         log.warning("profile 로드 기록 실패 key=%s: %s", key, type(exc).__name__)
     return loaded
+
+
+def resolve_generic(key: str, *, read=None) -> Loaded:
+    """기본 profile 이 없는 새 봇(B-105 P0-2). 적용 판이 곧 profile 이다. 기록하지 않는다.
+
+    판 0·판 없음은 실패가 아니라 「만들지 않음」(`profile=None`, `ok=True`). 읽지 못하거나
+    검증·적용 검사를 못 통과하면 `profile=None`, `ok=False` + 고정 낱말 — 되돌아갈
+    기본값이 없으니 **그 봇만** 뜨지 않는다.
+    """
+    read = read or _read_active
+    # 읽은 판 번호는 실패에도 남긴다 — 화면이 「적용 판을 읽었지만 거절됨」 과 「재시작 대기」
+    # 를 가를 수 있게(`loaded_revision == active_revision` + 실패 코드).
+    revision = 0
+    try:
+        if not runtime_supported(key):
+            raise BotProfileError("runtime-unsupported", key)
+        revision, body = read(key)
+        if body is None:
+            return Loaded(None, 0, True)
+        profile = check_generic_fit(body)
+        if profile.key != key:
+            raise BotProfileError("key-mismatch", f"{profile.key} != {key}")
+        return Loaded(profile, revision, True)
+    except StoreUnavailable as exc:
+        ok = exc.reason in (TABLE_MISSING, DB_UNCONFIGURED)
+        return Loaded(None, 0, ok, "" if ok else exc.reason)
+    except BotProfileError as exc:
+        return Loaded(None, revision, False, exc.code)
+    except Exception as exc:  # noqa: BLE001 - 한 봇의 실패가 기동을 막지 않는다
+        log.warning("profile 로드 실패 key=%s: %s", key, type(exc).__name__)
+        return Loaded(None, 0, False, DB_UNAVAILABLE)
+
+
+def profile_bot_keys(conn=None) -> list[str]:
+    """공유 런타임이 기동 때 살펴볼 새 profile 봇 key(기본 profile 봇 제외).
+
+    적용 표에 있는 key 와, 지난 기동에서 런타임 기록을 남긴 key 다 — 판 0 으로 되돌린
+    봇도 들어와야 「지금은 만들지 않음」 으로 기록을 고칠 수 있다(옛 「생성됨」 이 남지 않게).
+    """
+    with _Conn(conn) as c:
+        rows = c.execute(
+            f"SELECT bot_key FROM {ROLLOUT_TABLE} UNION SELECT bot_key FROM {RUNTIME_TABLE}"
+        ).fetchall()
+    return sorted({str(r["bot_key"]) for r in rows} - RUNTIME_BOTS)
 
 
 def current(key: str, *, read=None) -> Loaded:
@@ -709,9 +857,13 @@ def _main(argv=None) -> int:
 
 
 __all__ = [
+    "CONNECTION_CODES",
     "ERROR_CODES",
+    "GENERIC_FIXED",
     "LEGACY_SPECIALIST_ROLLOUT",
+    "RESERVED_KEYS",
     "RUNTIME_BOTS",
+    "RUNTIME_FAILURE_CODES",
     "RUNTIME_MUTABLE",
     "WARNING_CODES",
     "Loaded",
@@ -719,15 +871,20 @@ __all__ = [
     "StoreConflict",
     "StoreUnavailable",
     "catalog",
+    "check_generic_fit",
     "check_runtime_fit",
     "current",
     "effective_raw",
+    "generic_fit_rules",
     "load",
     "loaded",
     "migrate_internal",
+    "profile_bot_keys",
     "resolve",
+    "resolve_generic",
     "revisions",
     "rollout_history",
+    "runtime_supported",
     "save_draft",
     "set_active",
     "state",

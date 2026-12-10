@@ -429,6 +429,27 @@ class Router:
             response_cache_max_entries=self._response_cache_max,
         )
 
+    def with_default_model(self, model: str) -> Router:
+        """Same gateway, another default model (B-105 shared-runtime profile bots).
+
+        Providers, registry, fallback list and the **cost guard object** (daily cap,
+        workspace caps, persisted spend, `on_spend` ledger) are shared — a profile bot
+        spends from the same books as the bot that owns this router. Only the model
+        used when a call names none differs. Unknown models are refused here, not at
+        the first question.
+        """
+        if model not in self._registry:
+            raise UnknownModel(f"등록되지 않은 모델: {model}")
+        return Router(
+            providers=self._providers,
+            registry=self._registry,
+            cost_guard=self._cost,
+            default_model=model,
+            fallback_models=self._fallback_models,
+            response_cache_ttl_seconds=self._response_cache_ttl,
+            response_cache_max_entries=self._response_cache_max,
+        )
+
     def resolve(self, model: str | None, sensitivity: Sensitivity) -> ModelSpec:
         """모델 선택 + 민감도 검증. 부적합하면 예외."""
         name = model or self._default_model

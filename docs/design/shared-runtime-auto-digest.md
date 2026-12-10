@@ -47,6 +47,22 @@ _2026-12-08 · Claude · 상태: 설계 조사 끝, 구현 전 오너 확인 대
   `deploy/*.service`·`*.timer` 허용 목록, `SocketModeHandler(` 호출 위치 허용 목록,
   `runtime_kind="independent"` 신규 등록 거절. 허용 목록 변경은 BACKLOG 결정 번호를 주석으로 요구
 
+**구현(2026-12-10, P0-2) — 새 봇도 공유 런타임에서.** tybot·vipbot 이 아닌 key 는 적용된 DB 판이
+곧 profile 이다(코드 기본값 없음 → 판 0 = 만들지 않음). `build_bots` 가 TYBot·VIPBot 다음에
+`profile_bots.build_profile_bots` 를 불러 같은 `ArchiveStore`·TYBot 라우터의 `with_default_model`
+보기(같은 `CostGuard` — 일 상한·워크스페이스 상한·`on_spend` 원장)·같은 `AnswerQuota`·공통
+`specialist_hook` 위에 `WorkspaceBot` 을 만든다. 런타임이 받는 칸만 고를 수 있다
+(`bot_profile_store.check_generic_fit`): 고정 `slack_connection=bot_connection`·`summary_engine=internal`·
+`report_perspective=none`·`cost.daily_limit_usd` 없음·`operational` 없음, 다른 런타임 key
+(`master`·`archiver`·`hermes`·`rhwp`) 금지. 근거 정책은 기존 둘 중 하나 — `requester_acl`(TYBot 판정,
+그 워크스페이스 TYBot 의 교차 열람·root 설정 복사) · `vip_access`(`vip_access.authorize(bot=key)`,
+`bot_access.BOTS` 등록 필수). 카탈로그 행(orchestrator·slack_connectable·active, 콘솔
+`POST /api/bot-profiles/{key}/catalog`)과 검증된 `bot_connection` 이 있어야 하고, TYBot·VIPBot·다른
+profile 봇과 같은 토큰은 거절한다. 실패는 그 봇만 — `bot_profile_runtime.load_error` 에
+`connection-missing`·`connection-duplicate`·`connection-unavailable`·`catalog-not-shared-runtime`·
+`evidence-policy-unregistered`·`runtime-build-failed`(또는 검증 코드). QA 기록은 `<QA_LOG_DIR>/bots/<key>`.
+콘솔 목록의 `runtime` 칸이 `created`·`no_connection`·`failed`·`pending_restart`·`not_created` 를 보인다.
+
 ## B. Hermes 호출 폐지
 
 **영향.** `specialist_hook`(`pilot.py:5339-5426`), Hermes 등록·route 행(`specialist_bot`,

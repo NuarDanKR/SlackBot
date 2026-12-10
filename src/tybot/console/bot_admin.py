@@ -718,6 +718,71 @@ def register_bot(
     return bot_detail(key, store)
 
 
+def register_profile_bot(
+    key: str,
+    *,
+    display_name: str,
+    actor: Actor,
+    owner_team: str = "",
+    repo: BotRepo | None = None,
+) -> dict:
+    """공유 런타임 profile 봇을 카탈로그에 올린다(B-105 P0-2). **켜지 않는다.**
+
+    profile 봇은 Slack 앱으로 직접 붙는 orchestrator 다(`slack_connectable`). 카탈로그 행이
+    있어야 `save_slack_connection` → `verify_connection` 으로 `bot_connection` 을 만들 수 있고,
+    런타임은 이 행이 orchestrator·active 일 때만 봇을 만든다. 독립 실행 등록
+    (`register_bot`) 과 달리 저장소·개발자·실행 형태가 없다 — 봇은 코드가 아니라 profile 이다.
+
+    이미 같은 모양으로 있으면 그대로 돌려준다(멱등). 다른 종류의 같은 key 는 거절한다.
+    """
+    from .. import bot_profile_store
+
+    key = str(key or "").strip().lower()
+    if not BOT_KEY_RE.fullmatch(key):
+        raise BotAdminRefused(
+            "봇 키는 영문 소문자로 시작하고 영문 소문자·숫자·하이픈만 쓸 수 있습니다(2~32자)."
+        )
+    if key in bot_profile_store.RUNTIME_BOTS or not bot_profile_store.runtime_supported(key):
+        raise BotAdminRefused(f"공유 런타임 profile 봇으로 쓸 수 없는 키입니다: {key}")
+    name = str(display_name or "").strip()
+    if not name or len(name) > MAX_DISPLAY_NAME:
+        raise BotAdminRefused(f"표시 이름은 1~{MAX_DISPLAY_NAME}자로 적어 주세요.")
+    owner_team = str(owner_team or "").strip()
+    if len(owner_team) > MAX_OWNER_TEAM:
+        raise BotAdminRefused(f"담당 팀은 {MAX_OWNER_TEAM}자 이하로 적어 주세요.")
+
+    store = repo or default_repo()
+    with store.transaction() as tx:
+        existing = next((row for row in tx.catalog() if str(row["key"]) == key), None)
+        if existing is not None:
+            same = (
+                str(existing.get("category") or "") == "orchestrator"
+                and existing.get("slack_connectable") is True
+                and not existing.get("internally_invokable")
+            )
+            if not same:
+                raise BotAdminRefused(f"이미 다른 종류로 있는 봇 키입니다: {key}")
+            return bot_detail(key, store)
+        tx.add_catalog(
+            {
+                "key": key,
+                "display_name": name,
+                "category": "orchestrator",
+                "owner_team": owner_team,
+                "slack_connectable": True,
+                "internally_invokable": False,
+            }
+        )
+        tx.add_audit({
+            "actor": actor.name, "subject": SUBJECT_REGISTRATION, "workspace": "",
+            "field": f"bot.{key}.registration",
+            "old_value": "",
+            "new_value": "shared_profile",
+            "reason": actor.reason,
+        })
+    return bot_detail(key, store)
+
+
 # ---------------------------------------------------------------------------
 # 쓰기 — Master 내부 호출 라우트
 # ---------------------------------------------------------------------------

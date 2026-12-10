@@ -5509,14 +5509,24 @@ def specialist_hook(
 
 
 def _require_distinct_runtime_tokens(
-    configs: list[WorkspaceConfig], *, bot_token: str, app_token: str
+    configs: list[WorkspaceConfig],
+    *,
+    bot_token: str,
+    app_token: str,
+    bot: str = "VIPBot",
 ) -> None:
-    """Refuse a second Socket Mode session for credentials already in use."""
+    """Refuse a second Socket Mode session for credentials already in use.
+
+    ``configs`` is every connection this process will open before this one —
+    TYBot first, then VIPBot, then shared-runtime profile bots (B-105 P0-2).
+    """
     if any(
         bot_token == config.bot_token or app_token == config.app_token
         for config in configs
     ):
-        raise ConfigError("VIPBot Slack credentials duplicate a TYBot connection")
+        raise ConfigError(
+            f"{bot} Slack credentials duplicate a connection already in this runtime"
+        )
 
 
 def _vip_runtime_credentials(
@@ -5735,6 +5745,8 @@ def build_bots() -> list[WorkspaceBot]:
     vip_connections = _vip_runtime_credentials(
         configs, allowed_workspaces=set(managed_labels)
     )
+    # 이 프로세스가 열 Slack 연결. 뒤에 붙는 봇은 앞의 것과 같은 토큰을 쓸 수 없다.
+    taken: list[WorkspaceConfig] = list(configs)
     if vip_connections:
         vip_bot_profile = load_bot_profile("vipbot").profile
         vip_profile = load_profile()
@@ -5780,6 +5792,43 @@ def build_bots() -> list[WorkspaceBot]:
             vip_bot.path_problems = problems
             vip_bot.workspace_labels = managed_labels
             bots.append(vip_bot)
+            taken.append(vip_cfg)
+
+    # B-105 P0-2: 기본 profile 이 없는 새 봇. 적용된 DB 판으로만 존재하고, 같은 프로세스·
+    # 같은 저장소·같은 gateway 비용 장부·같은 권한 판정기 위에 선다. 한 봇이 실패하면 그 봇만
+    # 빠지고 사유는 `bot_profile_runtime` 에 남는다.
+    from ..profile_bots import build_profile_bots
+    from ..profile_bots import qa_log_dir as profile_qa_log_dir
+
+    def profile_specialist(bot_router, model: str):
+        return specialist_hook(
+            bot_router,
+            store=store,
+            live_fetch=live_fetch,
+            external_v3_factory=external_v3_factory,
+            specialist_model=model,
+        )
+
+    for result in build_profile_bots(
+        taken=taken,
+        tybot_configs={cfg.key: cfg for cfg in configs},
+        labels=managed_labels,
+        store=store,
+        router=router,
+        make_bot=WorkspaceBot,
+        make_engine=AnswerEngine,
+        make_qa_log=lambda key: QALog(
+            profile_qa_log_dir(qa_log.root, key),
+            write_md=_truthy(os.getenv("QA_LOG_MD", "1")),
+        ),
+        specialist_factory=profile_specialist,
+        distinct=_require_distinct_runtime_tokens,
+        archive_dir=archive_dir,
+        answer_quota=answer_quota,
+        live_reader=live_reader,
+        path_problems=problems,
+    ):
+        bots.extend(result.bots)
     return bots
 
 

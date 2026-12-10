@@ -32,6 +32,8 @@ def test_allowed_vip_request_becomes_a_managed_request_context(monkeypatch) -> N
         client="client",
         workspace="tyit",
         slack_user="U1",
+        # B-105 P0-2: 판정기는 봇 key 를 받는다. VIPBot 은 기본값 그대로.
+        bot="vipbot",
     )
 
 

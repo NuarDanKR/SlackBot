@@ -43,15 +43,19 @@ class Authorization:
         )
 
 
-def authorize(conn, *, workspace: str, slack_user: str) -> Authorization:
+def authorize(conn, *, workspace: str, slack_user: str, bot: str = BOT) -> Authorization:
     """VIP 사용자와 전역 VIP 근거 채널을 함께 판정한다.
+
+    ``bot`` 은 권한 줄·근거 채널의 봇 key 다. 기본은 VIPBot 이고, 같은 정책
+    (`evidence_policy=vip_access`)을 고른 공유 런타임 profile 봇은 자기 key 를 넘긴다
+    (B-105 P0-2). ``bot_access.BOTS`` 에 없는 key 는 ``unknown_bot`` 으로 거절된다.
 
     ``bot_access.source_channels``는 DB 오류도 빈 집합으로 닫는다. 그러므로 근거를
     읽지 못한 경우 역시 ``no_sources``로 답변을 막고, 구체적인 DB 오류는 서버 로그에만
     남는다.
     """
     decision = bot_access.may_use_bot(
-        conn, bot=BOT, workspace=workspace, slack_user=slack_user
+        conn, bot=bot, workspace=workspace, slack_user=slack_user
     )
     if not decision.allowed:
         return Authorization(
@@ -63,7 +67,7 @@ def authorize(conn, *, workspace: str, slack_user: str) -> Authorization:
             grant_id=decision.grant_id,
         )
 
-    sources = bot_access.source_channels(conn, bot=BOT)
+    sources = bot_access.source_channels(conn, bot=bot)
     if not sources:
         return Authorization(
             False,
@@ -85,7 +89,7 @@ def authorize(conn, *, workspace: str, slack_user: str) -> Authorization:
 
 
 def authorize_slack(
-    *, connect, client, workspace: str, slack_user: str
+    *, connect, client, workspace: str, slack_user: str, bot: str = BOT
 ) -> Authorization:
     """Slack 요청 한 건의 사번 매핑과 VIP 판정을 같은 DB 연결에서 수행한다.
 
@@ -98,11 +102,14 @@ def authorize_slack(
             identity.ensure(
                 conn, client, workspace=workspace, slack_user=slack_user
             )
-            return authorize(conn, workspace=workspace, slack_user=slack_user)
+            return authorize(
+                conn, workspace=workspace, slack_user=slack_user, bot=bot
+            )
     except Exception as exc:  # noqa: BLE001 - 권한 인프라 실패는 거절이다
         logger.warning(
-            "[%s] VIPBot 요청 권한 확인 실패 user=%s code=%s",
+            "[%s] %s 요청 권한 확인 실패 user=%s code=%s",
             workspace,
+            bot,
             slack_user,
             exc.__class__.__name__,
         )
