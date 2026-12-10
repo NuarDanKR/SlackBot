@@ -45,6 +45,14 @@ TIMERS = {
         "default": "fixed-5m",
         "presets": {},
     },
+    "tybot-org-sync.timer": {
+        "label": "조직·인사 동기화",
+        "description": "내부망이 올린 조직·인사 스냅샷을 매시 확인해 반영합니다. 새 스냅샷이 "
+        "없으면 아무것도 하지 않습니다. 행 수 급감·순환·PII 가 보이면 반영하지 않고 직전 조직을 "
+        "유지합니다(실패로 표시). 조직장이 바뀌면 다음 보고 회차부터 새 조직장에게 갑니다.",
+        "default": "fixed-hourly",
+        "presets": {},
+    },
     "tybot-required-apps.timer": {
         "label": "필수 앱 강제 초대",
         "description": "TYBot 이 있는 채널마다 빠진 필수 앱(Archiver·rhwp·Hermes)을 TYBot 권한으로 "

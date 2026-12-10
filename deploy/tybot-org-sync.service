@@ -1,0 +1,27 @@
+[Unit]
+Description=TYBot 조직·인사 스냅샷 반영 (내부망이 inbox 에 올린 것만)
+Documentation=file:///opt/tybot/docs/deploy/infra-request-snapshot-push.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tybot
+Group=tybot
+WorkingDirectory=/opt/tybot
+Environment=TYBOT_ENV_FILE=/etc/tybot/tybot.env
+# Oracle 에 접속하지 않는다. inbox 에 새 스냅샷이 없으면 아무것도 하지 않고 끝난다.
+# 의심스러운 스냅샷(체크섬·행 수 급감·순환·PII)은 반영하지 않고 실패로 끝난다 — 직전 조직이 유지된다.
+ExecStart=/opt/tybot/.venv/bin/python -m tybot.orgsync
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tybot-org-sync
+TimeoutStartSec=900
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/tybot
+
+[Install]
+WantedBy=multi-user.target

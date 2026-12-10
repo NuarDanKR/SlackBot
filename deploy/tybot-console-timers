@@ -14,6 +14,7 @@ UNITS=(
   tybot-schedule-dm.timer
   tybot-index.timer
   tybot-org-report.timer
+  tybot-org-sync.timer
   tybot-required-apps.timer
   tybot-schedule-reconcile.timer
   tybot-schedule-sync.timer

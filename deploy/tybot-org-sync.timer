@@ -1,0 +1,10 @@
+[Unit]
+Description=TYBot 조직·인사 스냅샷 반영 주기 실행 — 조직장 변경이 다음 보고 회차 전에 들어오게
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

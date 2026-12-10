@@ -1655,6 +1655,7 @@ digest revision 당 1회 생성, 전달은 `org_report_delivery`(채널별 독�
 조직 이름 출처를 단다. 같은 기간을 이미 받은 사람에게는 다시 넣지 않는다. 콘솔(전체 관리자만)
 `GET/PUT /api/org-reports/policy[/{kind}]` · `GET /api/org-reports`(수량만) · `GET /api/org-reports/targets`.
 **「본사」 판정(2026-12-09 오너 결정):** `kind IN (team, hq)` 이면서 `company_code = 'TY'` 만. 계열사·SPC 조직은 대상도, 하위 범위도 아니다(`orgsearch.OWN_COMPANY_CODE` 공유).
+**조직 동기화 타이머(2026-12-10).** `tybot-org-sync`(매시, `python -m tybot.orgsync`) — 내부망이 inbox 에 올린 조직·인사 스냅샷을 반영한다. 새 스냅샷이 없으면 아무것도 안 하고, 의심스러운 스냅샷은 반영하지 않아 직전 조직이 유지된다(실패로 표시). 콘솔 배치 화면에서 켜고 끈다. 조직장 변경이 다음 보고 회차에 반영된다 — 스냅샷이 실제로 올라오는지는 내부망 push 설정(`docs/deploy/infra-request-snapshot-push.md`)에 달렸다.
 관점 profile(CEO·CFO)·이메일·콘솔 재전송은 다음.
 
 ## B-101

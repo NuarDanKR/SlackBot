@@ -16,6 +16,7 @@ def _helper_output() -> str:
             "tybot-collect.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-embedding-index.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-org-report.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
+            "tybot-org-sync.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-required-apps.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-schedule-dm.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-schedule-sync.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
@@ -35,7 +36,7 @@ def test_timer_snapshot_reports_real_systemd_state(monkeypatch):
     rows = timer_manager.snapshot()
 
     # 헬퍼는 퇴역한 실행기 타이머도 보고하지만, 콘솔 표에는 없다(B-105).
-    assert len(rows) == 9
+    assert len(rows) == 10
     assert all(row["unit"] != "tybot-bot-executor.timer" for row in rows)
     embedding = next(row for row in rows if row["unit"] == "tybot-embedding-index.timer")
     assert embedding["scheduleLabel"] == "30분마다(고정)" and embedding["scheduleEditable"] is False
@@ -82,7 +83,7 @@ def test_timer_action_uses_fixed_helper_arguments(monkeypatch):
     assert calls[0][-3:] == ["schedule", "tybot-tidy.timer", "30m"]
     assert calls[1][-1] == "list"
     # 헬퍼는 퇴역한 실행기 타이머도 보고하지만, 콘솔 표에는 없다(B-105).
-    assert len(rows) == 9
+    assert len(rows) == 10
     assert all(row["unit"] != "tybot-bot-executor.timer" for row in rows)
 
 
@@ -117,6 +118,8 @@ def test_console_timers_are_all_listed_by_root_helper_and_installed():
     timers_line = next(line for line in install.splitlines() if line.startswith("TIMERS=("))
     for unit in timer_manager.TIMERS:
         assert f"  {unit}" in helper, unit
-        assert f" {unit.removesuffix('.timer')}" in timers_line.replace("(", " ").replace(")", " "), unit
+        assert f" {unit.removesuffix('.timer')}" in timers_line.replace("(", " ").replace(
+            ")", " "
+        ), unit
         assert (root / "deploy" / unit).is_file(), unit
         assert (root / "deploy" / unit.replace(".timer", ".service")).is_file(), unit
