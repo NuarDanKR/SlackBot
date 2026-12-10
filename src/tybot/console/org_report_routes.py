@@ -8,6 +8,9 @@ CLAUDE.md 「운영 기능은 콘솔에」 — 보고 일정을 켜고 끄는 �
 - 현황은 **수량만** 보인다(조직 코드·채널 수·항목 수·전달 상태). 보고 본문·받는 사람 이름은
   나가지 않는다 — 본문은 받는 사람마다 권한으로 걸러 DM 으로만 간다
 - 조직 보고는 전 워크스페이스를 가로지르므로 조회도 전체 관리자만이다
+- 재전송은 **이미 만든 보고를 다시 보낼 차례로 돌리는 것**이다. 모델을 부르지 않고 본문도
+  새로 만들지 않는다. 보낼 때 받는 사람의 **그때 권한**으로 다시 거른다(`send_due`).
+  이미 받은 사람(`sent`)에게는 다시 보내지 않는다 — 같은 DM 이 두 번 간다
 """
 
 from __future__ import annotations
@@ -23,6 +26,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from .auth import ConsoleUser
 
 logger = logging.getLogger(__name__)
+
+
+#: 재전송으로 되돌릴 수 있는 전달 상태. `sent`·`queued`·`cancelled` 는 대상이 아니다.
+RESENDABLE = ("failed", "empty")
+
+
+class ResendBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class PolicyBody(BaseModel):
@@ -192,6 +205,47 @@ def build_router(
             ],
         }
 
+    @router.post("/api/org-reports/{report_id}/resend")
+    def resend(
+        report_id: str, body: ResendBody, request: Request, user: ConsoleUser = user_dependency
+    ) -> dict:
+        """실패·빈 전달을 다시 보낼 차례로 돌린다(B-109). 다음 타이머 회차(5분 안)에 나간다.
+
+        조직장 Slack 매핑을 고쳤거나 채널 멤버십이 바뀐 뒤 쓴다. 보낼 때 다시 권한으로
+        거르므로 여전히 볼 블록이 없으면 또 `empty` 가 된다.
+        """
+        _full_admin(user)
+        check_write_request(request)
+        with open_db() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM org_report WHERE id = %s", (report_id,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="없는 보고입니다.")
+            cur.execute(
+                "UPDATE org_report_delivery SET status = 'queued', attempts = 0,"
+                " next_attempt_at = now(), error_code = '', updated_at = now()"
+                " WHERE report_id = %s AND status = ANY(%s)",
+                (report_id, list(RESENDABLE)),
+            )
+            requeued = int(cur.rowcount or 0)
+            conn.commit()
+        try:
+            audit_event(
+                actor=user.email,
+                category="operations",
+                action="org_report_resend",
+                target_type="org_report",
+                target_id=report_id,
+                outcome="succeeded",
+                metadata={"requeued": requeued, "reason": body.reason[:500]},
+            )
+        except Exception:  # noqa: BLE001 - 감사 실패가 변경을 되돌리지는 못한다
+            logger.warning("조직장 보고 재전송 감사 기록 실패 report=%s", report_id)
+        return {
+            "reportId": report_id,
+            "requeued": requeued,
+            "note": "다음 보고 타이머 회차(5분 안)에 받는 사람의 현재 권한으로 다시 걸러 보냅니다.",
+        }
+
     @router.get("/api/org-reports/targets")
     def target_summary(user: ConsoleUser = user_dependency) -> dict:
         """보낼 수 있는 조직 수와 조직장 매핑 상태. 이름은 싣지 않는다."""
@@ -215,4 +269,4 @@ def build_router(
     return router
 
 
-__all__ = ["PolicyBody", "build_router"]
+__all__ = ["RESENDABLE", "PolicyBody", "ResendBody", "build_router"]

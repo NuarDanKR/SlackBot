@@ -531,3 +531,36 @@ def test_org_scope_never_crosses_into_a_subsidiary():
     assert rep.org_scope(conn, "ABB100") == {"ABB100"}
     sql, params = conn.log[0]
     assert params == ("ABB100", "TY", "TY") and sql.count("company_code = %s") == 2
+
+
+def test_resend_requeues_only_failed_and_empty_deliveries_and_is_audited(monkeypatch):
+    from tybot.console.org_report_routes import RESENDABLE, ResendBody
+
+    endpoints, conn, audits = _console(monkeypatch)
+    conn.answers["SELECT id FROM org_report WHERE id"] = [{"id": "r1"}]
+    got = endpoints[("POST", "/api/org-reports/{report_id}/resend")](
+        report_id="r1", body=ResendBody(reason="조직장 매핑 고침"), request=None, user=_admin()
+    )
+    assert got["requeued"] == 1 and got["reportId"] == "r1"
+    sql, params = next((s, p) for s, p in conn.log if s.startswith("UPDATE org_report_delivery"))
+    assert "status = 'queued', attempts = 0" in sql and params == ("r1", ["failed", "empty"])
+    assert set(RESENDABLE) == {"failed", "empty"}  # sent 는 다시 보내지 않는다
+    assert audits[0]["action"] == "org_report_resend"
+    assert audits[0]["metadata"] == {"requeued": 1, "reason": "조직장 매핑 고침"}
+
+
+def test_resend_of_an_unknown_report_is_404_and_partial_admins_are_refused(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from tybot.console.org_report_routes import ResendBody
+
+    endpoints, conn, audits = _console(monkeypatch)
+    post = endpoints[("POST", "/api/org-reports/{report_id}/resend")]
+    with pytest.raises(HTTPException) as caught:
+        post(report_id="nope", body=ResendBody(reason="r"), request=None, user=_admin())
+    assert caught.value.status_code == 404 and audits == []
+    assert not any(s.startswith("UPDATE") for s, _ in conn.log)
+    with pytest.raises(HTTPException) as caught:
+        post(report_id="r1", body=ResendBody(reason="r"), request=None, user=_admin(False))
+    assert caught.value.status_code == 403

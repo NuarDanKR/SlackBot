@@ -1656,7 +1656,8 @@ digest revision 당 1회 생성, 전달은 `org_report_delivery`(채널별 독�
 `GET/PUT /api/org-reports/policy[/{kind}]` · `GET /api/org-reports`(수량만) · `GET /api/org-reports/targets`.
 **「본사」 판정(2026-12-09 오너 결정):** `kind IN (team, hq)` 이면서 `company_code = 'TY'` 만. 계열사·SPC 조직은 대상도, 하위 범위도 아니다(`orgsearch.OWN_COMPANY_CODE` 공유).
 **조직 동기화 타이머(2026-12-10).** `tybot-org-sync`(매시, `python -m tybot.orgsync`) — 내부망이 inbox 에 올린 조직·인사 스냅샷을 반영한다. 새 스냅샷이 없으면 아무것도 안 하고, 의심스러운 스냅샷은 반영하지 않아 직전 조직이 유지된다(실패로 표시). 콘솔 배치 화면에서 켜고 끈다. 조직장 변경이 다음 보고 회차에 반영된다 — 스냅샷이 실제로 올라오는지는 내부망 push 설정(`docs/deploy/infra-request-snapshot-push.md`)에 달렸다.
-관점 profile(CEO·CFO)·이메일·콘솔 재전송은 다음.
+**콘솔 재전송(2026-12-10).** `POST /api/org-reports/{id}/resend`(전체 관리자·CSRF·사유·감사) — 그 보고의 `failed`·`empty` 전달만 `queued` 로 되돌린다(시도 0). 다음 5분 회차에 받는 사람의 **그때 권한**으로 다시 걸러 보낸다. 모델 호출 0, 본문 재생성 없음. `sent` 는 다시 보내지 않는다.
+관점 profile(CEO·CFO)은 받는 사람 정의가 필요하다(오너 확인 대기 — CEO·CFO 는 팀·본부 조직장이 아니라 지금 대상 규칙에 안 든다). 이메일은 그룹웨어 알림 호출 방식을 받은 뒤.
 
 ## B-101
 ### 비용 가드가 끈 Vision 무료 카탈로그를 콘솔에서 재검증(다시 켜기)
