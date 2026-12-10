@@ -580,6 +580,15 @@ def _euro(word: str) -> str:
     return "로" if jong in (0, 8) else "으로"
 
 
+#: 후속 질문으로 읽혔지만 **이어 볼 근거가 처음부터 없었다**(앞 문답이 안내·거절·
+#: 범위 상한 답이라 원문 좌표를 남기지 않았다). 「다시 열지 못했다」 와 다르다.
+NO_PRIOR_EVIDENCE = "no_prior_evidence"
+NO_PRIOR_EVIDENCE_TEXT = (
+    "이어서 볼 이전 답변의 근거가 없습니다 — 앞선 답변이 원문을 인용하지 않았습니다. "
+    "찾을 내용이나 채널·기간을 함께 적어 새 질문으로 보내 주세요."
+)
+
+
 @dataclass
 class Answer:
     text: str
@@ -2842,9 +2851,19 @@ class AnswerEngine:
             else:
                 # 지칭만 있고 주제가 없는 질문("방금 그거 다시")은 넓힐 대상이
                 # 없다. 넓히면 엉뚱한 답이 그 자리에 온다.
+                #
+                # 다만 **이어 볼 근거가 처음부터 없었으면** 그렇게 말한다(2026-12-10
+                # 문제 패킷 f0704418·d6291720). 앞 답이 안내·거절이라 원문을 하나도
+                # 인용하지 않았는데 「원문을 다시 확인하지 못했다」 고 하면, 사람은
+                # 권한이 바뀌었거나 자료가 지워진 줄 안다. 둘 다 아니다.
+                text = (
+                    NO_PRIOR_EVIDENCE_TEXT
+                    if "no_prior_refs" in followup.dropped_codes
+                    else "이전 답변이 근거로 쓴 원문을 현재 권한으로 다시 확인하지 못했습니다. "
+                    "추측으로 답하지 않습니다."
+                )
                 ans = Answer(
-                    "이전 답변이 근거로 쓴 원문을 현재 권한으로 다시 확인하지 못했습니다. "
-                    "추측으로 답하지 않습니다." + (f"\n\n{status}" if status else ""),
+                    text + (f"\n\n{status}" if status else ""),
                     [],
                     None,
                     0.0,
@@ -2879,7 +2898,13 @@ class AnswerEngine:
         if status and hits:
             ans.text = f"{ans.text}\n\n{status}"
         ans.context_parent_ids = list(followup.parent_record_ids)
-        ans.context_resolution = followup.resolution
+        # 이을 문답이 없었던 것은 「부모를 잃은 후속 질문」 이 아니다. 같은 값으로
+        # 남기면 문제 패킷이 그것을 맥락 연결 고장(`context_lineage_missing`)으로 센다.
+        ans.context_resolution = (
+            NO_PRIOR_EVIDENCE
+            if not hits and "no_prior_refs" in followup.dropped_codes
+            else followup.resolution
+        )
         if followup.topic_terms:
             ans.subject_terms = list(followup.topic_terms)
         if followup.attachments and not ans.attachment_refs:

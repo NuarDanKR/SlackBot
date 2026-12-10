@@ -854,3 +854,50 @@ def test_planner_context_numbers_turns_and_shows_their_age():
     assert "[문답 1] (3일 전) 이전 질문: 자금 현황" in text
     assert "[문답 2] (2시간 전) 이전 질문: 차입금 만기" in text
     assert text.index("[문답 1]") < text.index("[문답 2]")
+# --- 이어 볼 근거가 처음부터 없을 때 (2026-12-10 문제 패킷) ----------------------
+
+
+def test_a_follow_up_with_no_prior_evidence_says_there_was_none(world, engine):
+    """앞 문답이 안내·거절이라 원문 좌표를 하나도 남기지 않았다.
+
+    그때 「이전 답변이 근거로 쓴 원문을 다시 확인하지 못했다」 고 하면 사람은 권한이
+    바뀌었거나 자료가 지워진 줄 안다. 둘 다 아니다 — 이을 근거가 없었을 뿐이다.
+    넓히지 않는 것은 그대로다(주제어가 없는 지칭은 넓힐 대상이 없다).
+    """
+    eng, _ = engine
+    ctx = _ctx()
+    guidance = {
+        "record_id": "g1",
+        "question": "사용법",
+        "intent_kind": "help",
+        "subject_terms": [],
+        "evidence_refs": [],
+        "attachment_refs": [],
+    }
+    intent = Intent("search", question="방금 그거 다시", reference_mode="prior_turn")
+    resolved = _resolver(world).resolve(intent, ctx, turns=[guidance])
+    assert "no_prior_refs" in resolved.dropped_codes
+
+    ans = eng.respond(intent.question, ctx, intent, followup=resolved)
+
+    assert ans.reason == "no_hits"
+    assert "이전 답변의 근거가 없습니다" in ans.text
+    assert "다시 확인하지 못했습니다" not in ans.text
+    assert ans.context_resolution == "no_prior_evidence"
+    assert ans.evidence_refs == []
+
+
+def test_a_follow_up_whose_evidence_is_gone_still_says_it_could_not_reopen(world, engine):
+    """좌표는 있었는데 지금 권한으로 못 연 것은 다른 일이다. 문구를 섞지 않는다."""
+    eng, _ = engine
+    ctx = _ctx()
+    first = eng.answer("광주도시철도 미수금", ctx, terms=["미수금"])
+    turns = [_turn(first, question="광주도시철도 미수금")]
+    gone = RequestContext(workspace="pilot", channels=frozenset(), channel_id="", channel="")
+    intent = Intent("search", question="방금 그거 다시", reference_mode="prior_turn")
+
+    resolved = _resolver(world).resolve(intent, gone, turns=turns)
+    ans = eng.respond(intent.question, gone, intent, followup=resolved)
+
+    assert "다시 확인하지 못했습니다" in ans.text
+    assert ans.context_resolution == "prior_turn"
