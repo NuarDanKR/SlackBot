@@ -1,0 +1,54 @@
+-- B-110 VIPBot 관점 보고(CEO·CFO·본부장). org_report_schema.sql 다음에 적용한다.
+--
+-- 설계: src/tybot/perspective_report.py (2026-12-10 오너 결정)
+--
+-- 보고·전달은 조직장 보고(B-109) 표를 같이 쓴다. 관점 보고는
+--   org_report.org_code = 'view:ceo' | 'view:cfo' | 'view:hq_head:<본부 코드>'
+--   org_report_delivery.channel = 'vipbot'
+-- 로 구분한다. 새로 요약하지 않는다 — digest 항목을 관점 섹션·순서로 고를 뿐이다.
+
+BEGIN;
+
+-- 관점마다 켜짐과 종류. **기본은 꺼짐** — 운영자가 콘솔에서 켠다. 시각·요일은 report_policy 를 따른다.
+CREATE TABLE IF NOT EXISTS perspective_policy (
+    perspective  text PRIMARY KEY CHECK (perspective IN ('ceo', 'cfo', 'hq_head')),
+    enabled      boolean NOT NULL DEFAULT false,
+    kinds        text[] NOT NULL DEFAULT ARRAY['weekly']::text[]
+                 CHECK (kinds <@ ARRAY['daily', 'weekly']::text[]),
+    updated_by   text NOT NULL DEFAULT 'install',
+    reason       text NOT NULL DEFAULT '',
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO perspective_policy (perspective) VALUES ('ceo'), ('cfo'), ('hq_head')
+ON CONFLICT (perspective) DO NOTHING;
+
+-- CEO·CFO 는 사번으로 지정한다(직위 문자열로 추정하지 않는다). 본부장은 '공통' 규칙이라 행이 없다.
+CREATE TABLE IF NOT EXISTS perspective_recipient (
+    perspective  text NOT NULL CHECK (perspective IN ('ceo', 'cfo')),
+    emp_no       text NOT NULL,
+    updated_by   text NOT NULL,
+    reason       text NOT NULL DEFAULT '',
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (perspective, emp_no)
+);
+
+-- 전달 경로에 VIPBot DM 을 더한다. 조직장 보고 발송기는 channel = 'slack' 만 읽는다.
+ALTER TABLE org_report_delivery DROP CONSTRAINT IF EXISTS org_report_delivery_channel_check;
+ALTER TABLE org_report_delivery
+    ADD CONSTRAINT org_report_delivery_channel_check CHECK (channel IN ('slack', 'email', 'vipbot'));
+
+COMMENT ON TABLE perspective_recipient IS
+    'B-110 CEO·CFO 관점 보고 수신자(사번). VIPBot 사용 권한이 있어야 실제로 받는다.';
+
+REVOKE ALL ON perspective_policy, perspective_recipient FROM PUBLIC;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON perspective_policy TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT, DELETE ON perspective_recipient TO tyslackai';
+    END IF;
+END
+$$;
+
+COMMIT;

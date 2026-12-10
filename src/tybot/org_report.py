@@ -373,42 +373,53 @@ def slack_escape(text: str) -> str:
     return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def render(org_name: str, kind: str, start: date, blocks: list[dict]) -> str:
-    """Slack 본문. 항목은 digest 문장 그대로, 블록 끝에 출처(조직 이름·원문 날짜)."""
+def render_block(block: dict) -> str:
+    """채널 블록 하나. 항목은 digest 문장 그대로, 끝에 출처(조직 이름·원문 날짜)."""
     from .sensitive_mask import mask_sensitive
 
-    org_name = slack_escape(org_name)
-    head = (
-        f"📋 {org_name} 일일 보고 · {start.isoformat()}"
-        if kind == "daily"
-        else f"📋 {org_name} 주간 보고 · {start.isoformat()} 주"
-    )
-    parts = [head, "봇이 채널 기록을 자동으로 정리했습니다. 숫자·날짜는 원문을 따릅니다."]
-    for block in blocks:
-        items = block.get("items") or []
-        label = slack_escape(block.get("label") or block.get("channelId"))
-        lines = [f"\n*{label}*"]
-        for item in items[:BLOCK_ITEMS_MAX]:
-            # 저장된 블록을 다시 읽어 그린다 — 코드가 만든 칸(제목·날짜)도 글자로 바꾼다.
-            day = f" (📄{slack_escape(item['day'])})" if item.get("day") else ""
-            title = slack_escape(item.get("title"))
-            lines.append(
-                f"• [{title}] {slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
-            )
-        if len(items) > BLOCK_ITEMS_MAX:
-            lines.append(f"• 외 {len(items) - BLOCK_ITEMS_MAX}건")
-        days = sorted({i["day"] for i in items if i.get("day")})
-        span = days[0] if len(days) == 1 else (f"{days[0]}~{days[-1]}" if days else "")
-        span = slack_escape(span)
-        lines.append(f"출처: {label}" + (f", 📄채널 기록({span})" if span else ""))
-        parts.append("\n".join(lines))
-    text = "\n".join(parts)
-    if len(text) > MESSAGE_MAX_CHARS:
-        text = (
-            text[: MESSAGE_MAX_CHARS - 40].rstrip()
-            + "\n…(길어서 줄였습니다. 콘솔에서 전체를 볼 수 있습니다)"
+    items = block.get("items") or []
+    label = slack_escape(block.get("label") or block.get("channelId"))
+    lines = [f"\n*{label}*"]
+    for item in items[:BLOCK_ITEMS_MAX]:
+        # 저장된 블록을 다시 읽어 그린다 — 코드가 만든 칸(제목·날짜)도 글자로 바꾼다.
+        day = f" (📄{slack_escape(item['day'])})" if item.get("day") else ""
+        title = slack_escape(item.get("title"))
+        lines.append(
+            f"• [{title}] {slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
         )
-    return text
+    if len(items) > BLOCK_ITEMS_MAX:
+        lines.append(f"• 외 {len(items) - BLOCK_ITEMS_MAX}건")
+    days = sorted({i["day"] for i in items if i.get("day")})
+    span = days[0] if len(days) == 1 else (f"{days[0]}~{days[-1]}" if days else "")
+    span = slack_escape(span)
+    lines.append(f"출처: {label}" + (f", 📄채널 기록({span})" if span else ""))
+    return "\n".join(lines)
+
+
+def report_head(title: str, kind: str, start: date) -> str:
+    title = slack_escape(title)
+    if kind == "daily":
+        return f"📋 {title} 일일 보고 · {start.isoformat()}"
+    return f"📋 {title} 주간 보고 · {start.isoformat()} 주"
+
+
+def clip(text: str) -> str:
+    if len(text) <= MESSAGE_MAX_CHARS:
+        return text
+    return (
+        text[: MESSAGE_MAX_CHARS - 40].rstrip()
+        + "\n…(길어서 줄였습니다. 콘솔에서 전체를 볼 수 있습니다)"
+    )
+
+
+def render(org_name: str, kind: str, start: date, blocks: list[dict]) -> str:
+    """Slack 본문. 머리 · 안내 한 줄 · 채널 블록들."""
+    parts = [
+        report_head(org_name, kind, start),
+        "봇이 채널 기록을 자동으로 정리했습니다. 숫자·날짜는 원문을 따릅니다.",
+    ]
+    parts.extend(render_block(block) for block in blocks)
+    return clip("\n".join(parts))
 
 
 @dataclass
@@ -432,7 +443,7 @@ _DUE = """SELECT d.id, d.workspace, d.slack_user, d.attempts, r.org_code, r.kind
   FROM org_report_delivery d
   JOIN org_report r ON r.id = d.report_id
   LEFT JOIN org_unit o ON o.code = r.org_code
- WHERE d.status = 'queued' AND d.next_attempt_at <= now()
+ WHERE d.status = 'queued' AND d.channel = 'slack' AND d.next_attempt_at <= now()
  ORDER BY d.id
  LIMIT %s
  FOR UPDATE OF d SKIP LOCKED"""
@@ -602,7 +613,14 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("워크스페이스 설정 오류: %s", exc)
             return 2
         result = send_due(conn, clients, limit=args.limit, now=now)
+        # B-110: VIPBot 관점 보고(CEO·CFO·본부장). 관점 정책이 꺼져 있으면 아무것도 안 한다.
+        from . import perspective_report
+
+        views = perspective_report.run(
+            conn, archive, now, kinds=[args.kind] if args.kind else None, limit=args.limit
+        )
     logger.info("보고 발송 %s", result.to_json())
+    logger.info("관점 보고 %s", views)
     return 0
 
 

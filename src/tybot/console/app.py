@@ -3801,6 +3801,18 @@ app.include_router(
     )
 )
 
+# B-110: VIPBot 관점 보고(CEO·CFO·본부장) — 관점 켜기·받는 사람 지정. 전체 관리자만.
+from . import perspective_report_routes  # noqa: E402
+
+app.include_router(
+    perspective_report_routes.build_router(
+        current_user=current_user,
+        require_admin=_require_admin,
+        check_write_request=_check_write_request,
+        audit_event=_audit_event,
+    )
+)
+
 # B-105 2단계: 봇 profile 판 원장·적용·되돌리기·런타임 반영 상태. 쓰기는 전체 관리자만.
 from . import bot_profile_routes  # noqa: E402
 
