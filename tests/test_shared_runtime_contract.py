@@ -428,3 +428,30 @@ def test_the_summary_runtime_is_internal_for_both_running_bots():
         summary_engine=bot_profile.builtin("tybot").summary_engine,
     )
     assert binding.required is False
+
+
+# --- B-105 P0-2: 새 봇도 공유 런타임에서 profile 로만 ---------------------------------
+
+
+def test_a_new_profile_bot_is_built_by_the_shared_runtime_not_a_unit_of_its_own():
+    """새 profile 봇은 `build_bots` 안에서 만들어진다. 봇별 단위·Socket Mode 자리가 없다.
+
+    단위 허용 목록·Socket Mode 자리 시험이 그대로 통과한다는 것 자체가 계약이다 —
+    새 봇을 위해 이 두 목록을 고치지 않는다.
+    """
+    import inspect
+
+    from tybot import bot_profile_store, profile_bots
+    from tybot.slack import pilot
+
+    assert "build_profile_bots(" in inspect.getsource(pilot.build_bots)
+    assert "src/tybot/profile_bots.py" not in SOCKET_MODE_SITES
+    assert not [unit for unit in ALLOWED_UNITS if "profile" in unit]
+    source = inspect.getsource(profile_bots)
+    assert "os.getenv" not in source and "os.environ" not in source
+    # 독립 실행은 새 key 에서도 거절된다.
+    raw = {**bot_profile.VIPBOT, "key": "testbot", "slack_connection": "bot_connection"}
+    raw["service"] = "testbot.service"
+    with pytest.raises(BotProfileError) as caught:
+        bot_profile_store.check_runtime_fit(raw)
+    assert caught.value.code == "independent-runtime-denied"

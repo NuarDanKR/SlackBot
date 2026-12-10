@@ -39,6 +39,7 @@ class BotRepo(Protocol):
     def registrations(self) -> list[dict]: ...
     def workspace_keys(self) -> list[str]: ...
     def register_bot(self, catalog_row: dict, registration_row: dict) -> None: ...
+    def add_catalog(self, catalog_row: dict) -> None: ...
     def connections(self, workspace: str = "") -> list[dict]: ...
     def connection(self, workspace: str, bot_key: str) -> dict | None: ...
     def save_connection(self, row: dict) -> int: ...
@@ -152,6 +153,24 @@ class PostgresBotRepo:
                         %(target_workspaces)s, %(actor)s, %(actor)s)
                 """,
                 registration_row,
+            )
+
+    def add_catalog(self, catalog_row: dict) -> None:
+        """공유 런타임 profile 봇의 정체성만 넣는다(B-105 P0-2). 등록 행은 없다.
+
+        `bot_registration` 은 저장소·담당 개발자를 적는 B-104 실행 봇의 것이다. profile 봇은
+        코드가 없으니 적을 것이 없다. 중복은 PRIMARY KEY 가 막는다(덮지 않는다).
+        """
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO bot_catalog
+                    (key, display_name, category, owner_team,
+                     slack_connectable, internally_invokable)
+                VALUES (%(key)s, %(display_name)s, %(category)s, %(owner_team)s,
+                        %(slack_connectable)s, %(internally_invokable)s)
+                """,
+                catalog_row,
             )
 
     # -- Slack 연결 -----------------------------------------------------

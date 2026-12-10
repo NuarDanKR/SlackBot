@@ -16,6 +16,13 @@
 `blockers=[detail]` 에 어느 칸인지를 싣는다. 본문·토큰은 싣지 않는다 — profile 에는
 애초에 시크릿이 없다(검증기가 거절한다).
 
+## 새 봇 — 공유 런타임 profile 봇 (B-105 P0-2)
+
+tybot·vipbot 이 아닌 key 도 적용하면 공유 런타임이 다음 기동에 만든다. 목록의 각 행은
+`runtime` 칸으로 **실제로 만들어졌는지**를 따로 보인다(`created` · `no_connection` ·
+`failed` · `pending_restart` · `not_created` …). 카탈로그 등록(`POST …/{key}/catalog`)은
+Slack 연결(`bot_connection`)을 만들기 위한 정체성 행만 넣는다 — 켜는 것이 아니다.
+
 ## 쓰기는 전체 워크스페이스 관리자만
 
 profile 은 그 봇이 도는 **모든 워크스페이스**의 동작을 바꾼다. 일부만 보는 관리자가
@@ -53,6 +60,14 @@ class DraftBody(BaseModel):
     reason: str = Field(min_length=1, max_length=store.MAX_REASON)
 
 
+class CatalogBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    displayName: str = Field(min_length=1, max_length=60)
+    ownerTeam: str = Field(default="", max_length=60)
+    reason: str = Field(min_length=1, max_length=store.MAX_REASON)
+
+
 class ActiveBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -77,6 +92,37 @@ def _builtin_raw(key: str) -> dict | None:
     return {"tybot": bot_profile.TYBOT, "vipbot": bot_profile.VIPBOT}.get(key)
 
 
+def _runtime_view(key: str, active: int, runtime: Mapping | None) -> dict:
+    """런타임이 이 봇을 **실제로** 어떻게 했나(B-105 P0-2). 적용(`rollout`)과 따로 본다.
+
+    - 기본 profile 봇(tybot·vipbot): `kind=builtin`. 만들지는 연결 규칙이 정하고, 여기서는
+      profile 을 읽었는지만 말한다 — `loaded` · `load_failed` · `unknown`
+    - 새 profile 봇: `kind=profile` — `created` · `no_connection`(연결 계열 코드) ·
+      `failed`(그 밖의 코드) · `pending_restart`(적용 판과 읽은 판이 다름) ·
+      `not_created`(적용 판 없음) · `unknown`(기록 없음)
+    - 쓸 수 없는 key: `kind=reserved`, `state=unsupported`
+    """
+    loaded = int(runtime["loaded_revision"]) if runtime else None
+    code = str((runtime.get("load_error") or "") if runtime else "")
+    ok = bool(runtime.get("load_ok")) if runtime else None
+    if key in store.RUNTIME_BOTS:
+        state = "unknown" if runtime is None else ("loaded" if ok else "load_failed")
+        return {"kind": "builtin", "state": state, "code": code}
+    if not store.runtime_supported(key):
+        return {"kind": "reserved", "state": "unsupported", "code": "runtime-unsupported"}
+    if active == 0 and (loaded in (None, 0)):
+        state = "not_created" if not code else "failed"
+    elif loaded != active:
+        state = "pending_restart"
+    elif code in store.CONNECTION_CODES:
+        state = "no_connection"
+    elif code or not ok:
+        state = "failed"
+    else:
+        state = "created"
+    return {"kind": "profile", "state": state, "code": code}
+
+
 def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping]) -> dict:
     """봇 하나의 `ProfileRecord`. `row` 는 `store.state()` 의 한 항목."""
     rollout = row.get("rollout") or {}
@@ -93,8 +139,14 @@ def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping])
         profile = latest.get("body")
     loaded_revision = int(runtime["loaded_revision"]) if runtime else None
     runtime_error = str((runtime["load_error"] or "") if runtime else "")
-    if key not in store.RUNTIME_BOTS:
-        state = "draft"
+    if not store.runtime_supported(key) or (key not in store.RUNTIME_BOTS and active == 0):
+        # 쓸 수 없는 key, 또는 적용된 판이 없는 새 봇. 새 봇을 판 0 으로 되돌린 뒤 재시작
+        # 전이면 런타임은 아직 옛 판으로 돈다 — 그건 `runtime.state` 가 말한다.
+        state = (
+            "pending_restart"
+            if store.runtime_supported(key) and loaded_revision not in (None, 0)
+            else "draft"
+        )
     elif loaded_revision is None and active == 0:
         # 바꾼 적 없는 봇은 런타임 기록이 없어도 기본 profile 로 돈다 — 기다릴 재시작이 없다.
         state = "active"
@@ -119,7 +171,9 @@ def record(key: str, row: Mapping, *, bodies: Mapping[tuple[str, int], Mapping])
         "revision": active,
         "builtin": builtin,
         "latestRevision": int(latest.get("revision") or 0),
-        "runtimeSupported": key in store.RUNTIME_BOTS,
+        "runtimeSupported": store.runtime_supported(key),
+        # B-105 P0-2: 런타임이 실제로 만들었나. 적용(`rollout`)·로드(`load`)와 다른 질문이다.
+        "runtime": _runtime_view(key, active, runtime),
         "rollout": {
             "state": state,
             # 워크스페이스 단위 적용은 아직 없다 — 엔진이 봇당 하나다. 빈 목록 = 전체.
@@ -151,6 +205,7 @@ def build_router(
     rollout_history=None,
     save_draft=None,
     set_active=None,
+    register_catalog=None,
     models: frozenset[str] | None = None,
 ) -> APIRouter:
     router = APIRouter()
@@ -160,6 +215,12 @@ def build_router(
     read_rollouts = rollout_history or store.rollout_history
     do_save = save_draft or store.save_draft
     do_set = set_active or store.set_active
+    if register_catalog is None:
+
+        def register_catalog(key: str, **kwargs) -> dict:
+            from .bot_admin import register_profile_bot
+
+            return register_profile_bot(key, **kwargs)
 
     def _writer(user: ConsoleUser, request: Request) -> None:
         require_admin(user)
@@ -224,7 +285,7 @@ def build_router(
         except BotProfileError as exc:
             return {"ok": False, "code": exc.code, "detail": exc.detail}
         runtime = {"ok": True, "code": "", "detail": ""}
-        if profile.key in store.RUNTIME_BOTS:
+        if store.runtime_supported(profile.key):
             try:
                 store.check_runtime_fit(body.profile)
             except BotProfileError as exc:
@@ -350,6 +411,27 @@ def build_router(
             "restartNote": "적용한 판은 봇을 재시작한 뒤 반영됩니다. 반영 여부는 load 칸에서 확인합니다.",
         }
 
+    @router.post("/api/bot-profiles/{key}/catalog")
+    def post_catalog(
+        key: str, body: CatalogBody, request: Request, user: ConsoleUser = user_dependency
+    ) -> dict:
+        """새 profile 봇을 카탈로그에 올린다 — Slack 연결을 저장할 수 있게. 켜지 않는다."""
+        _writer(user, request)
+        from .bot_admin import Actor, BotAdminRefused
+
+        try:
+            detail = register_catalog(
+                key,
+                display_name=body.displayName,
+                owner_team=body.ownerTeam,
+                actor=Actor(user.email, body.reason),
+            )
+        except BotAdminRefused as exc:
+            raise _refuse(422, "profile-catalog-refused", str(exc)) from None
+        logger.warning("profile 봇 카탈로그 등록 — actor=%s key=%s", user.email, key)
+        audited = _audit(user, "profile_catalog", key, {"category": "orchestrator"})
+        return {"key": key, "bot": detail, "audited": audited}
+
     @router.post("/api/bot-profiles/{key}/rollout")
     def post_rollout(
         key: str, body: ActiveBody, request: Request, user: ConsoleUser = user_dependency
@@ -367,4 +449,4 @@ def build_router(
     return router
 
 
-__all__ = ["ActiveBody", "DraftBody", "ValidateBody", "build_router", "record"]
+__all__ = ["ActiveBody", "CatalogBody", "DraftBody", "ValidateBody", "build_router", "record"]

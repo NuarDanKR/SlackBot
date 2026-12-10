@@ -92,6 +92,10 @@ ruff check src tests scripts        # 0 errors
 - 봇 코드가 Slack 토큰·API 키·env 를 직접 읽지 않고, 검색·ACL 을 복제하지 않는다
 - 예외는 오너 승인과 BACKLOG 결정 번호가 있어야 하며 `tests/test_shared_runtime_contract.py`
   의 허용 목록이 막는다
+- 새 봇(tybot·vipbot 이 아닌 key)은 **적용된 DB profile 판**으로만 존재한다(B-105 P0-2).
+  공유 런타임이 기동 때 `tybot.profile_bots` 로 같은 저장소·같은 gateway 비용 장부 위에 만든다.
+  근거 정책은 기존 둘(`requester_acl`·`vip_access`) 중 하나, Slack 연결은 `bot_connection` 정본뿐.
+  실패하면 그 봇만 빠지고 `bot_profile_runtime` 에 고정 낱말이 남는다
 
 ## Hermes 요약 런타임 폐지 (2026-12-10 · B-106 P0-1)
 

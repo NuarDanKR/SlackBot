@@ -86,6 +86,17 @@ def _with_executive_contract(base: str) -> str:
     return f"{base.rstrip()}\n\n{EXECUTIVE_APPENDIX}"
 
 
+def executive_prompts() -> AnswerPrompts:
+    """The reviewed executive prompt set (`prompts.set = vip_executive`)."""
+    return AnswerPrompts(
+        answer=_with_executive_contract(SYSTEM_PROMPT),
+        summary=_with_executive_contract(SUMMARY_PROMPT),
+        advice=_with_executive_contract(ADVICE_PROMPT),
+        interim_advice=_with_executive_contract(INTERIM_ADVICE_PROMPT),
+        specialist=_with_executive_contract(SPECIALIST_EXECUTIVE_PROMPT),
+    )
+
+
 def load_profile(environ: Mapping[str, str] | None = None) -> VipProfile:
     """Load a VIP profile only when its separate daily budget is explicit."""
     values = os.environ if environ is None else environ
@@ -111,13 +122,7 @@ def load_profile(environ: Mapping[str, str] | None = None) -> VipProfile:
         daily_limit_usd=daily_limit,
         cost_state_path=COST_STATE_PATH,
         max_output_tokens=MAX_OUTPUT_TOKENS,
-        prompts=AnswerPrompts(
-            answer=_with_executive_contract(SYSTEM_PROMPT),
-            summary=_with_executive_contract(SUMMARY_PROMPT),
-            advice=_with_executive_contract(ADVICE_PROMPT),
-            interim_advice=_with_executive_contract(INTERIM_ADVICE_PROMPT),
-            specialist=_with_executive_contract(SPECIALIST_EXECUTIVE_PROMPT),
-        ),
+        prompts=executive_prompts(),
     )
 
 
@@ -138,6 +143,7 @@ __all__ = [
     "SPECIALIST_EXECUTIVE_PROMPT",
     "VipProfile",
     "VipProfileError",
+    "executive_prompts",
     "load_profile",
     "question_for_engine",
 ]

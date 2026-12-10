@@ -15,9 +15,13 @@ from .vip_profile import VipProfile, question_for_engine
 
 
 def context_resolver(
-    workspace: str, *, connect: Callable = db_connect
+    workspace: str, *, connect: Callable = db_connect, bot: str = "vipbot"
 ) -> Callable[[object, str], RequestContext]:
-    """Return the only VIP-specific authorization seam in ``WorkspaceBot``."""
+    """Return the only VIP-specific authorization seam in ``WorkspaceBot``.
+
+    ``bot`` selects whose grants and evidence channels are read. Shared-runtime
+    profile bots with ``evidence_policy=vip_access`` pass their own key (B-105).
+    """
 
     def resolve(client: object, slack_user: str) -> RequestContext:
         decision = authorize_slack(
@@ -25,6 +29,7 @@ def context_resolver(
             client=client,
             workspace=workspace,
             slack_user=slack_user,
+            bot=bot,
         )
         if not decision.allowed:
             raise RequestAuthorizationDenied(decision.code)

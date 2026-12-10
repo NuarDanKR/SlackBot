@@ -265,7 +265,7 @@ CREATE TABLE IF NOT EXISTS answer_quota_reservation (
     reservation_id text PRIMARY KEY,
     day            date NOT NULL,
     workspace      text NOT NULL,
-    bot_name       text NOT NULL CHECK (bot_name IN ('tybot', 'vipbot')),
+    bot_name       text NOT NULL CHECK (bot_name ~ '^[a-z][a-z0-9-]{1,31}$'),
     slack_user     text NOT NULL,
     event_key      text NOT NULL,
     state          text NOT NULL CHECK (state IN ('reserved', 'counted')),
@@ -276,6 +276,14 @@ CREATE TABLE IF NOT EXISTS answer_quota_reservation (
 
 CREATE INDEX IF NOT EXISTS answer_quota_by_user
     ON answer_quota_reservation (day, workspace, bot_name, slack_user, state);
+
+-- B-105 P0-2(2026-12-10): 공유 런타임 profile 봇도 같은 원장에 센다. 봇 이름은 profile key
+-- 규칙(`bot_profile.KEY_RE`)이다. 예전 설치의 tybot·vipbot 고정 CHECK 를 바꾼다(멱등).
+ALTER TABLE answer_quota_reservation
+    DROP CONSTRAINT IF EXISTS answer_quota_reservation_bot_name_check;
+ALTER TABLE answer_quota_reservation
+    ADD CONSTRAINT answer_quota_reservation_bot_name_check
+    CHECK (bot_name ~ '^[a-z][a-z0-9-]{1,31}$');
 
 COMMENT ON TABLE answer_quota_reservation IS
     '질문·답변 없이 사용자별 일일 성공 전달 횟수와 진행 중 예약만 저장한다.';
