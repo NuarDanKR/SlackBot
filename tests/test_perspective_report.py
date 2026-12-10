@@ -516,3 +516,22 @@ def test_an_hq_view_holds_only_its_own_subtree(monkeypatch):
         if s.startswith("INSERT INTO org_report ("):
             seen[p[1]] = [b["channelId"] for b in json.loads(p[5])]
     assert seen == {"view:hq_head:ABB300": ["C340"], "view:hq_head:ABB500": ["C540"]}
+
+
+@pytest.mark.parametrize("hq_on", [True, False])
+def test_org_report_target_count_matches_what_the_plan_sends(hq_on):
+    """조직장 보고 켜기 확인 창의 「조직 N곳」 이 실제 계획과 같아야 한다."""
+    from tybot.console import org_report_routes
+    from tybot.console.app import _require_admin
+
+    conn = _org_report_conn(hq_on)
+    router = org_report_routes.build_router(
+        current_user=lambda: None, require_admin=_require_admin,
+        check_write_request=lambda request: None, audit_event=lambda **kw: None, connect=lambda: conn,
+    )
+    get = next(r.endpoint for r in router.routes if r.path == "/api/org-reports/targets")
+    got = get(user=_user())
+    if hq_on:
+        assert got["orgs"] == 1 and got["handedOver"] == {"orgs": 1, "recipients": 1, "orgCodes": ["ABB300"]}
+    else:
+        assert got["orgs"] == 2 and got["handedOver"]["orgs"] == 0

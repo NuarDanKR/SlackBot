@@ -257,8 +257,17 @@ def build_router(
                 found = org_report.targets(conn)
             except Exception as exc:  # noqa: BLE001
                 return {"orgs": 0, "recipients": 0, "error": type(exc).__name__}
+            # 본부장 관점 보고(B-110)가 켜져 있으면 그 본부는 조직장 보고가 건너뛴다 — 계획과 같은 함수로 센다.
+            handed = org_report.view_owned_orgs(conn)
+        skipped = [t for t in found if t.org_code in handed]
+        found = [t for t in found if t.org_code not in handed]
         return {
             "error": "",
+            "handedOver": {
+                "orgs": len(skipped),
+                "recipients": sum(len(t.recipients) for t in skipped),
+                "orgCodes": sorted(t.org_code for t in skipped),
+            },
             "orgs": len(found),
             "recipients": sum(len(t.recipients) for t in found),
             "byKind": {
