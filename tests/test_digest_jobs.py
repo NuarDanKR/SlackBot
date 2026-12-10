@@ -168,6 +168,8 @@ def test_backfill_skips_unchanged_and_empty_days_without_calling(monkeypatch):
 
     assert marks == {1: "done", 2: "unchanged", 3: "empty", 4: "cancelled"}
     assert router.calls == 1 and stats.made == 1 and stats.unchanged == 1
+    # 만든 날·이미 현재인 날의 주만 주간 소급 대상이다. 빈 날·범위 밖 채널은 아니다.
+    assert stats.backfill_weeks == {(WS, CH): {date(2026, 11, 2)}}
 
 
 def test_backfill_leaves_jobs_for_the_next_night_when_the_budget_runs_out(monkeypatch):
@@ -193,6 +195,7 @@ def test_backfill_leaves_jobs_for_the_next_night_when_the_budget_runs_out(monkey
 
     assert marks == {3: "done", 2: "deferred_budget"}  # 1 은 queued 그대로 — 다음 밤
     assert stats.deferred_budget == 1
+    assert stats.backfill_weeks == {(WS, CH): {date(2026, 11, 2)}}  # 이월된 날은 세지 않음
 
 
 # --- 스키마 · 타이머 ---------------------------------------------------------------
@@ -217,6 +220,22 @@ def test_the_ledgers_are_guarded_and_not_seeded():
 def test_the_nightly_timer_also_drains_the_backfill_queue():
     unit = (ROOT / "deploy/tybot-channel-digest.service").read_text(encoding="utf-8")
     assert "--apply --backfill" in unit
+
+
+def test_weekly_backfill_only_takes_finished_weeks_newest_first():
+    from tybot import channel_week_digest as week
+
+    today = date(2026, 12, 10)  # 목요일 — 이번 주(12-07)는 아직 진행 중
+    weeks = {date(2026, 12, 7), date(2026, 11, 2), date(2026, 11, 30), date(2026, 11, 23)}
+    assert week.backfill_starts(weeks, today) == [
+        date(2026, 11, 30), date(2026, 11, 23), date(2026, 11, 2)
+    ]
+
+
+def test_the_nightly_run_backfills_weeks_only_for_backfilled_channels():
+    cli = (ROOT / "scripts/build_channel_digests.py").read_text(encoding="utf-8")
+    assert "stats.backfill_weeks.items()" in cli
+    assert "channels=[key], starts=starts" in cli
 
 
 # --- 콘솔 API -------------------------------------------------------------------

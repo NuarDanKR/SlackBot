@@ -172,6 +172,9 @@ class RunStats:
     output_tokens: int = 0
     #: 그중 주간 digest 수(B-107). `made` 에도 들어 있다.
     weeks_made: int = 0
+    #: 소급으로 원문을 확인한 날이 속한 (채널 → 주 월요일). 주간 소급 대상이다(B-107).
+    #: 실행 안에서만 쓰고 원장에 싣지 않는다.
+    backfill_weeks: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {
@@ -289,6 +292,8 @@ def run_backfill(
             stats.unchanged += 1
             digest_jobs.mark_job(connection, job["id"], state="unchanged", run_id=run_id)
             connection.commit()
+            # 일일은 이미 현재여도 그 주의 주간은 없을 수 있다(주간 도입 전 소급분).
+            _note_week(stats, key, day.day)
             continue
         if calls >= max_calls:
             stats.skipped_over_cap += 1
@@ -299,7 +304,15 @@ def run_backfill(
         connection.commit()
         if state == "deferred_budget":
             break
+        _note_week(stats, key, day.day)
     return stats
+
+
+def _note_week(stats: RunStats, key: tuple[str, str], day) -> None:
+    """소급한 날의 주를 기록한다. 주간 소급은 이 (채널, 주)만 — 전 채널×전 주로 넓히지 않는다."""
+    from .channel_week_digest import week_start
+
+    stats.backfill_weeks.setdefault(key, set()).add(week_start(day))
 
 
 def build_router(*, cost_state_path: str):

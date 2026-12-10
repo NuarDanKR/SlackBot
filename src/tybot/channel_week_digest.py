@@ -71,6 +71,12 @@ def last_complete_week(today: date) -> date:
     return week_start(today) - timedelta(days=7)
 
 
+def backfill_starts(weeks, today: date) -> list[date]:
+    """소급할 주. **끝난 주만**, 최신부터. 진행 중인 주를 만들면 다음 날 바로 stale 이 된다."""
+    last = last_complete_week(today)
+    return sorted({w for w in weeks if w <= last}, reverse=True)
+
+
 def merge_week(days, start: date) -> cd.DayInput | None:
     """그 주의 일자 입력을 하나로 합친다. 원문이 없는 주는 `None`.
 

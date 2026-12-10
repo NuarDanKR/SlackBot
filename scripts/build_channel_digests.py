@@ -137,6 +137,21 @@ def main(argv: list[str] | None = None) -> int:
                             model=batch.DIGEST_MODEL, max_calls=left, budget=budget,
                             stats=stats,
                         )
+                        # 주간 소급(B-107): 이번에 소급한 날이 속한 끝난 주만, 그 채널만.
+                        # 지문이 같으면 다시 부르지 않으므로 이미 만든 주는 호출 0회다.
+                        for key, weeks in sorted(stats.backfill_weeks.items()):
+                            left = args.max_calls - (
+                                stats.made + sum(stats.rejected.values())
+                            )
+                            if left <= 0 or stats.deferred_budget:
+                                break
+                            starts = week.backfill_starts(weeks, batch.today_kst())
+                            if starts:
+                                stats = week.run_weekly(
+                                    conn, archive, router, channels=[key], starts=starts,
+                                    model=batch.DIGEST_MODEL, max_calls=left,
+                                    budget=budget, stats=stats,
+                                )
                     if stats.deferred_budget:
                         outcome_state = "deferred_budget"
                 except Exception as exc:
