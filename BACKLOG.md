@@ -103,7 +103,7 @@ _최종 갱신: 2026-11-12_
 | [B-108](#b-108) | **부분 근거 답변(answered_partial)·채널 전체 문맥·확인 질문 재개** | **최우선** | 진행중 (Claude/2026-12-10 · 1단계 부분 근거 답변 기록 · 2단계 0건 되물음·재개 · 3a 실시간 권한 공통화 · 3b 채널 질문 실시간 후보 · 3c 채널 요약 실시간 완료) | B-107 |
 | [B-109](#b-109) | **본사 조직장 일일·주간 자동 보고(Slack DM + 이메일)** | **최우선** | 진행중 (Claude/2026-12-09 · 1단계 Slack DM 보고·콘솔 정책 완료, 이메일 보류) | B-107 |
 | [B-110](#b-110) | **VIPBot 관점 보고(CEO·CFO·본부장) — 본사 팀별 중요사항** | 높음 | 진행중 (Claude/2026-12-10 · 1단계 조립·발송·콘솔 API 완료, 서버 스키마·콘솔 화면 남음) | B-109 |
-| [B-111](#b-111) | **첨부 우선 검색 lane — 채팅이 첨부 본문을 밀어내지 않게** | **최우선** | 진행중 (Claude/2026-12-11 · 1단계 lane 수집·정렬·표 구간·관측 완료, 운영 실측·요약 경로 남음) | B-108 |
+| [B-111](#b-111) | **첨부 우선 검색 lane — 채팅이 첨부 본문을 밀어내지 않게** | **최우선** | 진행중 (Claude/2026-12-11 · 1단계 완료 · 2단계 rhwp 실경로·전 답변 경로·성능 방어 진행중) | B-108 |
 | [B-101](#b-101) | **비용 가드가 끈 Vision 무료 카탈로그를 콘솔에서 재검증(다시 켜기)** | **높음** | 진행중 (Claude/2026-11-27 · 코드·시험 완료, 배포 대기) | B-81, B-100 |
 | [B-85](#b-85) | **답변 캐시와 사용자별 TYBot/VIPBot 일일 성공 답변 10회 제한** | **최우선** | 완료 (Codex/2026-11-10) | B-19, B-27b, B-83 |
 | [B-86](#b-86) | **PII·민감정보 결정적 마스킹 후 아카이브·답변 허용** | **최우선** | 완료 (Claude/2026-11-10) | B-07, B-49, B-70 |
@@ -1699,6 +1699,7 @@ Candidates·Selected, currentQuestionAttachmentSelected, namedAttachmentSelected
 tableExpandedLines, attachmentRejectedByReason, 단계별 elapsedMs, 최종 모델 입력의 첨부/채팅 근거 수.
 (G) 회귀시험 12종 + 패킷 형태를 합성한 회귀 평가 세트(원본 패킷·운영 본문 커밋 금지).
 **1단계(2026-12-11, 7cf7370·b3c9586·5c3b18e).** 원인 5개 모두 코드로 확인. `ArchiveStore.search_lanes` 가 채팅·첨부 lane 을 따로 수집·정렬하고(`search()` 는 `merged()` 로 하위호환), 첨부 lane 은 첨부 전용 색인 후보(`search_index.attachment_candidates`)와 색인 누락 파일(보이는 채널만 조회)을 보완하며 확인이 안 되면 첨부 전수 훑기. `evidence_lanes.arrange` 가 질문 첨부 → 지목 파일 → 우선 lane(파일·표·금액은 첨부, 대화·발언은 채팅, 상대 lane 최소 몫 보장) → 나머지 → 실시간 순으로 세우고, 같은 문서에서는 Vision 전사가 로컬 OCR 보다 먼저. 일치한 표·조항은 구조 구간(제목·헤더·구분선·이웃 행·합계, 「전체·표로·비교·순위」 면 예산 안의 표 전체, 크면 헤더 보존 분할)으로 결정적으로 다시 연다 — LLM 재정렬 없음. 업로드 안내·파일명만 맞은 줄은 본문으로 세지 않는다. 최신 revision·삭제·failed/withheld 거름 사유를 센다. 지목한 파일을 못 쓰면 끝 한 줄 `미확인 항목: 파일(변환 실패|변환 대기|일부만 변환|본문 없음)`. TYBot·VIPBot 같은 경로. 관측: QA `lane_stats`(숫자·고정 코드만), 콘솔 API `laneStats`, 주간 `lanes`·`attachmentInputRate`. 합성 회귀 세트(`scripts/attachment_lane_eval.py`, 패킷 형태 6사례·원문 없음) 정답 줄 선택률 TYBot 0.538→1.0, VIPBot 0.923→1.0, 올바른 lane 맨 앞 2/6→6/6, 평균 시간 22.8→24.8ms(TYBot). **남은 것:** 운영 색인에서 첨부 전용 후보 SQL·색인 누락 확인 지연 실측(`lane_stats.searchAttachmentMs`), 요약·조언·scoped 후속 경로에 lane 적용, 콘솔 화면 `laneStats` 표시.
+**2단계(진행중, 2026-12-11).** 1단계 합성 사례 `named-hwp-vs-filename-chat` 은 .hwp 에서 본문이 직접 나온 형태라 운영 계약(HWP 는 `[첨부:변환앱위임]`, 승인된 rhwp 앱이 올린 PDF 만 수집·MD 변환)을 재현하지 않는다. 또 `evidence_lanes.name_matches` 는 확장자까지 같아야 해 `보고서.hwp` 질문이 `보고서.pdf` 정본을 못 찾고, `unresolved_named` 가 위임 HWP 를 「변환 실패」 로 표시할 수 있다. 범위: rhwp 실제 흐름 회귀 시험(실시간·정기·소급 동일), 승인 App ID provenance 보존(원문 raw MD 불변, derived), HWP/HWPX↔rhwp PDF 별칭은 확정 관계에서만(정확히 하나·같은 채널·`conversion_recheck._stem`·허용 시간), 미확인 사유 세분화(rhwp 변환 대기·연결 미확인 등 고정 코드), summarize·advise·후속 확대·scoped·하위질문에 공통 lane, 첨부 많은 범위의 성능 방어(캐시는 ACL 을 대체하지 않음), 패킷 형태 회귀 확대·변이 시험, 콘솔 `laneStats` 계약. 운영 성능 검증 전까지 진행중 유지.
 ## B-110
 ### VIPBot 관점 보고 — 본사 팀별 중요사항을 CEO·CFO·본부장 관점으로
 
