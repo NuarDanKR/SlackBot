@@ -91,6 +91,8 @@ def _messages_from(
                     # 변환 앱 PDF 는 받지만 **사람이 올린 것은 아니다**.
                     and not event.get(CONVERTER_MARK)
                 ),
+                # 실시간·정기·소급이 모두 이 함수를 지난다 — provenance 도 한 자리에서 건넨다.
+                converter_app_id=str(event.get(CONVERTER_MARK) or ""),
             ),
             separate_attachments=separate_attachments,
         )

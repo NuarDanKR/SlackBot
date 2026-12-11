@@ -232,6 +232,9 @@ class AttachmentOrigin:
     # 수집 입구가 bot_id/app_id 를 배제하고 사람 user 좌표를 확인했을 때만 참이다.
     # 파일 목록이나 옛 metadata 에서 추측하지 않는다.
     human_upload_confirmed: bool = False
+    # 변환 앱(rhwp)이 올린 메시지라면 그 앱 ID(`converter_bots.CONVERTER_MARK`). 승인 여부는
+    # 여기서 믿지 않는다 — `stage_attachments` 가 DB 정책으로 다시 확인해 기록한다(B-111).
+    converter_app_id: str = ""
 
 
 def _epoch(value) -> int:
@@ -712,6 +715,10 @@ def stage_attachments(
                     else {}
                 ),
             }
+            if origin is not None and origin.converter_app_id:
+                metadata.update(
+                    _converter_provenance(storage, origin, f, str(f.id or file_id), metadata)
+                )
             (staged / "metadata.json").write_text(
                 json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
@@ -787,6 +794,62 @@ def stage_attachments(
         if stop_after_file:
             break
     return results
+
+
+def _converter_provenance(
+    storage: AttachmentStorage,
+    origin: AttachmentOrigin,
+    f: SlackFile,
+    file_id: str,
+    metadata: dict,
+) -> dict:
+    """변환 앱 PDF 의 provenance 와 그 시점의 HWP 관계(B-111). staging metadata 에만 쓴다.
+
+    **승인은 DB 변환 정책으로 다시 본다.** 입구가 표식을 붙였다는 사실만으로 믿으면, 표식을
+    붙이는 경로 하나가 틀린 날 아무 PDF 나 HWP 변환본이 된다. 원문 raw 는 건드리지 않는다.
+
+    관계(`converter_link`)는 **기록**이다. 답변은 이것을 믿지 않고 같은 규칙으로 다시
+    계산한다(`rhwp_link.resolve`) — 뒤에 같은 이름의 HWP 가 올라오거나 메시지가 지워지면
+    관계가 바뀐다.
+    """
+    from types import SimpleNamespace
+
+    from ..conversion_policy import current
+    from . import rhwp_link
+
+    if rhwp_link.filetype_of(f) not in rhwp_link.CONVERTED_TYPES:
+        return {}
+    record = {
+        rhwp_link.ORIGIN_KEY: rhwp_link.origin_record(
+            origin.converter_app_id,
+            policy=current(),
+            workspace=storage.workspace or origin.workspace,
+            channel_id=storage.channel_id or origin.channel_id,
+            now=str(metadata.get("staged_at") or ""),
+        )
+    }
+    record[rhwp_link.ORIGIN_KEY]["slack_file_id"] = file_id
+    record[rhwp_link.ORIGIN_KEY]["file_name"] = f.name
+    if not record[rhwp_link.ORIGIN_KEY]["approved"]:
+        return record
+    me = SimpleNamespace(
+        workspace=storage.workspace or origin.workspace,
+        channel_id=storage.channel_id or origin.channel_id,
+        file_id=_safe_component(file_id),
+        name=f.name,
+        filetype=f.filetype,
+        error_code="",
+        message_ts=origin.message_ts,
+        staged_at=str(metadata.get("staged_at") or ""),
+        converter_app_id=origin.converter_app_id,
+        converter_approved=True,
+    )
+    siblings = rhwp_link.staged_siblings(
+        storage.staging_dir, me.workspace, me.channel_id, exclude=me.file_id
+    )
+    relations = rhwp_link.resolve([*siblings, me])
+    record[rhwp_link.LINK_KEY] = rhwp_link.link_record(relations.of_pdf(me))
+    return record
 
 
 def stage_files(

@@ -96,6 +96,12 @@ class Attachment:
     screen_version: int = 0
     screen_result: str = ""
     screen_codes: tuple[str, ...] = ()
+    # 이 첨부가 붙은 Slack 메시지 ts. 삭제 판정·rhwp 관계의 시간 비교에 쓴다(B-111).
+    message_ts: str = ""
+    # 변환 앱 provenance(B-111). 수집 입구가 **DB 정책으로 승인된 App ID** 를 확인했을 때만
+    # `converter_approved` 가 참이다. 앱 이름·파일 이름으로 채우지 않는다.
+    converter_app_id: str = ""
+    converter_approved: bool = False
 
     @property
     def screen_note(self) -> str:
@@ -196,7 +202,32 @@ def _from_meta(meta: dict, meta_path: Path, workspace: str, channel_id: str) -> 
         screen_version=int(meta.get("screen_version") or 0),
         screen_result=str(meta.get("screen_result") or ""),
         screen_codes=tuple(str(c) for c in (meta.get("screen_codes") or []) if str(c)),
+        message_ts=str(meta.get("origin_message_ts") or ""),
+        **_converter_origin(meta, meta_path),
     )
+
+
+#: 과거 rhwp PDF 의 provenance 를 **나중에** 확인해 남기는 자리(derived). metadata.json 과
+#: 원문은 고치지 않는다 — `archive.rhwp_link.reconcile_legacy` 가 쓴다.
+CONVERTER_ORIGIN_SIDECAR = "converter_origin.json"
+
+
+def _converter_origin(meta: dict, meta_path: Path) -> dict:
+    """metadata 의 `converter_origin`, 없으면 derived 사이드카. 모양이 틀리면 provenance 없음."""
+    origin = meta.get("converter_origin")
+    if not isinstance(origin, dict):
+        origin = None
+        sidecar = meta_path.parent / CONVERTER_ORIGIN_SIDECAR
+        if sidecar.is_file():
+            loaded = _read_meta(sidecar)
+            origin = loaded if isinstance(loaded, dict) else None
+    if not origin:
+        return {}
+    app_id = str(origin.get("app_id") or "").strip().upper()
+    return {
+        "converter_app_id": app_id,
+        "converter_approved": origin.get("approved") is True and bool(app_id),
+    }
 
 
 def _as_count(value) -> int | None:
