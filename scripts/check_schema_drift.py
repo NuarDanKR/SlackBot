@@ -72,6 +72,9 @@ MASTER_READ_ONLY = {
     "image_search_entry": "archiver_image_transcript_schema.sql",
     # B-93: 채널×일 다이제스트는 배치(tybot_digest)가 쓰고 Master 는 검색에서 읽기만 한다.
     "channel_day_digest": "channel_day_digest_schema.sql",
+    # B-107: the dedicated digest runtime writes these; Master only reads them.
+    "digest_run": "auto_digest_schema.sql",
+    "channel_week_digest": "auto_digest_schema.sql",
     # B-80: PDF 페이지 전사 검색 투영. Vision 이 쓰고 Master 는 읽기만 한다.
     "pdf_page_search_entry": "archiver_vision_schema.sql",
 }

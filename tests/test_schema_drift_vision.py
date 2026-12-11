@@ -246,3 +246,18 @@ def test_channel_day_digest_is_master_read_only(drift):
     assert drift['required_bot_access'](declared, {'channel_day_digest'}) == []
     schema = (SCRIPT.parents[1] / 'deploy/sql/channel_day_digest_schema.sql').read_text(encoding='utf-8')
     assert 'GRANT SELECT ON channel_day_digest TO tyslackai;' in schema
+
+
+def test_auto_digest_tables_written_by_the_batch_are_master_read_only(drift):
+    """B-107 read-only grants must not be reported as missing bot write access."""
+    declared = {
+        'digest_run': 'auto_digest_schema.sql',
+        'channel_week_digest': 'auto_digest_schema.sql',
+    }
+    assert drift['required_bot_access'](declared, set(declared)) == []
+
+    schema = (SCRIPT.parents[1] / 'deploy/sql/auto_digest_schema.sql').read_text(encoding='utf-8')
+    assert 'GRANT SELECT ON digest_run, model_budget_ledger TO tyslackai' in schema
+    assert 'GRANT SELECT ON channel_week_digest TO tyslackai' in schema
+    assert 'GRANT INSERT ON digest_run TO tyslackai' not in schema
+    assert 'GRANT INSERT ON channel_week_digest TO tyslackai' not in schema
