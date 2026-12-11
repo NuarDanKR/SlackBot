@@ -1,0 +1,53 @@
+"""B-111 첨부 우선 lane 회귀 평가 세트 — 평가 함수 자체가 무엇을 세는지 고정한다.
+
+사례는 운영 문제 패킷의 **모양**만 합성한 것이다(`tests/fixtures/attachment_lane_eval/`).
+평가 결과는 숫자뿐이어야 한다 — 질문·본문이 결과에 실리면 평가 기록이 원문 사본이 된다.
+"""
+
+from __future__ import annotations
+
+from tybot import attachment_lane_eval as lane_eval
+
+
+def test_the_case_table_covers_every_packet_shape():
+    suite = lane_eval.load_cases()
+    ids = {case["id"] for case in suite["cases"]}
+    assert {
+        "numeric-chat-flood",
+        "index-chat-only",
+        "named-hwp-vs-filename-chat",
+        "long-table-row-total",
+        "whole-table-ranking",
+        "conversation-chat-first",
+    } <= ids
+    for case in suite["cases"]:
+        assert case["gold"], case["id"]
+        bodies = [line for spec in case["attachments"] for line in lane_eval.attachment_body(spec)]
+        # 정답 줄은 합성 첨부 본문에 실제로 있어야 한다 — 없으면 선택률이 늘 0 이다.
+        for gold in case["gold"]:
+            assert any(gold in line for line in bodies), (case["id"], gold)
+
+
+def test_a_case_run_reports_numbers_only(tmp_path):
+    suite = lane_eval.load_cases()
+    case = suite["cases"][0]
+    result = lane_eval.run_case(suite, case, root=tmp_path)
+
+    assert result.input_lines == result.attachment_lines + result.chat_lines > 0
+    assert 0 <= result.gold_found <= result.gold_total
+    row = lane_eval.as_rows([result])[0]
+    text_values = [v for v in row.values() if isinstance(v, str)]
+    # 문자열은 사례 ID·설정·종류 코드뿐이다.
+    assert set(text_values) <= {case["id"], "tybot", "attachment", "chat", "none"}
+
+
+def test_summary_counts_selection_rate_and_time():
+    rows = [
+        lane_eval.CaseResult("a", "tybot", 10, 6, 4, 2, 2, 0, 0, "attachment", 12),
+        lane_eval.CaseResult("b", "tybot", 10, 0, 10, 2, 0, 1, 1, "chat", 8),
+    ]
+    summary = lane_eval.summarize(rows)
+    assert summary["attachmentGoldRate"] == 0.5
+    assert summary["casesAllGold"] == 1
+    assert summary["attachmentFirst"] == 1
+    assert summary["totalMs"] == 20
