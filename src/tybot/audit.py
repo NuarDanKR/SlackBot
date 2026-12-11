@@ -342,6 +342,10 @@ class QARecord:
     # 채널당 상한(기본 60줄)에 얼마나 잘렸는지를 여기에 남긴다. 키는 `store.SUMMARY_STAT_KEYS`.
     # 숫자뿐이다. 요약이 아니거나 문서 집합 요약이면 빈 목록이고, 옛 기록에는 칸이 없다.
     summary_stats: list[dict[str, int]] = field(default_factory=list)
+    # 근거 lane 숫자(B-111). lane 판정마다 한 건 — 첨부/채팅 후보·선택, 질문 첨부·지목 파일
+    # 선택, 색인 누락 보완 수, 구조 구간으로 더한 줄, 거른 이유별 수, 단계별 ms, 모델 입력의
+    # 첨부/채팅 근거 수. 숫자와 고정 낱말뿐이다(본문·파일명·질문 없음). 옛 기록에는 칸이 없다.
+    lane_stats: list[dict] = field(default_factory=list)
 
     @classmethod
     def build(cls, **kw) -> QARecord:

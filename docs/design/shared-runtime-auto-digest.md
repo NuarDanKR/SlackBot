@@ -192,6 +192,28 @@ digest 전용 파일(`channel-digest-cost.json`)은 이행 기간 동안 함께 
 감사: QA 기록 `live_stats`(조회마다 `read`·`eligible`·`candidates`·`chars`·`est_tokens`·`ms`,
 본문 없음)·`live_used`·`live_hit`. `answer_quality.weekly` 가 `live` 합계와 `rates.liveHit` 을 낸다.
 
+### 첨부 우선 검색 lane (B-111, 2026-12-11)
+
+운영 문제 패킷에서 반복된 모양: 수치·표·파일 질문에 같은 낱말의 채팅이 근거 자리를 먼저
+채워 첨부 본문이 모델에 가지 못했다(「원문에 수치가 없다」). 원인은 다섯이었다 — 채팅과 첨부가
+한 순위표, 색인에 채팅 후보가 있으면 색인에서 빠진 첨부를 안 봄, Vision 길잡이가 검색 뒤에
+붙음, 문서당 4줄 상한이 표 헤더·행·합계를 가름, 시험이 「찾을 수 있음」 만 봄.
+
+| 무엇 | 계약 |
+|---|---|
+| 수집 | `ArchiveStore.search_lanes` 가 채팅·첨부를 **따로** 찾고 따로 줄 세운다. 첨부 lane 은 채팅 후보가 있어도 색인 누락(보이는 채널 첨부 중 색인 0줄)을 파일에서 읽는다. 권한 밖 경로는 DB 에도 묻지 않는다 |
+| 순서 | 질문 첨부 → 지목 파일 → 우선 lane → 나머지 → 실시간(`evidence_lanes.arrange`). 파일·표·금액·수치 질문은 첨부 우선, 대화·발언 질문은 채팅 우선(첨부 최소 몫 보장) |
+| 줄 종류 | 업로드 안내(`[첨부:…]`)·파일명만 있는 채팅 줄은 첨부 본문이 아니다. 파일 **이름만** 질문 낱말에 맞은 첨부 줄은 문서 첫머리만 남긴다 |
+| 구조 구간 | 표는 제목·헤더·구분선·일치 행(양옆)·합계, 「전체·비교·순위·표로」 는 표 전체(행 상한 80, 넘으면 일치 행 창). 조항·회의록은 가장 가까운 제목과 양옆 문단. 결정적 규칙, LLM 재정렬 없음 |
+| 최신성 | 최신 판만. 최신 판이 실패·보류·부분이거나 메시지가 지워졌으면 옛 판을 되살리지 않는다(`attachment_reader.iter_evidence`) |
+| 실패 표시 | 지목한 파일을 못 쓰면 확인한 내용 뒤 맨 끝 한 줄 `미확인 항목: 파일(변환 실패·변환 대기·일부만 변환·본문 없음)` |
+| 공통 경로 | TYBot·VIPBot 모두 `AnswerEngine.answer` 한 경로 |
+
+감사: QA 기록 `lane_stats`(후보·선택·질문 첨부·지목 파일·색인 누락 보완·구조 구간 줄·거른
+이유별 수·단계별 ms·모델 입력의 첨부/채팅 수, 본문 없음). `answer_quality.weekly` 가 `lanes`
+합계와 `attachmentInputRate` 를 낸다. 회귀 평가: `scripts/attachment_lane_eval.py`
+(합성 사례 `tests/fixtures/attachment_lane_eval/cases.json` — 패킷의 모양만 옮겼다).
+
 ## I. 조직장 자동 보고
 
 - 대상 해석 view: `channel(org_code)` → `org_unit(manager_emp_no)` → `employee(active,email)`

@@ -75,6 +75,9 @@ class WeekRow:
     live_candidates: int = 0
     live_used: int = 0
     live_est_tokens: int = 0
+    # 근거 lane(B-111) — lane 숫자가 남은 질문 수와 합계. 옛 기록은 0 이다.
+    lane_questions: int = 0
+    lane_totals: Counter = field(default_factory=Counter)
     cost_usd: float = 0.0
     elapsed: list = field(default_factory=list)
     reasons: Counter = field(default_factory=Counter)
@@ -87,6 +90,7 @@ class WeekRow:
         self.questions += 1
         self.reasons[reason] += 1
         self._add_live(row)
+        self._add_lanes(row)
         if outcome == OUTCOME_NO_HITS and reason in ANSWERED:
             # 근거 답변 모양이지만 문장이 「근거를 찾지 못했습니다」 뿐이었다.
             self.no_evidence += 1
@@ -151,6 +155,31 @@ class WeekRow:
         if used or row.get("live_hit"):
             self.live_hits += 1
 
+    #: 주간 합계로 보는 lane 숫자(QA 기록 `lane_stats` 의 키).
+    LANE_KEYS = (
+        "attachmentCandidates",
+        "chatCandidates",
+        "attachmentSelected",
+        "chatSelected",
+        "currentQuestionAttachmentSelected",
+        "namedAttachmentSelected",
+        "attachmentFallbackScanned",
+        "tableExpandedLines",
+        "inputAttachmentLines",
+        "inputChatLines",
+    )
+
+    def _add_lanes(self, row: dict) -> None:
+        stats = [item for item in (row.get("lane_stats") or []) if isinstance(item, dict)]
+        if not stats:
+            return
+        self.lane_questions += 1
+        for item in stats:
+            for key in self.LANE_KEYS:
+                value = item.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    self.lane_totals[key] += value
+
     @staticmethod
     def _pct(part: int, whole: int) -> float:
         return round(100.0 * part / whole, 1) if whole else 0.0
@@ -184,6 +213,16 @@ class WeekRow:
                 "guided": self._pct(self.guided, n),
                 # 실시간 조회한 질문 중 답에 실시간 대화가 쓰인 비율.
                 "liveHit": self._pct(self.live_hits, self.live_lookups),
+            },
+            # 근거 lane(B-111). 모델 입력 근거 중 첨부 비율이 이 주의 「첨부 선택률」 이다.
+            "lanes": {
+                "questions": self.lane_questions,
+                **{key: int(self.lane_totals.get(key, 0)) for key in self.LANE_KEYS},
+                "attachmentInputRate": self._pct(
+                    self.lane_totals.get("inputAttachmentLines", 0),
+                    self.lane_totals.get("inputAttachmentLines", 0)
+                    + self.lane_totals.get("inputChatLines", 0),
+                ),
             },
             "live": {
                 "lookups": self.live_lookups,

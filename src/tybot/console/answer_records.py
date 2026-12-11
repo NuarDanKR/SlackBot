@@ -192,6 +192,47 @@ def summary_stats(row: dict) -> list[dict[str, int]]:
     return out
 
 
+#: 근거 lane 숫자(B-111)에서 보여 주는 낱말 값. 그 밖의 문자열은 버린다.
+_LANE_WORDS = frozenset({"attachment", "chat", "balanced"})
+
+
+def lane_stats(row: dict) -> list[dict]:
+    """근거 lane 숫자(B-111) — 후보·선택·색인 누락 보완·구조 구간·거른 이유·ms.
+
+    정수(0 이상)와 고정 낱말(`priority`)과 이유별 정수 사전만 남긴다. 그 밖의 값은 버린다 —
+    숫자뿐이라 본문이 가려진 VIP 기록에서도 보여 준다. 칸이 없는 옛 기록은 빈 목록이다.
+    """
+    value = row.get("lane_stats")
+    if not isinstance(value, list):
+        return []
+    out: list[dict] = []
+    for item in value[:8]:
+        if not isinstance(item, dict):
+            continue
+        clean: dict = {}
+        for key, raw in item.items():
+            if not isinstance(key, str):
+                continue
+            if isinstance(raw, bool):
+                continue
+            number = isinstance(raw, int) and raw >= 0
+            if number or (isinstance(raw, str) and raw in _LANE_WORDS):
+                clean[key] = raw
+            elif isinstance(raw, dict):
+                reasons = {
+                    str(code): count
+                    for code, count in raw.items()
+                    if isinstance(code, str)
+                    and code.replace("_", "").isalnum()
+                    and isinstance(count, int)
+                    and not isinstance(count, bool)
+                    and count >= 0
+                }
+                clean[key] = reasons
+        out.append(clean)
+    return out
+
+
 #: 본문을 가린 VIP 기록에서도 보여 주는 작업 기록 키 — 처리 경로만, 내용은 없다.
 _TRACE_KEYS = (
     "task_index", "task_kind", "required_capability", "routing_confidence",
@@ -416,6 +457,7 @@ def detail(row: dict, feedback: list[dict], *, show_body: bool = True) -> dict:
         "searchPath": search_path(row),
         "searchStats": search_stats(row),
         "summaryStats": summary_stats(row),
+        "laneStats": lane_stats(row),
         "citations": list(row.get("citations") or []),
         "model": str(row.get("model") or "-"),
         "costUsd": float(row.get("cost_usd") or 0),
