@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| 최종 갱신 | 2026-10-27 |
+| 최종 갱신 | 2026-12-11 |
 | 같이 쓰는 사람 | 웹콘솔 담당자 · 봇 개발 담당자 · 그 밖의 요청자 |
 | 고칠 수 있는 사람 | **누구나** |
 | 분리 기준 커밋 | `05d60f6` (봇 배포에서 콘솔 화면 배포 분리) |
@@ -33,6 +33,7 @@
 | **WC-24** | 높음 | 소급 「회차 상한」 을 받는 칸 | 봇개발 | 🔴 요청됨 — API 에 받을 자리가 없어 화면이 못 붙임 | [열기](#wc-24) |
 | **WC-25** | 높음 | `archiving` 의 `services` 가 옛 표를 읽는다 | 봇개발 | 🔴 요청됨 — 오류가 아니라 빈 목록이 나온다 | [열기](#wc-25) |
 | **WC-30** | 높음 | Archiver 이미지 설명·무료 Vision LLM 라우팅 | 양쪽 | 🟠 진행중 — 읽기·안전/전송 승인 API 구현 · 정책 변경·자격 설치·서비스 기동 남음 | [열기](#wc-30) |
+| **WC-31** | 높음 | 답변 근거 lane 숫자(`laneStats`) 표시 — 첨부가 채팅에 밀렸는지 보이게 | 웹콘솔 | 🔴 요청됨 — API 는 있음(`laneStats`) · 화면 표시만 남음 | [열기](#wc-31) |
 | **WC-02** | 보통 | 봇 배포와 콘솔 배포를 끝까지 가른다 | 봇개발 | 🟠 진행중 — 배포 감지·health 완료 · 조건부 재시작 남음 | [열기](#wc-02) |
 | **WC-04** | 보통 | 콘솔 TLS — 평문 HTTP 로 운영 중 | 봇개발 | 🟠 진행중 — 화면 몫 완료 · 8787 TLS·쿠키 플래그 남음 | [열기](#wc-04) |
 | **WC-05** | 보통 | 보존 기간과 명시적 영구 보관 | 양쪽 | 🟠 진행중 — 화면 일부 완료 · 미리보기·영구보관 API 대기 | [열기](#wc-05) |
@@ -56,7 +57,7 @@
 | **WC-15** | 보통 | 봇 관리에서 봇을 눌러도 아무것도 안 뜬다 | 웹콘솔 | ✅ 완료 — 봇 상세 화면 완료 (10-14) | [열기](#wc-15) |
 | **WC-26** | 보통 | Hermes 토큰 등록과 PF Hermes RPC 라우트 구분 | 웹콘솔 | ✅ 완료 — 화면 완료(10-12) · 전환 설정은 WC-27 | [열기](#wc-26) |
 
-모두 30건 — 🟠 진행중 8 · 🔴 요청됨 10 · ❓ 확인 필요 1 · ⏸ 대기 4 · ✅ 완료 7
+모두 31건 — 🟠 진행중 8 · 🔴 요청됨 11 · ❓ 확인 필요 1 · ⏸ 대기 4 · ✅ 완료 7
 
 <!-- BOARD:END -->
 
@@ -67,7 +68,7 @@
 ## 규칙 네 가지
 
 1. **항목 ID(`WC-xx`)는 재사용하지 않습니다.** 완료돼도 번호를 비우거나 다른
-   항목에 주지 않습니다. 새 요청은 늘 다음 번호입니다 — 지금은 **WC-31** 입니다.
+   항목에 주지 않습니다. 새 요청은 늘 다음 번호입니다 — 지금은 **WC-32** 입니다.
 2. **완료 항목을 지우지 않습니다.** `상태` 를 `✅ 완료` 로 바꾸면 현황판 아래쪽으로
    내려갑니다. 지우면 반년 뒤에 같은 요청이 다시 올라옵니다 — 이 문서가 있는 이유입니다.
 3. **완료 보고는 그 항목 안에 적습니다.** 각 항목 끝의 `완료 보고` 칸에
@@ -108,6 +109,7 @@
 
 | 날짜 | 내용 |
 |---|---|
+| 2026-12-11 | **[WC-31](#wc-31) 추가** — 답변 근거 lane 숫자(`laneStats`) 표시 계약. B-111 과 연결 |
 | 2026-10-27 | **[WC-30](#wc-30) 추가** — Archiver 이미지 설명용 무료 Vision LLM 카탈로그·라우팅·작업 상태 화면. B-81 과 연결 |
 | 2026-10-22 | **현황판을 생성으로 바꿈** — 각 항목의 메타 칸이 정본, 표는 `scripts/build_console_board.py` 가 찍는다. §99 에 쌓여 있던 요청 네 건에 번호를 줌(**WC-26~WC-29**) |
 | 2026-10-22 | **호칭 정리** — 「TYBot 팀·우리」 → **봇 개발 담당자**, 「콘솔 담당자」 → **웹콘솔 담당자** |
@@ -2934,6 +2936,125 @@ PII 차단, 봇 생성 파일, 원본 해시 변경에서 외부 호출 0회다.
 > 남아 있다. 따라서 현재 배포만으로 외부 호출은 일어나지 않는다.
 
 
+---
+
+<a id="wc-31"></a>
+# WC-31. 답변 근거 lane 숫자(`laneStats`) 표시 — 첨부가 채팅에 밀렸는지 보이게
+
+| | |
+|---|---|
+| 상태 | 🔴 요청됨 — API 는 있음(`laneStats`) · 화면 표시만 남음 |
+| 우선 | 높음 |
+| 담당 | 웹콘솔 |
+| 등록 | 2026-12-11 |
+
+## 왜
+
+운영 문제 패킷(2026-12-11)에서 수치·표·파일 질문에 「원문에 수치가 없다」 는 답이 반복됐다.
+원인은 같은 낱말의 채팅 줄이 근거 자리를 먼저 채워 **첨부 본문이 모델에 가지 못한 것**이다
+([B-111](../BACKLOG.md#b-111)). 봇은 이제 질문마다 첨부·채팅 lane 을 따로 모으고 그 숫자를
+QA 기록에 남긴다. 운영자가 「이 답에 첨부가 몇 줄 갔나 · 첨부 검색이 얼마나 걸렸나 · 색인에서
+빠진 파일을 몇 개 직접 읽었나 · 지목한 파일을 왜 못 썼나」 를 콘솔에서 볼 수 있어야 한다.
+
+## API — 이미 있다
+
+`GET /api/answer-records/{key}` 응답의 **`laneStats`** (목록, 질문 하나에 최대 8건 — 복합 질문의
+하위질문·후속 질문의 재검색마다 한 건). 값은 **숫자·고정 낱말·「코드 → 건수」 사전**뿐이고
+본문·파일명·질문은 없다. 그래서 본문을 가린 VIP 기록에서도 보여 준다(`body_visible` 과 무관).
+옛 기록(2026-12-11 이전)은 빈 목록이다 — 「0」 이 아니라 **「기록 없음」** 으로 표시한다.
+계약 시험: `tests/test_attachment_lane_console_contract.py`.
+
+### 한 건의 칸
+
+| 칸 | 값 | 화면 |
+|---|---|---|
+| `path` | `answer` · `advise` · `summarize` · `followup` · `scoped` | 경로 배지 — 답변·조언·기간 요약·후속 재검색·다시 연 근거 |
+| `reopen` | 0 · 1 | 1 이면 「이전 답 근거 재사용」 (새로 고르지 않음) |
+| `priority` | `attachment` · `chat` · `balanced` | 「첨부 우선 / 대화 우선 / 균형」 |
+| `attachmentCandidates` · `chatCandidates` · `liveCandidates` | 정수 | 후보 수 — lane 별 |
+| `attachmentSelected` · `chatSelected` · `liveSelected` · `digestSelected` | 정수 | 고른 수 — lane 별 |
+| `currentQuestionAttachmentSelected` | 정수 | 이번 질문에 붙인 파일에서 쓴 줄 |
+| `namedAttachmentSelected` | 정수 | 질문이 이름으로 지목한 파일에서 쓴 줄 |
+| `inputAttachmentLines` · `inputChatLines` | 정수 | **모델에 실제로 간** 첨부/채팅 근거 줄 — 핵심 숫자 |
+| `searchAttachmentMs` · `searchChatMs` | 정수(ms) | 첨부 lane / 채팅 lane 검색 시간 |
+| `laneMs` · `expandMs` · `arrangeMs` | 정수(ms) | lane 전체 · 구조 구간 · 정렬 |
+| `attachmentDocsRead` | 정수 | 첨부 lane 이 읽은 첨부 문서 수 |
+| `attachmentFallbackScanned` | 정수 | **색인에서 빠져 파일에서 직접 읽은** 첨부 수(색인 지연 신호) |
+| `attachmentIndexMissing` | 정수 | 보이는 채널의 첨부 중 색인에 한 줄도 없는 파일 수 |
+| `attachmentIndexUnknown` | 0 · 1 | 1 이면 DB 를 못 봐 색인 누락을 확인하지 못함 → 첨부 전수 훑기 |
+| `attachmentInventoryFiles` | 정수 | 보이는 범위의 첨부 파일 수(분모) |
+| `tableExpandedLines` | 정수 | 표 헤더·합계·조항 제목 등 구조 구간으로 더한 줄 |
+| `attachmentRejectedByReason` | `{코드: 건수}` | 첨부 줄을 근거에서 뺀 이유(아래) |
+| `namedDocsRead` · `namedUnresolved` | 정수 | 지목한 파일 — 연 문서 수 · 못 쓴 파일 수 |
+| `namedUnresolvedByReason` | `{코드: 건수}` | 지목한 파일을 못 쓴 이유(아래) |
+| `attachmentWindowMatch` · `attachmentWindowHead` | 정수 | (기간 요약만) 첨부 문서가 질문 낱말 구간 / 첫머리로 들어간 수 |
+| `attachmentBlocks` · `chatBlocks` | 정수 | (기간 요약만) 근거 블록 수 |
+| `attachmentBlocksOmitted` · `chatBlocksOmitted` | 정수 | (기간 요약·전문 봇 경로만) 글자 예산으로 뺀 블록 수 |
+
+칸은 **있을 수도 없을 수도** 있다 — 경로마다 쓰는 칸이 다르다. 없는 칸은 비워 두고 0 으로
+채우지 않는다. 모르는 칸이 와도 깨지지 않게 그린다(새 칸은 뒤에 붙는다).
+
+### `attachmentRejectedByReason` 코드
+
+| 코드 | 표시 |
+|---|---|
+| `over_budget` | 근거 자리 부족 |
+| `filename_only_match` | 파일 이름만 맞음(본문 불일치) |
+| `ocr_superseded_by_vision` | 같은 이미지의 AI 전사로 대체 |
+| `not_converted` | 최신 판이 변환 실패·보류·부분 |
+| `empty_body` | 본문 없음 |
+| `legacy_duplicate` | 옛 원문과 중복 |
+| `message_deleted` | 붙은 메시지 삭제 |
+
+모르는 코드는 코드 그대로 보여 준다.
+
+### `namedUnresolvedByReason` 코드 (확정, B-111 2단계)
+
+| 코드 | 화면 문구 | 뜻 |
+|---|---|---|
+| `conversion_failed` | 변환 실패 | 지목 파일(또는 연결된 rhwp PDF)의 변환 실패·차단 |
+| `conversion_pending` | 변환 대기 | 변환 큐에서 기다리는 중 |
+| `partial` | 일부만 변환 | 일부 쪽·시트만 변환 |
+| `empty_body` | 본문 없음 | 변환은 됐으나 본문이 비었음 |
+| `rhwp_pending` | rhwp 변환 대기 | 위임 HWP 의 rhwp PDF 가 아직 없음(또는 승인 안 된 앱 PDF 뿐) — 실패 아님 |
+| `rhwp_link_ambiguous` | 변환 PDF 연결 미확인 | 같은 채널·같은 이름 후보가 여럿이라 HWP↔PDF 를 잇지 않음 |
+| `other` | 기타 | 위에 없는 사유 |
+
+같은 사전이 `namedUnresolvedByCode` 로도 실린다(rhwp 작업이 먼저 붙인 이름 — 값은 같다). 화면은
+`namedUnresolvedByReason` 하나만 쓴다. `namedRhwpAliasDocs` 는 HWP 이름 질문이 rhwp PDF 정본으로
+열린 문서 수다. 화면은 코드 → 건수로 그리고, 라벨이 없는 새 코드는 코드 그대로 둔다.
+
+## 화면 — 답변 기록 상세(처리 기록)
+
+1. 「근거 lane」 접이식 칸 하나. `laneStats` 가 비면 「기록 없음(이전 기록)」
+2. 한 건마다 한 줄: `경로 배지 · 우선 lane · 모델 입력 첨부 N / 채팅 M · 첨부 검색 X ms · 직접 읽은 첨부 K`
+3. 경고 배지(숫자만으로 판정, 본문 없음)
+   - `priority=attachment` 인데 `inputAttachmentLines=0` → 「파일 질문인데 첨부 근거 0」
+   - `attachmentIndexUnknown=1` → 「색인 확인 실패 — 전수 훑기」
+   - `attachmentFallbackScanned>0` → 「색인 지연 첨부 K개 직접 읽음」
+   - `namedUnresolved>0` → 「지목 파일 미확인」 + 이유별 건수
+4. 펼치면 위 표의 전체 칸과 두 사유 사전
+
+운영 현황 주간 표의 `lanes`·`attachmentInputRate`(이미 있음)는 그대로 둔다.
+
+## 하지 않을 것
+
+- 본문·파일명·질문을 이 칸에서 보여 주지 않는다(API 에도 없다)
+- 숫자로 「좋다/나쁘다」 점수를 매기지 않는다 — 경고 배지는 위 네 조건뿐
+
+## 완료 보고
+
+### 봇 개발 담당자 (2026-12-11)
+
+`laneStats` 에 `path`·`reopen`·`attachmentIndexUnknown`·`attachmentInventoryFiles`·
+`namedUnresolvedByReason` 과 기간 요약 칸을 더했다. 경로 낱말은 콘솔 필터(`answer_records.lane_stats`)
+가 통과시킨다. 계약 시험 `tests/test_attachment_lane_console_contract.py`.
+
+### 웹콘솔 담당자
+
+(비어 있음)
+
+
 # 100. 완료 항목
 
 > **지우지 않습니다.** 여기 있으면 다시 요청하지 않습니다.
@@ -2955,8 +3076,8 @@ PII 차단, 봇 생성 파일, 원본 해시 변경에서 외부 호출 0회다.
 
 # 99. 새 요청 — 여기에 적어 주세요
 
-> 번호를 붙이지 말고 아래에 그냥 적어 주세요. 받아서 **`WC-31` 부터** 번호를
-> 붙이고 항목으로 옮깁니다(`WC-30` 까지 나갔습니다).
+> 번호를 붙이지 말고 아래에 그냥 적어 주세요. 받아서 **`WC-32` 부터** 번호를
+> 붙이고 항목으로 옮깁니다(`WC-31` 까지 나갔습니다).
 >
 > 적을 것: **무엇이 안 되는가 / 무엇을 하고 싶은가 / 급한가**
 

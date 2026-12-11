@@ -35,6 +35,7 @@ from typing import ClassVar
 
 from . import document_evidence, documents, evidence_lanes, summary_guide
 from .access import RequestContext, can_access
+from .archive.attachment_reader import is_attachment_doc
 from .archive.store import (
     ArchiveStore,
     RawLine,
@@ -273,6 +274,17 @@ _ECHO_SPARE = 20
 _LAST_LANES: ContextVar = ContextVar("tybot_last_search_lanes", default=None)
 
 
+def _unresolved_reasons(items) -> dict[str, int]:
+    """지목했지만 못 쓴 파일의 이유를 **고정 코드**별 건수로(콘솔 `namedUnresolvedByReason`).
+
+    표시 낱말(`evidence_lanes.UNRESOLVED_LABELS`)을 코드로 되돌린다. 모르는 낱말은 `other` —
+    파일 이름·낱말 원문은 싣지 않는다. 새 이유는 그 표에 더하면 여기서도 코드가 된다.
+    """
+    codes = {label: code for code, label in evidence_lanes.UNRESOLVED_LABELS.items()}
+    counts: Counter = Counter(codes.get(str(label), "other") for _name, label in items)
+    return dict(sorted(counts.items()))
+
+
 def _lane_stats(lanes, named, arranged: dict, *, started: int) -> dict:
     """QA 기록 `lane_stats` 한 건(B-111 F). **숫자와 고정 낱말뿐**이다 — 본문·파일명·질문 없음.
 
@@ -288,6 +300,8 @@ def _lane_stats(lanes, named, arranged: dict, *, started: int) -> dict:
         "attachmentDocsRead": int(store_stats.get("attachmentDocsRead", 0)),
         "searchChatMs": int(store_stats.get("chatMs", 0)),
         "searchAttachmentMs": int(store_stats.get("attachmentMs", 0)),
+        "attachmentIndexUnknown": int(store_stats.get("attachmentIndexUnknown", 0)),
+        "attachmentInventoryFiles": int(store_stats.get("attachmentInventoryFiles", 0)),
         "namedDocsRead": int(getattr(named, "docs_read", 0) or 0),
         "namedUnresolved": len(getattr(named, "unresolved", ()) or ()),
         # 미확인 사유는 고정 코드만(B-111 2단계). 파일 이름·사람 낱말은 싣지 않는다.
@@ -295,6 +309,7 @@ def _lane_stats(lanes, named, arranged: dict, *, started: int) -> dict:
             sorted(Counter(getattr(named, "unresolved_codes", ()) or ()).items())
         ),
         "namedRhwpAliasDocs": int(getattr(named, "rhwp_alias_docs", 0) or 0),
+        "namedUnresolvedByReason": _unresolved_reasons(getattr(named, "unresolved", ()) or ()),
     }
     out.update(arranged)
     out["attachmentRejectedByReason"] = dict(sorted(rejected.items()))
@@ -1810,6 +1825,33 @@ def _blocks_from_hits(hits: list[SearchHit], ctx) -> tuple[list, list, list, int
     return blocks, citations, parts, total
 
 
+def _part_kind(hits) -> str:
+    """요약 근거 블록 하나의 lane — 줄이 모두 첨부 본문이면 `attachment`, 아니면 `chat`."""
+    rows = list(hits or ())
+    if rows and all(evidence_lanes.hit_kind(h) == "attachment" for h in rows):
+        return "attachment"
+    return "chat"
+
+
+def _note_summary_lanes(stats: dict, groups, *, omitted_kinds, ms: int) -> None:
+    """기간 요약의 lane 숫자를 QA 기록에 남긴다(본문 없음). 모델에 간 블록의 줄만 센다."""
+    sent = [h for group in groups for h in group]
+    attachment = sum(1 for h in sent if evidence_lanes.hit_kind(h) == "attachment")
+    out = dict(stats)
+    out.update(
+        {
+            "attachmentSelected": attachment,
+            "chatSelected": len(sent) - attachment,
+            "inputAttachmentLines": attachment,
+            "inputChatLines": len(sent) - attachment,
+            "attachmentBlocksOmitted": sum(1 for k in omitted_kinds if k == "attachment"),
+            "chatBlocksOmitted": sum(1 for k in omitted_kinds if k != "attachment"),
+            "laneMs": int(ms),
+        }
+    )
+    evidence_lanes.note_lanes(out)
+
+
 def _question_retry_query(question: str, terms) -> str:
     """분류기 핵심어로 0건일 때 **질문 원문의 낱말**로 다시 찾을 검색어. 없으면 빈 문자열.
 
@@ -2406,7 +2448,13 @@ class AnswerEngine:
         # 말하면 사람은 있지도 않은 권한 문제를 찾으러 간다.
         had_documents = False
         if scoped:
-            summary_hits = _filter_scoped_hits(evidence_hits, ctx)
+            # 다시 연 원문 좌표도 lane 규칙(질문 첨부 우선·Vision 이 로컬 OCR 을 대신)을 지난다.
+            summary_hits = self._arrange_reopened(
+                question or "",
+                _filter_scoped_hits(evidence_hits, ctx),
+                terms=terms,
+                path=evidence_lanes.PATH_SUMMARIZE,
+            )
             blocks, citations, specialist_parts, total = _blocks_from_hits(summary_hits, ctx)
             visible_docs = []
         else:
@@ -2435,6 +2483,11 @@ class AnswerEngine:
         # 기간 스캔이 도는 요약만 숫자를 남긴다(B-93). 문서 집합 요약·좁혀 묻는 후속 질문은
         # 이 루프를 타지 않아(`visible_docs` 가 비어 있다) 남기지 않는다.
         scan_started = time.perf_counter()
+        # B-111: 기간 요약의 lane — 채널 대화는 최근 꼬리, 첨부 문서는 질문 낱말이 맞은 구조
+        # 구간 또는 첫머리(`evidence_lanes.attachment_window`). 숫자는 `lane_stats` 로 간다.
+        lane_plan = evidence_lanes.plan_for(question or "", terms)
+        lane_query = focus_query(" ".join([str(question or ""), *[str(t) for t in terms or ()]]))
+        lane_counts: Counter = Counter()
         scan_visible = scan_window = scan_used = scan_channels = scan_capped = 0
         scanned = bool(visible_docs)
         for doc in visible_docs:
@@ -2451,7 +2504,20 @@ class AnswerEngine:
             scan_channels += 1
             if len(recent) > self._max_lines_per_channel:
                 scan_capped += 1
-            recent = recent[-self._max_lines_per_channel :]
+            if is_attachment_doc(doc):
+                lane_counts["attachmentCandidates"] += len(recent)
+                recent, added, mode = evidence_lanes.attachment_window(
+                    doc,
+                    recent,
+                    query=lane_query,
+                    cap=self._max_lines_per_channel,
+                    whole=lane_plan.whole,
+                )
+                lane_counts["tableExpandedLines"] += added
+                lane_counts[f"attachmentWindow_{mode}"] += 1
+            else:
+                lane_counts["chatCandidates"] += len(recent)
+                recent = recent[-self._max_lines_per_channel :]
             scan_used += len(recent)
             total += len(recent)
             recent_hits = [SearchHit(doc=doc, line=line, score=1) for line in recent]
@@ -2478,14 +2544,18 @@ class AnswerEngine:
             citations.extend(doc_citations)
             specialist_parts.append((block, doc_citations, recent_hits))
 
+        # lane 시간은 기간 스캔 시간과 같다(첨부 구간 고르기가 스캔 안에서 돈다). 시계를 따로
+        # 읽지 않는다 — 스캔 ms 계약(`test_summary_stats`)이 시계 호출 두 번을 고정한다.
+        lane_ms = 0
         if scanned:
+            lane_ms = round((time.perf_counter() - scan_started) * 1000)
             note_summary_scan(
                 visible_lines=scan_visible,
                 window_lines=scan_window,
                 used_lines=scan_used,
                 channels=scan_channels,
                 capped_channels=scan_capped,
-                ms=round((time.perf_counter() - scan_started) * 1000),
+                ms=lane_ms,
             )
 
         if not scoped:
@@ -2559,6 +2629,29 @@ class AnswerEngine:
                 "no_hits",
             )
 
+        # lane 순서: 파일·표·보고서 질문이면 첨부 블록이 먼저다. 그 밖에는 예전 순서(채널 대화 →
+        # 첨부)를 지킨다. 블록 안의 줄은 바꾸지 않는다.
+        part_kinds = [_part_kind(hits) for _block, _cites, hits in specialist_parts]
+        if lane_plan.priority == evidence_lanes.PRIORITY_ATTACHMENT and len(blocks) == len(
+            specialist_parts
+        ):
+            order = sorted(range(len(blocks)), key=lambda i: part_kinds[i] != "attachment")
+            blocks = [blocks[i] for i in order]
+            specialist_parts = [specialist_parts[i] for i in order]
+            part_kinds = [part_kinds[i] for i in order]
+        lane_stats = {
+            "path": evidence_lanes.PATH_SUMMARIZE,
+            "reopen": int(scoped),
+            "priority": lane_plan.priority,
+            "attachmentCandidates": int(lane_counts["attachmentCandidates"]),
+            "chatCandidates": int(lane_counts["chatCandidates"]),
+            "tableExpandedLines": int(lane_counts["tableExpandedLines"]),
+            "attachmentWindowMatch": int(lane_counts["attachmentWindow_match"]),
+            "attachmentWindowHead": int(lane_counts["attachmentWindow_head"]),
+            "attachmentBlocks": part_kinds.count("attachment"),
+            "chatBlocks": part_kinds.count("chat"),
+        }
+
         # 원본 바이트는 외부 LLM에 보내지 않는다. 수집 단계에서 자동 변환하고 PII
         # 검사를 통과한 텍스트만 근거가 된다.
         withheld, attachment_notes = _withheld_attachments(self._store.root, summary_hits)
@@ -2577,18 +2670,30 @@ class AnswerEngine:
             used_chars = 0
             # 한도를 넘어 못 보낸 것을 **센다.** 조용히 끊으면 일부만 본 종합이
             # 전부를 본 종합처럼 나간다(설계 §12).
-            omitted: list[str] = []
-            for block, block_citations, block_hits in specialist_parts:
-                separator = 2 if selected_blocks else 0
-                if used_chars + separator + len(block) > MAX_EVIDENCE_CHARS:
-                    omitted.append(_block_title(block))
-                    continue
+            #
+            # 고르는 규칙은 lane 별 몫이다(`evidence_lanes.budget_blocks`, B-111) — 예전에는 채널
+            # 대화 블록이 앞에 있어 한도에 닿으면 첨부 블록이 늘 먼저 빠졌다.
+            picked, dropped_parts = evidence_lanes.budget_blocks(
+                specialist_parts,
+                part_kinds,
+                budget=MAX_EVIDENCE_CHARS,
+                priority=lane_plan.priority,
+            )
+            omitted: list[str] = [_block_title(specialist_parts[i][0]) for i in dropped_parts]
+            for index in picked:
+                block, block_citations, block_hits = specialist_parts[index]
                 selected_blocks.append(block)
                 selected_citations.extend(block_citations)
                 selected_hits.extend(block_hits)
                 selected_lines += len(block_hits)
-                used_chars += separator + len(block)
+                used_chars += (2 if used_chars else 0) + len(block)
             selected_citations.extend(_attachment_source_links(selected_hits))
+            _note_summary_lanes(
+                lane_stats,
+                [specialist_parts[i][2] for i in picked],
+                omitted_kinds=[part_kinds[i] for i in dropped_parts],
+                ms=lane_ms,
+            )
             specialist_coverage = _with_omitted(coverage, omitted)
 
             # The adapter's final size guard must not silently cut a channel in half.
@@ -2667,6 +2772,12 @@ class AnswerEngine:
 
         # 공통 요약 경로. `summary_engine=internal`(B-106) 이면 운영 봇의 길이고,
         # 아니면 전문 봇 계층이 없는 설치(단위 테스트)나 rollout 관문을 연 경우다.
+        _note_summary_lanes(
+            lane_stats,
+            [hits for _block, _cites, hits in specialist_parts],
+            omitted_kinds=[],
+            ms=lane_ms,
+        )
         summary_prompt = (
             "<원문>\n"
             + "\n\n".join(blocks)
@@ -2740,13 +2851,15 @@ class AnswerEngine:
         마스터가 쓰면, 다른 경로에서 막아 둔 것이 여기로 전부 샌다.
         """
         model, q = parse_model_flag(question)
-        query = " ".join(terms) if terms else q
-        found = self._store.search(query, ctx, limit=self._max_hits) if query else []
-        if query:
-            # 판단의 **사내 사실** 근거도 같은 문을 지난다 — 텍스트가 없는 PDF 쪽은 전사가
-            # 유일한 본문이다(B-80). 낱말이 맞는 쪽만, 상한 안에서.
-            found = self._with_pdf_vision_guide(query, found, ctx)
-        hits = self._with_seed(extra_hits, found)
+        # 판단의 **사내 사실** 근거도 답변과 같은 수집·정렬을 지난다(B-111). 예전에는 여기만
+        # `store.search` 한 순위표였다 — 같은 낱말의 채팅이 근거 자리를 채우면 판단의 근거가 될
+        # 첨부 표가 모델에 가지 않았고, 사진 전사·지목 파일·질문 첨부 우선도 없었다.
+        if q:
+            hits, named_unresolved = self._collect_evidence(
+                q, ctx, terms=terms, seed=extra_hits, path=evidence_lanes.PATH_ADVISE
+            )
+        else:
+            hits, named_unresolved = self._with_seed(extra_hits, []), []
 
         if self._specialist is not None:
             outcome = self._ask_specialist(task, q, ctx, _evidence_block(hits))
@@ -2824,7 +2937,7 @@ class AnswerEngine:
                     len(hits),
                 )
                 return Answer(
-                    text,
+                    with_unconfirmed(text, named_unresolved),
                     citations,
                     model_name,
                     cost_usd,
@@ -2902,7 +3015,7 @@ class AnswerEngine:
             q,
         )
         return Answer(
-            head + resp.text.strip(),
+            with_unconfirmed(head + resp.text.strip(), named_unresolved),
             citations,
             resp.model,
             resp.cost_usd,
@@ -3051,7 +3164,9 @@ class AnswerEngine:
             )
             if probe:
                 logger.info("out_of_scope 재분류 -> 근거 %d줄로 답한다 q=%r", len(probe), q)
-                return self.answer(question, ctx, terms=intent.terms, task=task, extra_hits=probe)
+                # 탐침 결과를 질문 첨부(`extra_hits`)로 넘기지 않는다 — 그러면 한 순위표의 채팅이
+                # 「이번 질문 첨부」 자리(최우선)로 올라가 lane 정렬을 건너뛴다(B-111).
+                return self.answer(question, ctx, terms=intent.terms, task=task, extra_hits=seed)
             return Answer(
                 "사내 아카이브에 쌓인 원문만 근거로 답하는 봇입니다. "
                 "일반 지식이나 외부 정보는 다루지 않습니다.",
@@ -3396,8 +3511,13 @@ class AnswerEngine:
         """후속 질문 근거 = 이전 근거 중 이번 낱말에 맞는 줄 → 새 검색 → 나머지 이전 근거.
 
         주제어가 없는 지칭(「방금 그거 표로」)은 이전 근거 그대로다 — 넓힐 낱말이 없다.
-        새 검색은 `self._search` 라 현재 권한(`visible_docs`)만 본다. 이전 답의 문장은 쓰지
-        않고 원문 줄만 더한다(원칙 1).
+        새 검색은 **답변과 같은 공통 수집·정렬**(`_collect_evidence`, B-111)이라 현재 권한
+        (`visible_docs`)만 보고, 첨부 lane·색인 누락 보완·구조 구간·Vision 우선이 그대로 적용된다.
+        이전 답의 문장은 쓰지 않고 원문 줄만 더한다(원칙 1). 합친 줄의 lane 순서는 이어서
+        `answer(evidence_hits=…)` 가 다시 세운다(`_arrange_reopened`).
+
+        새 검색 줄(구조 구간 포함)은 자르지 않는다. 이전 근거 중 낱말이 안 맞는 줄만 남는 자리에
+        들어간다 — 예전에는 합친 목록을 한 상한으로 잘라 새 첨부 표의 합계 행이 떨어졌다.
         """
         from . import search_index
 
@@ -3408,7 +3528,9 @@ class AnswerEngine:
         if self._focus_terms:
             query = focus_query(query)
         try:
-            fresh = self._search(query, ctx)
+            fresh, _unresolved = self._collect_evidence(
+                question, ctx, terms=terms, path=evidence_lanes.PATH_FOLLOWUP
+            )
         except Exception:
             logger.warning("후속 질문 재검색 실패 — 이전 근거로 답합니다", exc_info=True)
             return list(prior)
@@ -3420,27 +3542,35 @@ class AnswerEngine:
             )
 
         def _key(hit):
-            return (str(hit.line.source_path or hit.doc.path), hit.line.lineno)
+            return evidence_lanes.hit_key(hit)
 
-        ordered = [h for h in prior if _matches(h)] + list(fresh)
-        ordered += [h for h in prior if not _matches(h)]
+        matched = [h for h in prior if _matches(h)]
+        rest = [h for h in prior if not _matches(h)]
         merged: list[SearchHit] = []
         seen: set = set()
-        for hit in ordered:
+        for hit in [*matched, *fresh]:
             key = _key(hit)
             if key not in seen:
                 seen.add(key)
                 merged.append(hit)
-        limit = max(self._max_hits, len(prior))
+        room = max(0, max(self._max_hits, len(prior)) - len(merged))
+        for hit in rest:
+            if room <= 0:
+                break
+            key = _key(hit)
+            if key not in seen:
+                seen.add(key)
+                merged.append(hit)
+                room -= 1
         logger.info(
             "followup 재검색 ws=%s prior=%d fresh=%d merged=%d q=%r",
             ctx.workspace,
             len(prior),
             len(fresh),
-            min(len(merged), limit),
+            len(merged),
             query,
         )
-        return merged[:limit]
+        return merged
 
     def _with_image_guide(self, query: str, hits, ctx) -> list[SearchHit]:
         """AI 이미지 설명·OCR 전사로 사진 근거를 보강한다 (B-81 후속).
@@ -3526,6 +3656,119 @@ class AnswerEngine:
             and (not cutoff or (hit.line.ts or "")[:10] >= cutoff)
         ][: pdf_vision_guide.MAX_PAGES]
 
+    def _collect_evidence(
+        self,
+        q: str,
+        ctx: RequestContext,
+        *,
+        terms=None,
+        seed=(),
+        path: str = evidence_lanes.PATH_ANSWER,
+        live: bool = True,
+    ) -> tuple[list[SearchHit], list[tuple[str, str]]]:
+        """**모든 답변 경로의 공통 근거 수집·정렬**(B-111). `(근거 줄, 지목했지만 못 쓴 파일)`.
+
+        답변·조언·후속 재검색이 같은 정책을 쓴다. 경로마다 정책을 복제하면 한쪽만 고쳐도 오류가
+        안 나고, 그 경로만 「채팅이 첨부를 밀어낸」 예전 순위로 남는다(2026-12-11 조언 경로).
+
+        1. lane 검색(`_search` → `ArchiveStore.search_lanes`) — 채팅·첨부를 따로, 색인 누락 보완
+        2. 0건이면 질문 낱말로 **같은 권한 범위에서** 한 번 더
+        3. 길잡이(승인 요약·다이제스트가 가리킨 원문 줄, 사진·PDF Vision 전사)
+        4. 질문이 이름으로 지목한 파일(`_named_lane`)과 이번 질문 첨부(`seed`)
+        5. 채널 질문이면 실시간 대화(`live`)
+        6. `evidence_lanes.arrange` — 질문 첨부 → 지목 파일 → 우선 lane → 나머지 → 실시간
+
+        후보는 모두 요청자의 현재 권한(`visible_docs`)으로 거른 것이다. 여기서 권한이 넓어지지
+        않는다. 숫자는 `evidence_lanes.note_lanes` 로 QA 기록에 간다(본문 없음).
+        """
+        query = " ".join(terms) if terms else q
+        query = expand_source_terms(query, question=q)
+        if self._focus_terms:
+            # 요청 표현(「정리해·표로·설명해주세요」)은 찾을 대상이 아니다.
+            query = focus_query(query)
+        lane_started = time.perf_counter_ns()
+        plan = evidence_lanes.plan_for(q, terms)
+        hits = self._search(query, ctx)
+        lanes = _LAST_LANES.get()
+        if not hits and terms:
+            # 분류기가 고른 핵심어가 문서 표현과 어긋나면 0건이 된다. 사람이 쓴
+            # 질문에는 다른 낱말이 더 있다 — 「근거 없음」 으로 닫기 전에 그 낱말로
+            # **같은 권한 범위에서** 한 번 더 찾는다. 범위는 넓히지 않는다.
+            retry = expand_source_terms(_question_retry_query(q, terms), question=q)
+            if retry:
+                hits = self._search(retry, ctx)
+                lanes = _LAST_LANES.get()
+                logger.info(
+                    "%s 핵심어 0건 -> 질문 낱말로 재검색 terms=%r hits=%d ws=%s",
+                    path,
+                    terms,
+                    len(hits),
+                    ctx.workspace,
+                )
+                if hits:
+                    query = retry
+        searched = len(hits)
+        base_keys = {evidence_lanes.hit_key(h) for h in hits}
+        hits = self._with_approved_guide(query, hits, ctx)
+        hits = self._with_digest_guide(query, hits, ctx)
+        # 요약 길잡이가 **다시 연 원문 줄**(digest lane). 길잡이 문장 자체는 근거가 아니다.
+        digest_keys = frozenset(
+            key for key in map(evidence_lanes.hit_key, hits) if key not in base_keys
+        )
+        hits = self._with_image_guide(query, hits, ctx)
+        hits = self._with_pdf_vision_guide(query, hits, ctx)
+        guide_extra = max(0, len(hits) - searched)
+        named = self._named_lane(plan, query, ctx)
+        # 방금 올린 첨부는 **검색 앞에** 둔다. 검색어가 파일 내용과 어긋나도
+        # 빠지면 안 되는 근거다 — 사람은 그 파일을 보고 물었다(B-57 §4).
+        # 검색을 끄지는 않는다. 「이 목록이 슬랙 어디 있나」 같은 질문은
+        # 첨부만으로 답할 수 없다.
+        hits = self._with_seed(seed, hits)
+        if live:
+            hits = self._with_live(query, hits, ctx)
+        # 근거 자리 수는 예전과 같다(검색 상한 + 길잡이가 더한 줄). 구조 구간은 그 위에 붙는다.
+        arranged = evidence_lanes.arrange(
+            q,
+            hits,
+            limit=max(1, self._max_hits) + guide_extra,
+            plan=plan,
+            seed=seed,
+            lanes=lanes,
+            named_hits=named.hits,
+            digest_keys=digest_keys,
+            per_document=self._per_document_hits,
+            query=query,
+            path=path,
+        )
+        evidence_lanes.note_lanes(_lane_stats(lanes, named, arranged.stats, started=lane_started))
+        return arranged.hits, list(named.unresolved)
+
+    def _arrange_reopened(
+        self, q: str, hits, *, terms=None, path: str = evidence_lanes.PATH_SCOPED, limit: int = 0
+    ) -> list[SearchHit]:
+        """다시 연 원문 좌표(후속 질문·주어진 근거)를 lane 순서로 세운다(B-111).
+
+        새로 찾거나 고르지 않는다 — 줄은 호출부가 현재 권한으로 이미 다시 연 것이다
+        (`resolve_refs`·`_filter_scoped_hits`). 이전 답변 **문장**은 여기 오지 않는다(원칙 1).
+        같은 이미지에 Vision 전사가 있으면 로컬 OCR 줄은 빠진다. `limit` 이 0 이면 다 남긴다.
+        """
+        rows = list(hits or ())
+        if not rows:
+            return rows
+        started = time.perf_counter_ns()
+        seed = [h for h in rows if evidence_lanes.is_question_attachment(h)]
+        arranged = evidence_lanes.arrange(
+            q,
+            rows,
+            limit=limit or len(rows),
+            plan=evidence_lanes.plan_for(q, terms),
+            seed=seed,
+            reopen=True,
+            path=path,
+        )
+        evidence_lanes.note_lanes(_lane_stats(None, None, arranged.stats, started=started))
+        return arranged.hits
+
     def answer(
         self,
         question: str,
@@ -3535,87 +3778,41 @@ class AnswerEngine:
         evidence_hits: list[SearchHit] | None = None,
         task=None,
         extra_hits=(),
+        lane_path: str = "",
     ) -> Answer:
         """구체 사실 질문 — 원문 검색 후 그 라인만 근거로 답한다.
 
         terms 는 분류기가 뽑은 핵심어. 요청 표현("알려줘")이 검색을 오염시키는 걸 막는다.
 
         `evidence_hits` 를 주면 **새로 검색하지 않는다.** 후속 질문이 가리키는
-        범위 밖으로 나가지 않기 위한 것이다(설계 §10).
+        범위 밖으로 나가지 않기 위한 것이다(설계 §10). 그 줄도 lane 순서로 다시 세운다
+        (`_arrange_reopened`, B-111).
+
+        `lane_path` 는 관측용 경로 이름이다(`evidence_lanes.PATHS`). 비우면 새 검색은
+        `answer`, 주어진 근거는 `scoped` 로 센다.
         """
         model, q = parse_model_flag(question)
         if not q:
             return Answer("질문 내용이 없습니다.", [], None, 0.0, 0, "error")
 
         ctx = _prefer_managed_workspace_context(q, ctx, self._workspace_labels or None)
+        if not lane_path:
+            lane_path = (
+                evidence_lanes.PATH_SCOPED
+                if evidence_hits is not None
+                else evidence_lanes.PATH_ANSWER
+            )
         scoped = evidence_hits is not None
         named_unresolved: list[tuple[str, str]] = []
         if scoped:
-            hits = _filter_scoped_hits(evidence_hits, ctx)
+            # 다시 연 원문 좌표(후속 질문)도 같은 lane 순서로 세운다 — 새로 고르거나 넓히지 않는다.
+            hits = self._arrange_reopened(
+                q, _filter_scoped_hits(evidence_hits, ctx), terms=terms, path=lane_path
+            )
         else:
-            # 2겹: 색인이 아니라 원문 라인을 연다.
-            query = " ".join(terms) if terms else q
-            query = expand_source_terms(query, question=q)
-            if self._focus_terms:
-                # 요청 표현(「정리해·표로·설명해주세요」)은 찾을 대상이 아니다.
-                query = focus_query(query)
-            lane_started = time.perf_counter_ns()
-            plan = evidence_lanes.plan_for(q, terms)
-            hits = self._search(query, ctx)
-            lanes = _LAST_LANES.get()
-            if not hits and terms:
-                # 분류기가 고른 핵심어가 문서 표현과 어긋나면 0건이 된다. 사람이 쓴
-                # 질문에는 다른 낱말이 더 있다 — 「근거 없음」 으로 닫기 전에 그 낱말로
-                # **같은 권한 범위에서** 한 번 더 찾는다. 범위는 넓히지 않는다.
-                retry = expand_source_terms(_question_retry_query(q, terms), question=q)
-                if retry:
-                    hits = self._search(retry, ctx)
-                    lanes = _LAST_LANES.get()
-                    logger.info(
-                        "answer 핵심어 0건 -> 질문 낱말로 재검색 terms=%r hits=%d ws=%s",
-                        terms,
-                        len(hits),
-                        ctx.workspace,
-                    )
-                    if hits:
-                        query = retry
-            searched = len(hits)
-            base_keys = {evidence_lanes.hit_key(h) for h in hits}
-            hits = self._with_approved_guide(query, hits, ctx)
-            hits = self._with_digest_guide(query, hits, ctx)
-            # 요약 길잡이가 **다시 연 원문 줄**(digest lane). 길잡이 문장 자체는 근거가 아니다.
-            digest_keys = frozenset(
-                key for key in map(evidence_lanes.hit_key, hits) if key not in base_keys
-            )
-            hits = self._with_image_guide(query, hits, ctx)
-            hits = self._with_pdf_vision_guide(query, hits, ctx)
-            guide_extra = max(0, len(hits) - searched)
-            named = self._named_lane(plan, query, ctx)
-            named_unresolved = list(named.unresolved)
-            # 방금 올린 첨부는 **검색 앞에** 둔다. 검색어가 파일 내용과 어긋나도
-            # 빠지면 안 되는 근거다 — 사람은 그 파일을 보고 물었다(B-57 §4).
-            # 검색을 끄지는 않는다. 「이 목록이 슬랙 어디 있나」 같은 질문은
-            # 첨부만으로 답할 수 없다.
-            hits = self._with_seed(extra_hits, hits)
-            hits = self._with_live(query, hits, ctx)
-            # B-111: 채팅과 첨부를 lane 별로 다시 줄 세운다 — 질문 첨부 → 지목 파일 →
-            # 우선 lane → 나머지. 근거 자리 수는 예전과 같다(검색 상한 + 길잡이가 더한 줄).
-            # 후보는 모두 위에서 현재 권한으로 거른 것이다. 여기서 권한이 넓어지지 않는다.
-            arranged = evidence_lanes.arrange(
-                q,
-                hits,
-                limit=max(1, self._max_hits) + guide_extra,
-                plan=plan,
-                seed=extra_hits,
-                lanes=lanes,
-                named_hits=named.hits,
-                digest_keys=digest_keys,
-                per_document=self._per_document_hits,
-                query=query,
-            )
-            hits = arranged.hits
-            evidence_lanes.note_lanes(
-                _lane_stats(lanes, named, arranged.stats, started=lane_started)
+            # 2겹: 색인이 아니라 원문 라인을 연다. 수집·정렬은 모든 답변 경로가 같은 함수다.
+            hits, named_unresolved = self._collect_evidence(
+                q, ctx, terms=terms, seed=extra_hits, path=lane_path
             )
 
         if not hits and scoped:

@@ -615,7 +615,8 @@ def test_lane_stats_are_numbers_and_fixed_codes_only(tmp_path):
         assert isinstance(stats[key], int), key
     assert isinstance(stats["attachmentRejectedByReason"], dict)
     words = {v for v in stats.values() if isinstance(v, str)}
-    assert words <= {"attachment", "chat", "balanced"}
+    # 우선 lane 낱말과 답변 경로 이름(`evidence_lanes.PATHS`)뿐이다.
+    assert words <= {"attachment", "chat", "balanced"} | evidence_lanes.PATHS
     # 질문·본문·파일명이 들어가지 않는다.
     flat = repr(stats)
     assert "가상현장A" not in flat and ".pdf" not in flat

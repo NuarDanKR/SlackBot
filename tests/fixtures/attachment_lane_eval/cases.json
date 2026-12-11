@@ -303,6 +303,122 @@
       "expect_unresolved": [],
       "forbidden": ["비밀채널본문"],
       "gold": ["제7조(해지 조건) 해지 조건은 2회 이상 지연 시로 한다."]
+    },
+    {
+      "id": "followup-table-reformat",
+      "shape": "「방금 파일 표로 다시 정리해줘」 — 이전 답의 첨부 좌표를 다시 열어 표 헤더·행·합계를 그대로",
+      "path": "scoped",
+      "prior_question": "가상현장G 공정률?",
+      "prior_terms": ["가상현장G", "공정률"],
+      "question": "방금 파일 표로 다시 정리해줘",
+      "terms": [],
+      "priority": "attachment",
+      "chat": {"count": 60, "template": "가상현장G 공정률 회의 때 다시 봅시다 {i}"},
+      "attachments": [
+        {
+          "file_id": "F0EVALG001",
+          "name": "가상현장G_주간보고.pdf",
+          "body": [
+            "# 가상현장G 주간 공정 보고",
+            "| 구분 | 계획 | 실적 | 차이 |",
+            "|---|---|---|---|",
+            "| 토공 | 100.0% | 100.0% | 0.0% |",
+            "| 공정률 | 51.0% | 48.6% | -2.4% |",
+            "| 합계 | 51.0% | 48.6% | -2.4% |"
+          ]
+        }
+      ],
+      "gold": ["| 구분 | 계획 | 실적 | 차이 |", "| 공정률 | 51.0% | 48.6% |", "| 합계 | 51.0% | 48.6% |"]
+    },
+    {
+      "id": "vision-over-local-ocr",
+      "shape": "현황판 사진 — Vision 전사와 깨진 로컬 OCR 이 충돌, 전사만 모델에",
+      "question": "가상현장H 현황판 공정률?",
+      "terms": ["가상현장H", "공정률"],
+      "priority": "attachment",
+      "chat": {"count": 30, "template": "가상현장H 공정률 사진 올렸습니다 {i}"},
+      "attachments": [
+        {
+          "file_id": "F0EVALH001",
+          "name": "가상현장H_현황판.png",
+          "body": ["가상현장H 공정률 4S.2% 깨진인식", "가상현장H 공정률 표 흐림"]
+        }
+      ],
+      "vision": {"attachment": 0, "lines": ["가상현장H 공정률 45.2% (계획 47.0%)"]},
+      "forbidden": ["4S.2% 깨진인식"],
+      "gold": ["가상현장H 공정률 45.2% (계획 47.0%)"]
+    },
+    {
+      "id": "summary-table-vs-chat",
+      "shape": "기간 요약 — 채팅 100줄과 90행 표 보고서, 표의 제목·헤더가 꼬리 자르기로 빠지면 안 됨",
+      "path": "summarize",
+      "question": "가상현장J 원가 보고서 요약해줘",
+      "terms": [],
+      "priority": "attachment",
+      "chat": {"count": 100, "template": "가상현장J 일정 공유 {i}"},
+      "attachments": [
+        {
+          "file_id": "F0EVALJ001",
+          "name": "가상현장J_원가보고서.xlsx",
+          "table": {
+            "title": "## 시트: 가상현장J 원가 현황",
+            "header": "| 공종 | 계획원가 | 실행원가 | 차이 |",
+            "rows": 90,
+            "row": "| 공종{n:02d} | {n}0억 | {n}1억 | 1억 |",
+            "special": {},
+            "total": "| 합계 | 4095억 | 4185억 | 90억 |"
+          }
+        }
+      ],
+      "gold": ["## 시트: 가상현장J 원가 현황", "| 공종 | 계획원가 | 실행원가 | 차이 |"]
+    },
+    {
+      "id": "advice-attachment-evidence",
+      "shape": "판단 질문 — 같은 낱말의 채팅 80줄 속에서 판단 근거가 될 첨부 표 행이 빠지면 안 됨",
+      "path": "advise",
+      "question": "가상현장K 원가율 초과인데 어떻게 대응하면 좋을까?",
+      "terms": ["가상현장K", "원가율"],
+      "priority": "attachment",
+      "chat": {"count": 80, "template": "가상현장K 원가율 대응 방안 고민 중 {i}"},
+      "attachments": [
+        {
+          "file_id": "F0EVALK001",
+          "name": "가상현장K_원가분석.xlsx",
+          "body": [
+            "## 시트: 원가분석",
+            "| 현장 | 계획원가율 | 실행원가율 | 초과 사유 |",
+            "|---|---|---|---|",
+            "| 가상현장K | 91.0% | 96.4% | 자재단가 상승 |",
+            "| 합계 | 91.0% | 96.4% | - |"
+          ]
+        }
+      ],
+      "gold": ["| 가상현장K | 91.0% | 96.4% | 자재단가 상승 |"]
+    },
+    {
+      "id": "followup-keeps-prior-attachment",
+      "shape": "후속 질문이 새 낱말로 재검색해도 이전 답의 첨부 좌표(표 행)를 잃지 않음",
+      "path": "followup",
+      "prior_question": "가상현장L 원가율?",
+      "prior_terms": ["가상현장L", "원가율"],
+      "question": "가상현장L 합계 기준으로 다시 봐줘",
+      "terms": ["가상현장L", "합계"],
+      "priority": "attachment",
+      "chat": {"count": 60, "template": "가상현장L 합계 원가율 회의 메모 {i}"},
+      "attachments": [
+        {
+          "file_id": "F0EVALL001",
+          "name": "가상현장L_원가표.xlsx",
+          "body": [
+            "## 시트: 원가표",
+            "| 현장 | 계획원가율 | 실행원가율 |",
+            "|---|---|---|",
+            "| 가상현장L | 88.0% | 90.5% |",
+            "| 합계 | 88.0% | 90.5% |"
+          ]
+        }
+      ],
+      "gold": ["| 가상현장L | 88.0% | 90.5% |", "| 합계 | 88.0% | 90.5% |"]
     }
   ]
 }

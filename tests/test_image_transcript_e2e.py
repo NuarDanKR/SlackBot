@@ -857,7 +857,9 @@ def test_the_answer_path_actually_calls_the_image_guide():
 
     from tybot import answer as answer_module
 
-    source = inspect.getsource(answer_module.AnswerEngine.answer)
+    # 답변·조언·후속 재검색은 공통 근거 수집 한 함수를 지난다(B-111 2단계).
+    assert "self._collect_evidence(" in inspect.getsource(answer_module.AnswerEngine.answer)
+    source = inspect.getsource(answer_module.AnswerEngine._collect_evidence)
     assert "self._with_approved_guide(query, hits, ctx)" in source
     assert "self._with_image_guide(query, hits, ctx)" in source
 

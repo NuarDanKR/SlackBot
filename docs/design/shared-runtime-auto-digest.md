@@ -207,7 +207,10 @@ digest 전용 파일(`channel-digest-cost.json`)은 이행 기간 동안 함께 
 | 구조 구간 | 표는 제목·헤더·구분선·일치 행(양옆)·합계, 「전체·비교·순위·표로」 는 표 전체(행 상한 80, 넘으면 일치 행 창). 조항·회의록은 가장 가까운 제목과 양옆 문단. 결정적 규칙, LLM 재정렬 없음 |
 | 최신성 | 최신 판만. 최신 판이 실패·보류·부분이거나 메시지가 지워졌으면 옛 판을 되살리지 않는다(`attachment_reader.iter_evidence`) |
 | 실패 표시 | 지목한 파일을 못 쓰면 확인한 내용 뒤 맨 끝 한 줄 `미확인 항목: 파일(변환 실패·변환 대기·일부만 변환·본문 없음)` |
-| 공통 경로 | TYBot·VIPBot 모두 `AnswerEngine.answer` 한 경로 |
+| 공통 경로 | TYBot·VIPBot 모두 같은 엔진. 답변·조언·후속 재검색은 **한 함수**(`AnswerEngine._collect_evidence`)로 모으고 줄 세운다. 복합 질문의 하위질문도 `respond` 를 지나 같은 함수에 닿는다(2단계) |
+| 다시 연 좌표 | 후속 질문의 `EvidenceRef`·주어진 근거는 `_arrange_reopened`(`arrange(reopen=True)`) — 새로 고르거나 덜지 않고 lane 순서·Vision 우선만. 이전 답 **문장**은 오지 않는다. 좌표는 `resolve_refs` 가 현재 ACL·최신 판으로 다시 연다 |
+| 기간 요약 | 채널 대화는 최근 꼬리, **첨부 문서는 질문 낱말이 맞은 구조 구간 또는 첫머리+합계**(`attachment_window`). 파일 질문이면 첨부 블록이 먼저, 전문 봇 글자 예산은 lane 별 몫(채팅 우선이면 첨부 1/4, 첨부 우선이면 채팅 1/8 — `budget_blocks`) |
+| 성능 | 첨부 경로는 **보이는 채널의 디렉터리만** 열거하고 목록은 디렉터리 `mtime` 으로 확인(`archive/attachment_inventory.py`, racy 2초 안은 기억 안 함). 「색인에 있다」 는 60초 기억(0줄은 매번 확인). 캐시는 권한 판정이 아니다 — 범위는 매 요청 `visible_channel_docs`, 읽은 문서는 다시 `visible_predicate` |
 
 감사: QA 기록 `lane_stats`(후보·선택·질문 첨부·지목 파일·색인 누락 보완·구조 구간 줄·거른
 이유별 수·단계별 ms·모델 입력의 첨부/채팅 수, 본문 없음). `answer_quality.weekly` 가 `lanes`

@@ -10,6 +10,23 @@
 
 결과는 숫자뿐이다: 모델 입력의 첨부/채팅 근거 수, 정답 줄(gold) 선택률, 첫 근거의 종류,
 걸린 시간. 질문·본문은 결과에 싣지 않는다.
+
+## 경로(B-111 2단계)
+
+사례의 `path` 가 어느 공개 경로로 부를지 정한다 — 모든 답변 경로가 같은 lane 정책을 쓰는지
+본다.
+
+| path | 부르는 것 |
+|---|---|
+| `answer`(기본) | `AnswerEngine.answer()` |
+| `advise` | `AnswerEngine.advise()` — 판단 질문의 사내 사실 근거 |
+| `summarize` | `AnswerEngine.summarize()` — 기간 요약(채널 대화는 꼬리, 첨부는 구조 구간·첫머리) |
+| `scoped` | `prior_question` 으로 한 번 답한 뒤 그 답의 `EvidenceRef` 를 현재 권한으로 다시 열어 |
+|  | `answer(evidence_hits=…)` — 「방금 파일 표로 다시」 |
+| `followup` | 위와 같이 다시 연 근거에 `_widen_followup`(새 낱말 재검색)을 더해 `answer` |
+
+`vision` 이 있으면 그 첨부(이미지)의 AI 전사 줄을 사진 길잡이가 돌려준 것처럼 넣는다 — 같은
+이미지의 로컬 OCR 줄(`forbidden`)이 모델에 가면 안 된다.
 """
 
 from __future__ import annotations
@@ -63,6 +80,9 @@ class CaseResult:
     #: 미확인 사유(`expect_unresolved`)를 기대한 사례면 1, 그 코드가 정확히 맞았으면 1.
     unresolved_checked: int = 0
     unresolved_correct: int = 0
+    path: str = "answer"
+    search_attachment_ms: int = 0
+    attachment_fallback_scanned: int = 0
 
     @property
     def attachment_selected(self) -> bool:
@@ -298,6 +318,67 @@ def _simulated_index(store, ctx, mode: str) -> Iterator[None]:
             setattr(search_index, name, value)
 
 
+@contextlib.contextmanager
+def _vision(store, ctx, case: dict) -> Iterator[None]:
+    """사례의 `vision` — 사진 길잡이가 그 이미지의 AI 전사 줄을 돌려준 것처럼 한다(DB 없음)."""
+    from . import image_guide
+    from .archive import attachment_reader
+    from .archive.store import RawLine, SearchHit
+
+    spec = case.get("vision")
+    if not spec:
+        yield
+        return
+    target = case["attachments"][int(spec.get("attachment", 0))]["name"]
+    doc = next(
+        d
+        for d in attachment_reader.archive_docs(store.root, store.visible_channel_docs(ctx))
+        if d.raw_lines and d.raw_lines[0].speaker == target
+    )
+    hits = [
+        SearchHit(
+            doc,
+            RawLine(
+                doc.raw_lines[0].ts,
+                target,
+                f"{image_guide.VISION_TRANSCRIPT_LABEL} {text}",
+                9000 + index,
+                doc.path,
+            ),
+            3,
+        )
+        for index, text in enumerate(spec["lines"])
+    ]
+    saved = image_guide.expand
+    image_guide.expand = lambda *_a, **_k: list(hits)
+    try:
+        yield
+    finally:
+        image_guide.expand = saved
+
+
+def _call(engine, case: dict, ctx, store, config: str) -> object:
+    """사례의 경로(`path`)대로 공개 경로를 부른다."""
+    from .intent import Intent
+
+    path = case.get("path", "answer")
+    terms = list(case.get("terms") or ()) or None
+    if path == "advise":
+        return engine.advise(case["question"], ctx, terms=terms)
+    if path == "summarize":
+        return engine.summarize(ctx, days=36500, question=case["question"], terms=None)
+    if path in ("scoped", "followup"):
+        prior = engine.answer(
+            case["prior_question"], ctx, terms=list(case.get("prior_terms") or ()) or None
+        )
+        hits, _dropped = store.resolve_refs(prior.evidence_refs, ctx)
+        if path == "followup":
+            intent = Intent("search", terms=list(terms or []), question=case["question"])
+            hits = engine._widen_followup(case["question"], ctx, intent, hits)
+        return engine.answer(case["question"], ctx, terms=terms, evidence_hits=hits)
+    return engine.answer(case["question"], ctx, terms=terms)
+
+
 def _evidence_lines(capture: _Capture) -> list[str]:
     if not capture.calls:
         return []
@@ -308,11 +389,21 @@ def _evidence_lines(capture: _Capture) -> list[str]:
     start, end = text.find("<원문>\n"), text.find("\n</원문>")
     if start < 0 or end < 0:
         return []
-    return [ln for ln in text[start + len("<원문>\n") : end].splitlines() if ln.strip()]
+    # 요약 블록 머리(`### 채널 …`)는 근거 줄이 아니다.
+    return [
+        ln
+        for ln in text[start + len("<원문>\n") : end].splitlines()
+        if ln.strip() and not ln.startswith("### ")
+    ]
 
 
 def _speaker(line: str) -> str:
-    _, _, rest = line.partition(") ")
+    """근거 줄의 발화자 칸. 답변 근거는 `[시각] (채널) 발화자: 본문`, 요약 근거는
+    `[시각] 발화자: 본문` 이다."""
+    if ") " in line.split(": ", 1)[0]:
+        _, _, rest = line.partition(") ")
+    else:
+        _, _, rest = line.partition("] ")
     speaker, _, _ = rest.partition(": ")
     return speaker
 
@@ -331,7 +422,9 @@ def run_case(
             # 색인 경로를 쓰게 전수 탐색을 끈다(운영 대규모 범위와 같은 길).
             engine._exhaustive_max_lines = 0
         stack.enter_context(_simulated_index(store, ctx, case.get("index", "")))
+        stack.enter_context(_vision(store, ctx, case))
         lane_stats: dict[str, Any] = {}
+        trail: list[dict] = []
         try:
             from . import evidence_lanes  # lane 도입 뒤에만 있다
 
@@ -339,9 +432,7 @@ def run_case(
         except ImportError:
             evidence_lanes = None
         started = time.perf_counter()
-        answer = engine.answer(
-            case["question"], ctx, terms=list(case.get("terms") or ()) or None
-        )
+        answer = _call(engine, case, ctx, store, config)
         elapsed = round((time.perf_counter() - started) * 1000)
         if evidence_lanes is not None:
             trail = evidence_lanes.lane_trail()
@@ -380,6 +471,12 @@ def run_case(
             expected_unresolved is not None
             and got_unresolved == dict(Counter(code for _, code in expected_unresolved))
         ),
+        path=case.get("path", "answer"),
+        # 질문 하나에서 검색이 여러 번 돌 수 있다(후속 질문: 이전 답 + 재검색) — 합친다.
+        search_attachment_ms=sum(int(t.get("searchAttachmentMs", 0) or 0) for t in trail),
+        attachment_fallback_scanned=sum(
+            int(t.get("attachmentFallbackScanned", 0) or 0) for t in trail
+        ),
     )
 
 
@@ -393,7 +490,24 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     if not results:
         return {"cases": 0}
     gold_total = sum(r.gold_total for r in results)
+    by_path: dict[str, list[CaseResult]] = {}
+    for r in results:
+        by_path.setdefault(r.path, []).append(r)
     return {
+        "byPath": {
+            path: {
+                "cases": len(rows),
+                "casesAllGold": sum(1 for r in rows if r.attachment_selected),
+                "forbiddenFound": sum(r.forbidden_found for r in rows),
+                "searchAttachmentMs": sum(r.search_attachment_ms for r in rows),
+                "attachmentFallbackScanned": sum(r.attachment_fallback_scanned for r in rows),
+                "meanMs": round(sum(r.elapsed_ms for r in rows) / len(rows), 1),
+            }
+            for path, rows in sorted(by_path.items())
+        },
+        "forbiddenFound": sum(r.forbidden_found for r in results),
+        "searchAttachmentMs": sum(r.search_attachment_ms for r in results),
+        "attachmentFallbackScanned": sum(r.attachment_fallback_scanned for r in results),
         "cases": len(results),
         "meanInputLines": round(sum(r.input_lines for r in results) / len(results), 1),
         "meanAttachmentLines": round(sum(r.attachment_lines for r in results) / len(results), 1),

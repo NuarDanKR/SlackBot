@@ -193,7 +193,19 @@ def summary_stats(row: dict) -> list[dict[str, int]]:
 
 
 #: 근거 lane 숫자(B-111)에서 보여 주는 낱말 값. 그 밖의 문자열은 버린다.
-_LANE_WORDS = frozenset({"attachment", "chat", "balanced"})
+_LANE_WORDS = frozenset(
+    {
+        "attachment",
+        "chat",
+        "balanced",
+        # 어느 답변 경로가 lane 을 거쳤나(`evidence_lanes.PATHS`).
+        "answer",
+        "advise",
+        "summarize",
+        "followup",
+        "scoped",
+    }
+)
 
 
 def lane_stats(row: dict) -> list[dict]:

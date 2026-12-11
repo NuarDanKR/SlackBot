@@ -18,7 +18,10 @@ CTX = RequestContext(workspace="mgmt", channels=frozenset({"#plan"}))
 def _hit(text, path, lineno):
     return SimpleNamespace(
         doc=SimpleNamespace(path=Path(path)),
-        line=SimpleNamespace(text=text, lineno=lineno, speaker="담당", source_path=None),
+        # 공통 근거 수집(`_collect_evidence`, B-111)이 줄 시각·메시지 좌표로 정렬한다.
+        line=SimpleNamespace(
+            text=text, lineno=lineno, speaker="담당", source_path=None, ts="", message_ts=None
+        ),
         score=1,
     )
 

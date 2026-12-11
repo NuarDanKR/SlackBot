@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from tybot import attachment_lane_eval as lane_eval
+from tybot import evidence_lanes
 
 
 def test_the_case_table_covers_every_packet_shape():
@@ -24,6 +25,8 @@ def test_the_case_table_covers_every_packet_shape():
         # 미확인 사유를 보는 사례(rhwp 대기·실패 등)는 근거가 없는 것이 정답이다.
         assert case["gold"] or case.get("expect_unresolved"), case["id"]
         bodies = [line for spec in case["attachments"] for line in lane_eval.attachment_body(spec)]
+        # 사진 사례의 정답은 AI 전사 줄이다(사진 길잡이가 돌려주는 것으로 흉내 낸다).
+        bodies += list((case.get("vision") or {}).get("lines") or ())
         # 정답 줄은 합성 첨부 본문에 실제로 있어야 한다 — 없으면 선택률이 늘 0 이다.
         for gold in case["gold"]:
             assert any(gold in line for line in bodies), (case["id"], gold)
@@ -39,7 +42,9 @@ def test_a_case_run_reports_numbers_only(tmp_path):
     row = lane_eval.as_rows([result])[0]
     text_values = [v for v in row.values() if isinstance(v, str)]
     # 문자열은 사례 ID·설정·종류 코드뿐이다.
-    assert set(text_values) <= {case["id"], "tybot", "attachment", "chat", "none"}
+    assert set(text_values) <= {case["id"], "tybot", "attachment", "chat", "none"} | set(
+        evidence_lanes.PATHS
+    )
 
 
 def test_summary_counts_selection_rate_and_time():
@@ -108,3 +113,26 @@ def test_summary_reports_latest_revision_and_unresolved_accuracy():
     assert lane_eval.summarize(rows[:1][:0] or [lane_eval.CaseResult("z", *base)])[
         "unresolvedReasonAccuracy"
     ] is None
+
+
+def test_stage_two_cases_cover_every_answer_path_and_report_per_path(tmp_path):
+    """B-111 2단계 — 요약·조언·후속(scoped·widen)·Vision 사례. 경로별 숫자가 결과에 실린다."""
+    suite = lane_eval.load_cases()
+    ids = {case["id"] for case in suite["cases"]}
+    assert {
+        "followup-table-reformat",
+        "vision-over-local-ocr",
+        "summary-table-vs-chat",
+        "advice-attachment-evidence",
+        "followup-keeps-prior-attachment",
+    } <= ids
+    results = [
+        lane_eval.run_case(suite, case, root=tmp_path / case["id"])
+        for case in suite["cases"]
+        if case.get("path") or case.get("vision")
+    ]
+    assert all(r.forbidden_found == 0 for r in results)
+    summary = lane_eval.summarize(results)
+    assert set(summary["byPath"]) == {"answer", "advise", "summarize", "scoped", "followup"}
+    assert all(row["casesAllGold"] == row["cases"] for row in summary["byPath"].values())
+    assert isinstance(summary["attachmentFallbackScanned"], int)

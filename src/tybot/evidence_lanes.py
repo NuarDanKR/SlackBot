@@ -384,7 +384,124 @@ def expand_structure(hits: list[SearchHit], *, whole: bool) -> tuple[list[Search
     return out, added
 
 
+# --- 기간 요약의 첨부 몫 ------------------------------------------------------------
+
+#: 기간 요약에서 첨부 문서 하나가 「일치 줄」 로 여는 줄 수(상한의 몫). 나머지는 구조 구간이다.
+SUMMARY_MATCH_SHARE = 3
+#: 일치 줄이 없을 때 첫머리 뒤에 따로 남기는 합계 행 수.
+SUMMARY_TOTAL_ROWS = 4
+
+
+def attachment_window(doc, lines, *, query: str, cap: int, whole: bool = False):
+    """기간 요약에서 **첨부 문서 하나**가 받는 줄(B-111). `(줄 — 원래 순서, 더한 구조 줄 수, 방식)`.
+
+    채널 대화는 최근 `cap` 줄(꼬리)을 받는다. 첨부에 같은 규칙을 쓰면 긴 표의 **꼬리**만 남아
+    제목·헤더가 빠지고, 모델은 숫자가 어느 열인지 모른다. 첨부는 시각이 한 값이라 「최근」 이
+    뜻이 없다. 그래서
+
+    - `all` — 상한 안이면 전부
+    - `match` — 질문 낱말이 본문에 맞으면 그 줄과 구조 구간(제목·헤더·구분선·이웃 행·합계)
+    - `head` — 안 맞으면 첫머리(제목·개요·표 헤더)와 합계 행
+
+    결정적 규칙이다(LLM 없음). 권한 판정은 하지 않는다 — `doc` 는 이미 보이는 문서다.
+    """
+    from . import search_index
+
+    lines = list(lines)
+    cap = max(1, int(cap))
+    if len(lines) <= cap:
+        return lines, 0, "all"
+    tokens = search_index.tokens_of(query) if query else []
+    scored = []
+    if tokens:
+        for line in lines:
+            score = search_index.score_line(tokens, query, "", line.text or "")
+            if score:
+                scored.append(SearchHit(doc=doc, line=line, score=score))
+    if scored:
+        scored.sort(key=lambda h: (-h.score, h.line.lineno))
+        matched = scored[: max(1, cap // SUMMARY_MATCH_SHARE)]
+        expanded, _added = expand_structure(matched, whole=whole)
+        keep = {h.line.lineno for h in matched}
+        for hit in expanded:
+            if len(keep) >= cap:
+                break
+            keep.add(hit.line.lineno)
+        return [ln for ln in lines if ln.lineno in keep], max(0, len(keep) - len(matched)), "match"
+    totals = [ln for ln in lines if _TOTAL.search(ln.text or "")][:SUMMARY_TOTAL_ROWS]
+    head_room = max(1, cap - len(totals))
+    keep = {ln.lineno for ln in lines[:head_room]} | {ln.lineno for ln in totals}
+    return [ln for ln in lines if ln.lineno in keep], 0, "head"
+
+
+def budget_blocks(parts, kinds, *, budget: int, priority: str):
+    """요약 근거 블록을 글자 예산 안에서 고른다 — **lane 별 몫**을 먼저 보장한다(B-111).
+
+    `parts` 는 `(블록, 출처, 줄)` 목록, `kinds` 는 블록마다 `attachment`·`chat`. 우선 lane 이
+    예산을 다 먹지 않게 상대 lane 에 몫(첨부 우선이면 채팅 1/8, 아니면 첨부 1/4)을 떼어 둔다 —
+    예전에는 채널 문서가 앞에 있어 첨부 블록이 늘 먼저 「한도 초과」 로 빠졌다. 몫을 못 쓰면
+    남은 자리는 다시 원래 순서로 채운다. 돌려주는 것은 `(고른 위치, 뺀 위치)` — 원래 순서다.
+    """
+    primary = "attachment" if priority == PRIORITY_ATTACHMENT else "chat"
+    other = "chat" if primary == "attachment" else "attachment"
+    reserve_share = 8 if primary == "attachment" else 4
+    has_other = any(k == other for k in kinds)
+    reserve = budget // reserve_share if has_other else 0
+    chosen: set[int] = set()
+    used = 0
+
+    def size(index: int) -> int:
+        return len(parts[index][0]) + (2 if chosen else 0)
+
+    def take(index: int, limit: int) -> None:
+        nonlocal used
+        cost = size(index)
+        if used + cost <= limit:
+            chosen.add(index)
+            used += cost
+
+    order = list(range(len(parts)))
+    for index in order:
+        if kinds[index] == primary:
+            take(index, budget - reserve)
+    for index in order:
+        if kinds[index] == other:
+            take(index, budget)
+    for index in order:
+        if index not in chosen:
+            take(index, budget)
+    picked = [i for i in order if i in chosen]
+    omitted = [i for i in order if i not in chosen]
+    return picked, omitted
+
+
 # --- 합치기 -------------------------------------------------------------------
+
+
+#: 관측용 답변 경로 이름(`arrange(path=…)`, QA `lane_stats[].path`). 고정 낱말이다.
+PATH_ANSWER = "answer"
+PATH_ADVISE = "advise"
+PATH_SUMMARIZE = "summarize"
+PATH_FOLLOWUP = "followup"
+PATH_SCOPED = "scoped"
+PATHS = frozenset({PATH_ANSWER, PATH_ADVISE, PATH_SUMMARIZE, PATH_FOLLOWUP, PATH_SCOPED})
+
+
+def _grouped(hits: list[SearchHit]) -> list[SearchHit]:
+    """문서가 처음 나온 순서대로 묶고, 문서 안은 Vision 전사 → 원래 줄 순서(재개방용)."""
+    groups: dict[str, list[SearchHit]] = {}
+    for hit in hits:
+        groups.setdefault(_doc_key(hit), []).append(hit)
+    out: list[SearchHit] = []
+    for group in groups.values():
+        out.extend(sorted(group, key=lambda h: (not is_vision(h), h.line.lineno)))
+    return out
+
+
+def is_question_attachment(hit: SearchHit) -> bool:
+    """이번 질문에 붙여 올린 파일에서 만든 임시 근거 줄(`pilot._question_file_hits`)."""
+    doc = hit.doc
+    return doc.channel_id is None and Path(str(doc.path)).name == "__question_attachment__.txt"
 
 
 @dataclass
@@ -476,12 +593,22 @@ def arrange(
     per_document: int = 0,
     terms=None,
     query: str = "",
+    reopen: bool = False,
+    path: str = PATH_ANSWER,
 ) -> Arranged:
     """후보를 lane 별로 나눠 질문 유형대로 다시 줄 세운다. **권한 판정은 하지 않는다.**
 
     `hits` 는 기존 검색·길잡이·질문 첨부·실시간을 합친 목록이다. `lanes` 는 저장소가 lane
     별로 따로 줄 세운 후보(`ArchiveStore.search_lanes`)라 섞인 순위표에서 밀린 첨부가 여기
     남아 있다. 둘 다 요청자의 현재 권한으로 이미 거른 것이다.
+
+    `reopen=True` 는 **다시 연 원문 좌표**(후속 질문의 `EvidenceRef`·이전 근거)를 줄 세울
+    때다. 그 줄들은 이전 답이 이미 고르고 구조 구간까지 연 것이라 다시 고르지 않는다 —
+    파일 이름만 맞은 줄 덜기·구조 구간 더하기·점수 재정렬을 하지 않고, 들어온 순서를 지킨 채
+    lane 순서(질문 첨부 → 지목 파일 → 우선 lane → 나머지)와 Vision 우선만 적용한다.
+    「방금 파일 표로 다시」 처럼 새 낱말이 본문에 안 맞는 질문에서 표 헤더·합계가 빠지지 않게다.
+
+    `path` 는 관측용 고정 낱말(`PATHS`)이다 — 어느 답변 경로가 lane 을 거쳤는지 센다.
     """
     started = time.perf_counter_ns()
     plan = plan or plan_for(question, terms)
@@ -544,9 +671,14 @@ def arrange(
         else:
             chat.append(hit)
 
-    body = _body_scores([*attachments, *named], query or question)
-    attachments = _ranked(_drop_filename_only(attachments, body, rejected), body)
-    named = _ranked(_drop_filename_only(named, body, rejected), body)
+    if reopen:
+        # 이미 고른 줄이다 — 덜거나 다시 매기지 않고 문서끼리만 묶는다.
+        attachments = _grouped(attachments)
+        named = _grouped(named)
+    else:
+        body = _body_scores([*attachments, *named], query or question)
+        attachments = _ranked(_drop_filename_only(attachments, body, rejected), body)
+        named = _ranked(_drop_filename_only(named, body, rejected), body)
     if plan.priority != PRIORITY_CHAT:
         # 파일 질문에서 업로드 안내 줄은 맨 뒤 — 파일명만 맞힌 줄이 본문 자리를 먹지 않게.
         chat.sort(key=is_file_notice)
@@ -578,8 +710,12 @@ def arrange(
     rejected["over_budget"] += (len(attachments) - len(att_pick)) + (len(named) - len(named_pick))
 
     expand_started = time.perf_counter_ns()
-    named_out, named_added = expand_structure(named_pick, whole=plan.whole)
-    att_out, att_added = expand_structure(att_pick, whole=plan.whole)
+    if reopen:
+        named_out, named_added = _grouped(named_pick), 0
+        att_out, att_added = _grouped(att_pick), 0
+    else:
+        named_out, named_added = expand_structure(named_pick, whole=plan.whole)
+        att_out, att_added = expand_structure(att_pick, whole=plan.whole)
     expand_ms = (time.perf_counter_ns() - expand_started) // 1_000_000
 
     if plan.priority == PRIORITY_CHAT:
@@ -588,6 +724,8 @@ def arrange(
         ordered = [*current, *named_out, *att_out, *chat_pick, *live]
 
     stats = {
+        "path": path if path in PATHS else PATH_ANSWER,
+        "reopen": int(bool(reopen)),
         "priority": plan.priority,
         "whole": int(plan.whole),
         "named": len(plan.named),
