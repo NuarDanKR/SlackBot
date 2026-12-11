@@ -603,14 +603,17 @@ REJECT_MESSAGE_DELETED = "message_deleted"
 
 def iter_evidence(
     root: Path | str, channel_docs, *, cache: DocCache | None = None,
-    paths: set[str] | None = None, rejected=None,
+    paths: set[str] | None = None, rejected=None, files: list[Path] | None = None,
 ) -> Iterator[AttachmentDoc]:
     """Yield current evidence one file-id family at a time.
 
     `rejected`(Counter)를 주면 **최신 판**이 근거가 못 된 이유를 센다 — 변환 실패·보류·부분
     (`not_converted`), 빈 본문, 옛 raw 와 중복, 붙은 메시지 삭제. 옛 판은 세지 않는다.
+
+    `files` 를 주면 아카이브 전체를 열거하지 않고 그 파일만 본다(B-111 P0-7). 호출부는 파일
+    가족의 revision 파일을 **전부** 넘겨야 한다 — 일부만 넘기면 최신 판을 못 보고 옛 판이 선다.
     """
-    files = source_files(root)
+    files = source_files(root) if files is None else list(files)
     requested: set[Path] | None = None
     if paths is not None:
         base = Path(root).resolve()
@@ -752,10 +755,12 @@ def archive_docs(
 
 def iter_archive_docs(
     root: Path | str, channel_docs, *, cache: DocCache | None = None,
-    paths: set[str] | None = None, rejected=None,
+    paths: set[str] | None = None, rejected=None, files: list[Path] | None = None,
 ) -> Iterator[ArchiveDoc]:
     """Yield searchable attachments without retaining the full archive list."""
-    for doc in iter_evidence(root, channel_docs, cache=cache, paths=paths, rejected=rejected):
+    for doc in iter_evidence(
+        root, channel_docs, cache=cache, paths=paths, rejected=rejected, files=files
+    ):
         if cache is None:
             yield as_archive_doc(doc, root)
             continue

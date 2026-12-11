@@ -679,6 +679,10 @@ class RawCache:
 #: 묶어 두는 이유는 흔한 낱말 하나가 아카이브 전체를 객체로 만들기 때문이다.
 SCAN_KEEP_FACTOR = 64
 
+#: 「이 첨부 경로는 색인에 있다」 를 기억하는 시간(초)과 상한(B-111 P0-7). 0줄은 기억하지 않는다.
+INDEXED_SEEN_TTL_S = 60.0
+INDEXED_SEEN_MAX = 200_000
+
 
 class _RelPaths:
     """한 번의 조회 안에서 쓰는 경로 변환 표.
@@ -818,6 +822,13 @@ class ArchiveStore:
         from . import attachment_reader
 
         self._attachments = attachment_reader.DocCache()
+        # 첨부 경로 목록(디렉터리 시각으로 확인)과 「색인에 있다」 확인 결과(B-111 P0-7).
+        # 둘 다 권한 판정이 아니다 — 범위는 매 요청의 `visible_channel_docs` 로 정한다.
+        from .attachment_inventory import AttachmentInventory
+
+        self._inventory = AttachmentInventory(self.root)
+        self._indexed_lock = threading.Lock()
+        self._indexed_seen: dict[str, float] = {}
 
     def cache_stats(self) -> dict[str, int]:
         """감사 기록용 누적 계수. 파일 경로·질문·본문은 포함하지 않는다."""
@@ -1546,31 +1557,62 @@ class ArchiveStore:
         lanes.set_attachments(attachment_hits)
         return lanes
 
-    def _attachment_index_missing(self, channel_docs) -> set[str] | None:
-        """보이는 채널의 첨부 파일 중 **색인에 한 줄도 없는** 상대 경로. DB 를 못 보면 `None`.
-
-        파일을 열지 않고 경로(`attachment_reader._family_key`)로만 채널을 가린다. 권한 밖
-        채널의 경로는 DB 에도 묻지 않는다.
-        """
-        from .. import search_index
-        from . import attachment_reader
-
-        scopes = {
+    @staticmethod
+    def _attachment_scopes(channel_docs) -> set[tuple[str, str]]:
+        return {
             (str(doc.workspace or ""), str(doc.channel_id or ""))
             for doc in channel_docs
             if doc.channel_id
         }
-        if not scopes:
-            return set()
-        rels = _RelPaths(self.root)
-        paths: list[str] = []
-        for path in attachment_reader.source_files(self.root):
-            family = attachment_reader._family_key(path, self.root)
-            if len(family) == 3 and (family[0], family[1]) in scopes:
-                paths.append(rels.of(path))
+
+    def _indexed_counts(self, paths: list[str]) -> dict[str, int] | None:
+        """`search_index.indexed_counts` 앞의 짧은 기억 — **색인에 있다** 는 답만 기억한다.
+
+        첨부 정본은 revision 마다 새 파일이라, 한 번 색인된 경로가 다시 0줄이 되는 일은 재색인
+        사고뿐이다. 그래서 양수만 `INDEXED_SEEN_TTL_S` 동안 기억하고, 0줄·처음 보는 경로는 매번
+        DB 에 묻는다 — 색인 누락 첨부는 이 기억 때문에 놓치지 않는다. DB 를 못 보면 `None`.
+        """
+        from .. import search_index
+
+        now = time.monotonic()
+        with self._indexed_lock:
+            known = {p for p in paths if self._indexed_seen.get(p, 0.0) > now}
+        ask = [p for p in paths if p not in known]
+        counts = search_index.indexed_counts(ask) if ask else {}
+        if counts is None:
+            return None
+        expiry = now + INDEXED_SEEN_TTL_S
+        with self._indexed_lock:
+            if len(self._indexed_seen) > INDEXED_SEEN_MAX:
+                self._indexed_seen = {k: v for k, v in self._indexed_seen.items() if v > now}
+            for path, count in counts.items():
+                if count:
+                    self._indexed_seen[path] = expiry
+        out = dict(counts)
+        out.update({p: 1 for p in known})
+        return out
+
+    def _attachment_inventory(self, channel_docs):
+        """보이는 채널의 첨부 파일 가족 → revision 파일, 그리고 상대 경로 → 가족 열쇠.
+
+        보이는 범위의 컨테이너 디렉터리만 연다(`AttachmentInventory`). 예전처럼 아카이브 전체를
+        열거하고 파일마다 `resolve()` 로 채널을 가리지 않는다.
+        """
+        families = self._inventory.families(self._attachment_scopes(channel_docs))
+        rel_to_family = {rel: key for key, files in families.items() for _path, rel in files}
+        return families, rel_to_family
+
+    def _attachment_index_missing(self, channel_docs, inventory=None) -> set[str] | None:
+        """보이는 채널의 첨부 파일 중 **색인에 한 줄도 없는** 상대 경로. DB 를 못 보면 `None`.
+
+        파일을 열지 않고 디렉터리 목록으로만 채널을 가린다. 권한 밖 채널의 경로는 DB 에도
+        묻지 않는다.
+        """
+        _families, rel_to_family = inventory or self._attachment_inventory(channel_docs)
+        paths = sorted(rel_to_family)
         if not paths:
             return set()
-        counts = search_index.indexed_counts(paths)
+        counts = self._indexed_counts(paths)
         if counts is None:
             return None
         return {path for path in paths if not counts.get(path, 0)}
@@ -1589,18 +1631,22 @@ class ArchiveStore:
         읽은 문서는 줄 전부를 같은 점수 함수로 매긴다(`_scan`). 후보 좌표의 줄만 보면, 같은
         문서의 다른 일치 줄이 창 밖이었다는 이유로 빠진다. 최신 판·삭제·실패 판 거르기는
         `attachment_reader.iter_evidence` 한 곳이 한다 — 옛 판 경로를 넘겨도 되살아나지 않는다.
+
+        읽을 파일은 **보이는 범위의 경로 목록**(`_attachment_inventory`)에서만 고른다. DB 후보가
+        범위 밖 경로를 가리켜도 열지 않고, 고른 가족의 revision 파일은 전부 넘겨 최신 판을 고른다.
         """
         from .. import search_index
         from . import attachment_reader
 
-        paths = {
-            cand.doc_path for cand in found if "attachments" in Path(cand.doc_path).parts
-        }
+        paths = {cand.doc_path for cand in found if "attachments" in Path(cand.doc_path).parts}
         channel_names = sorted({d.channel for d in channel_docs if d.channel})
         dedicated = search_index.attachment_candidates(query, channel_names)
         if dedicated:
             paths.update(cand.doc_path for cand in dedicated)
-        missing = self._attachment_index_missing(channel_docs)
+        inventory = self._attachment_inventory(channel_docs)
+        families, rel_to_family = inventory
+        lanes.stats["attachmentInventoryFiles"] = len(rel_to_family)
+        missing = self._attachment_index_missing(channel_docs, inventory)
         if missing is None:
             lanes.stats["attachmentIndexUnknown"] = 1
         else:
@@ -1610,20 +1656,26 @@ class ArchiveStore:
             # 색인 누락을 확인할 수 없고 첨부 후보도 없다. 첨부 lane 이 비었다고 단정하지 않고
             # 첨부만 파일에서 훑는다 — 채팅 후보가 있다는 이유로 건너뛰지 않는다(B-111).
             return self._scan_attachments(lanes, query, tokens, channel_docs, ctx, channels)
-        if not paths:
+        wanted = {rel_to_family[p] for p in paths if p in rel_to_family}
+        if not wanted:
             return []
+        files = [Path(path) for key in sorted(wanted) for path, _rel in families[key]]
         rejected: Counter = Counter()
         permitted = self._visible_predicate(ctx)
         keep = max(lanes.limit, 1) * SCAN_KEEP_FACTOR
         hits: list[SearchHit] = []
         rels = _RelPaths(self.root)
         for doc in attachment_reader.iter_archive_docs(
-            self.root, channel_docs, cache=self._attachments, paths=paths, rejected=rejected
+            self.root, channel_docs, cache=self._attachments, rejected=rejected, files=files
         ):
+            rel = rels.of(doc.path)
+            # 후보·색인 누락이 가리킨 **그 파일**이 최신 판일 때만 읽는다(옛 `paths` 계약과 같다).
+            if rel not in paths:
+                continue
             if not permitted(doc) or (channels is not None and doc.channel not in channels):
                 continue
             lanes.stats["attachmentDocsRead"] = lanes.stats.get("attachmentDocsRead", 0) + 1
-            if missing and rels.of(doc.path) in missing:
+            if missing and rel in missing:
                 lanes.stats["attachmentFallbackScanned"] = (
                     lanes.stats.get("attachmentFallbackScanned", 0) + 1
                 )

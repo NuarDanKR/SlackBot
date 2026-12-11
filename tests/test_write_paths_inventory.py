@@ -66,6 +66,8 @@ WRITE_PATHS: dict[str, str] = {
     # B-111 첨부 lane 회귀 평가. 합성 사례를 **임시 디렉터리에만** 쓴다 — 운영 아카이브
     # 경로를 모르고 Slack 을 부르지 않는다. 운영 쓰기 함수를 그대로 써야 형식이 같다.
     "src/tybot/attachment_lane_eval.py": "out-of-scope",
+    # B-111 첨부 lane 성능 측정. 합성 아카이브를 **호출자가 준 임시 디렉터리에만** 쓴다.
+    "src/tybot/attachment_lane_perf.py": "out-of-scope",
 }
 
 #: 문지기를 지났다고 인정하는 호출. 이름이 바뀌면 여기도 바뀌어야 한다.
