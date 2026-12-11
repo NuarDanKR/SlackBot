@@ -42,6 +42,10 @@ TOKEN_RE = re.compile(r"[0-9A-Za-z가-힣]{2,}")
 
 # 한 질문에 DB 에서 끌어올 후보 상한. 점수는 우리가 다시 매기므로 넉넉히 받는다.
 CANDIDATE_LIMIT = 500
+#: 첨부 전용 후보 창(B-111). 공용 창(500줄)을 같은 낱말의 채팅이 채워도 첨부 몫이 남는다.
+ATTACHMENT_CANDIDATE_LIMIT = 200
+#: 첨부 정본 경로 표지. `attachment_reader.is_attachment_doc` 와 같은 판정(경로에 `attachments`).
+ATTACHMENT_PATH = "strpos(doc_path, '/attachments/') > 0"
 
 # 구절이 그대로 들어 있으면 얹는 점수. 토큰이 흩어져 맞은 줄보다 앞세운다.
 PHRASE_BONUS = 3
@@ -222,7 +226,32 @@ def _match(word: str, params: list) -> str:
     return "(" + " OR ".join(parts) + ")"
 
 
-def _ranked_candidates(cur, words: list[str], channels: list[str], limit: int) -> list[Candidate]:
+def attachment_candidates(
+    query: str, channels: list[str], *, limit: int = ATTACHMENT_CANDIDATE_LIMIT
+) -> list[Candidate] | None:
+    """첨부 정본 줄만의 후보(B-111). **DB 를 못 쓰면 `None`** — `candidates` 와 같은 약속이다.
+
+    공용 후보 창은 낱말을 많이 맞힌 줄부터 500줄이라, 보고서를 올리며 같은 낱말을 쓴 채팅이
+    창을 채우면 첨부 줄은 후보에도 못 든다. 첨부 lane 은 자기 창을 따로 받는다.
+    `channels` 는 이미 권한을 통과한 채널 목록이다.
+    """
+    words = list(dict.fromkeys(tokens_of(query)))
+    if not words or not channels:
+        return [] if channels else None
+    conn = _connect()
+    if conn is None:
+        return None
+    try:
+        with conn, conn.cursor() as cur:
+            return _ranked_candidates(cur, words, channels, limit, attachments_only=True)
+    except Exception as exc:  # noqa: BLE001 - 조회 실패는 파일 스캔으로 넘긴다
+        log.warning("첨부 후보 조회 실패 — 파일 스캔으로 넘어갑니다: %s", exc)
+        return None
+
+
+def _ranked_candidates(
+    cur, words: list[str], channels: list[str], limit: int, *, attachments_only: bool = False
+) -> list[Candidate]:
     """**낱말을 많이 맞춘 줄부터**, 같으면 최근 줄부터 후보를 고른다.
 
     예전에는 낱말 중 **하나라도** 든 줄을 최근 순으로 500줄 잘랐다. 「현장」·「보고」
@@ -253,12 +282,13 @@ def _ranked_candidates(cur, words: list[str], channels: list[str], limit: int) -
             for r in cur.fetchall()
         ]
 
+    scope = f" AND {ATTACHMENT_PATH}" if attachments_only else ""
     params: list = [channels]
     every = " AND ".join(_match(w, params) for w in words)
     params.append(limit)
     found = run(
         f"""SELECT doc_path, line_no, spoken_at FROM raw_line
-             WHERE channel = ANY(%s) AND {every}
+             WHERE channel = ANY(%s) AND {every}{scope}
              ORDER BY spoken_at DESC LIMIT %s""",
         params,
     )
@@ -273,7 +303,7 @@ def _ranked_candidates(cur, words: list[str], channels: list[str], limit: int) -
     params.append(limit - len(found))
     return found + run(
         f"""SELECT doc_path, line_no, spoken_at, {matched} AS matched FROM raw_line
-             WHERE channel = ANY(%s) AND ({some}) AND NOT ({every})
+             WHERE channel = ANY(%s) AND ({some}) AND NOT ({every}){scope}
              ORDER BY matched DESC, spoken_at DESC LIMIT %s""",
         params,
     )

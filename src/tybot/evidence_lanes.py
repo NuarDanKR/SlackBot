@@ -1,0 +1,668 @@
+"""근거 lane — 첨부 본문과 채팅을 **따로 모으고 따로 줄 세운 뒤** 질문 유형에 맞게 합친다(B-111).
+
+## 왜 lane 인가
+
+예전에는 채팅 원문과 첨부 본문이 한 순위표에서 점수·최신순으로 섰다. 사람은 보고서를
+올리면서 「주간보고 올렸습니다 공정률 확인 부탁」 처럼 **질문과 같은 낱말**을 채팅에 쓰고,
+보고서의 정답 행(「| 공정률 | 45.0% | 43.2% |」)은 낱말 하나만 맞는다. 그래서 같은 낱말의
+채팅 수십 줄이 근거 자리를 다 채우고, 답이 든 첨부는 모델에 가지 못했다. 모델은 「원문에
+수치가 없다」 고 답했고, 사람은 올린 파일을 봇이 못 읽는다고 받아들였다.
+
+lane 은 **권한을 넓히지 않는다.** 여기 들어오는 후보는 전부 `ArchiveStore` 가 요청자의
+현재 권한(`visible_docs`)으로 이미 거른 것이다. 이 모듈은 고르고 줄 세우기만 한다.
+
+## 순서 계약
+
+| 자리 | 무엇 | 상한 |
+|---|---|---|
+| 1 | 이번 질문에 직접 붙인 파일(질문 첨부) | 상한 밖 — 빠지면 안 되는 입력 |
+| 2 | 질문이 이름으로 지목한 파일의 본문 | 근거 상한 안 |
+| 3 | 우선 lane — 파일·표·금액 질문은 첨부, 대화·발언 질문은 채팅 | 남은 자리 |
+| 4 | 나머지 lane — 채팅(첨부 우선일 때) / 첨부(채팅 우선일 때, 최소 몫 보장) | 남은 자리 |
+| 5 | 실시간 대화(B-108) | 기존 상한 그대로 |
+
+첨부 lane 안에서는 문서끼리 묶고, 문서 안에서는 Vision 전사가 먼저, 그다음 **원래 줄 순서**다.
+표의 행이 헤더와 떨어져 섞이면 모델은 그 숫자가 어느 열인지 모른다.
+
+## 구조 구간 다시 열기
+
+일치한 한 줄만 보내지 않는다. 같은 문서에서 Markdown 표면 표 제목·헤더·구분선·일치 행과
+양옆 행·합계 행을, 조항·회의록이면 가장 가까운 제목과 양옆 문단을 함께 연다.
+「전체·모두·비교·순위·표로」 요청이면 관련 표를 통째로(행 상한 안에서) 연다. 추가 LLM
+호출은 없다 — 전부 결정적 규칙이다.
+
+## 관측
+
+QA 기록 `lane_stats` 에 숫자만 남긴다(`lane_trail()`). 본문·파일명·질문은 싣지 않는다.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections import Counter
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .archive.attachment_reader import is_attachment_doc
+from .archive.store import SearchHit
+
+# --- 질문 유형 ----------------------------------------------------------------
+
+PRIORITY_ATTACHMENT = "attachment"
+PRIORITY_CHAT = "chat"
+PRIORITY_BALANCED = "balanced"
+
+#: 파일·문서를 가리키는 강한 낱말. 있으면 대화 낱말이 함께 있어도 첨부가 먼저다
+#: (「회의에서 말한 보고서 금액」 은 보고서를 보라는 뜻이다).
+_STRONG_ATTACHMENT = re.compile(
+    r"파일|첨부|보고서|계약서?|협약서?|조항|합계|총액|금액|도면|시방|회의록|"
+    r"(?<![발대])표(?=로|에서|에|를|만|\s|$|\?)|일정표|현황표|"
+    r"pdf|hwpx?|xlsx?|xlsm|csv|docx?|pptx?|엑셀|시트|문서",
+    re.IGNORECASE,
+)
+#: 대화를 가리키는 낱말.
+_CHAT = re.compile(
+    r"대화|논의|발언|말했|말한|말씀|얘기|이야기|채팅|메시지|메세지|누가|언급|"
+    r"뭐라고|의견|댓글|스레드|최근\s*(?:글|소식)"
+)
+#: 수치·자료를 묻는 약한 낱말 — 대화 낱말이 없을 때만 첨부를 앞세운다.
+_WEAK_ATTACHMENT = re.compile(
+    r"수치|숫자|얼마|몇\s*(?:%|퍼센트|억|원)|비율|[률율](?![가-힣])|원가|공정률|억|만원|"
+    r"단가|물량|실적|계획|현황|자료|내용|기준|규정"
+)
+#: 표를 통째로 원하는 요청.
+_WHOLE = re.compile(
+    r"전체|모두|전부|모든|다\s*보여|비교|순위|랭킹|top\s*\d*|표로|목록|리스트|일람",
+    re.IGNORECASE,
+)
+
+#: 질문이 이름으로 지목한 파일. 확장자가 붙은 낱말, 또는 「」·“”·"" 로 감싼 이름.
+_FILE_EXT = r"pdf|hwpx?|xlsx?|xlsm|csv|docx?|pptx?|png|jpe?g|webp|txt"
+_NAMED_FILE = re.compile(
+    rf"([^\s「」『』\"“”'<>|,]+\.(?:{_FILE_EXT}))(?![A-Za-z0-9])", re.IGNORECASE
+)
+_QUOTED = re.compile(r"[「『“\"]([^」』”\"]{2,80})[」』”\"]")
+
+
+@dataclass(frozen=True)
+class LanePlan:
+    """질문 하나의 lane 판정. 코드가 정한다(모델에게 묻지 않는다)."""
+
+    priority: str = PRIORITY_BALANCED
+    whole: bool = False
+    named: tuple[str, ...] = ()
+
+
+def plan_for(question: str, terms=None) -> LanePlan:
+    """질문 문장(과 분해기 핵심어)으로 우선 lane·표 전체 요청·지목 파일을 정한다."""
+    text = " ".join([str(question or ""), *[str(t) for t in terms or () if t]])
+    named = named_files(text)
+    if named or _STRONG_ATTACHMENT.search(text):
+        priority = PRIORITY_ATTACHMENT
+    elif _CHAT.search(text):
+        priority = PRIORITY_CHAT
+    elif _WEAK_ATTACHMENT.search(text):
+        priority = PRIORITY_ATTACHMENT
+    else:
+        priority = PRIORITY_BALANCED
+    return LanePlan(priority=priority, whole=bool(_WHOLE.search(text)), named=named)
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"\s+", "", str(name or "")).lower()
+
+
+def named_files(text: str) -> tuple[str, ...]:
+    """질문이 지목한 파일 이름(정규화 전 표기 그대로, 중복 제거)."""
+    out: list[str] = []
+    for match in _NAMED_FILE.finditer(text or ""):
+        out.append(match.group(1))
+    for match in _QUOTED.finditer(text or ""):
+        value = match.group(1).strip()
+        if value and value not in out:
+            out.append(value)
+    return tuple(dict.fromkeys(out))
+
+
+def name_matches(named: str, file_name: str) -> bool:
+    """지목한 이름이 이 파일인가. 확장자가 있으면 정확히, 없으면 이름 줄기로 본다."""
+    want, have = _norm(named), _norm(file_name)
+    if not want or not have:
+        return False
+    if want == have:
+        return True
+    want_stem, have_stem = Path(want).stem, Path(have).stem
+    if Path(want).suffix:
+        return want_stem == have_stem and Path(want).suffix == Path(have).suffix
+    return len(want) >= 4 and (want == have_stem or want in have_stem)
+
+
+# --- 줄 종류 ------------------------------------------------------------------
+
+#: 채팅 원문에 남은 **업로드 안내**(`archive/files.py` 의 `[첨부:상태] 이름 (종류, 크기)`).
+#: 파일명만 적혀 있어 파일 질문의 낱말을 잘 맞히지만 본문이 아니다.
+_FILE_NOTICE = re.compile(r"^\s*\[첨부:[^\]]*\]")
+_FILENAME_ONLY = re.compile(rf"^\s*\S+\.(?:{_FILE_EXT})\s*$", re.IGNORECASE)
+#: 옛 raw 에 박힌 첨부 본문(`attachment_doc.LEGACY_LINE` 과 같은 모양).
+_LEGACY_BODY = re.compile(r"^\[(첨부추출|첨부본문):[^\]]+\]")
+
+
+def is_file_notice(hit: SearchHit) -> bool:
+    """파일 업로드 안내·파일명만 있는 채팅 줄. 첨부 본문으로 세지 않는다."""
+    text = hit.line.text or ""
+    return bool(_FILE_NOTICE.match(text) or _FILENAME_ONLY.match(text))
+
+
+def is_vision(hit: SearchHit) -> bool:
+    """AI 전사 줄(이미지 전사·PDF 쪽 전사). 같은 원본의 로컬 OCR 보다 앞선다."""
+    from .image_guide import VISION_TRANSCRIPT_LABEL
+
+    if getattr(hit, "revision_id", ""):
+        return True
+    return (hit.line.text or "").startswith(VISION_TRANSCRIPT_LABEL)
+
+
+def hit_kind(hit: SearchHit) -> str:
+    """`attachment` · `chat` · `live`. 경로로 판정한다(`attachment_reader.is_attachment_doc`)."""
+    if getattr(hit, "is_live", False):
+        return "live"
+    if is_attachment_doc(hit.doc) or getattr(hit, "revision_id", ""):
+        return "attachment"
+    if _LEGACY_BODY.match(hit.line.text or ""):
+        return "attachment"
+    return "chat"
+
+
+def hit_key(hit: SearchHit) -> tuple:
+    """근거 줄 하나의 정체 — 실제 파일·줄 번호·(전사면) revision."""
+    return _key(hit)
+
+
+def _key(hit: SearchHit) -> tuple:
+    # 실시간 대화는 파일 좌표가 없다(줄 번호가 다 같다) — 메시지 ts 로 가른다.
+    return (
+        str(hit.line.source_path or hit.doc.path),
+        hit.line.lineno,
+        str(getattr(hit, "revision_id", "") or ""),
+        str(hit.line.message_ts or "") if getattr(hit, "is_live", False) else "",
+    )
+
+
+def _doc_key(hit: SearchHit) -> str:
+    return str(hit.line.source_path or hit.doc.path)
+
+
+def file_name(hit: SearchHit) -> str:
+    """첨부 정본 줄의 파일 이름(`attachment_reader.as_archive_doc` 가 발화자 칸에 둔다)."""
+    return str(getattr(hit, "pdf_name", "") or hit.line.speaker or "")
+
+
+# --- 구조 구간 ----------------------------------------------------------------
+
+_TABLE_ROW = re.compile(r"^\s*\|")
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_TOTAL = re.compile(r"합\s*계|총\s*계|소\s*계|누\s*계|총\s*액|합\s*산|\btotal\b", re.IGNORECASE)
+_HEADING = re.compile(
+    r"^\s*(?:#{1,6}\s|제\s*\d+\s*(?:조|장|절)|\d+(?:\.\d+)*[.)]\s|[가-하][.)]\s|"
+    r"[■□◆◇▶○●※【]|시트\s*:|\[[^\]]{1,40}\]\s*$)"
+)
+
+#: 일치 줄 하나가 여는 표 행 수(양옆). 헤더·구분선·합계는 따로 더한다.
+TABLE_NEIGHBORS = 1
+#: 문단 문서(협약서·회의록)에서 일치 줄 양옆으로 여는 줄 수.
+PARAGRAPH_NEIGHBORS = 2
+#: 제목을 찾으러 거슬러 올라가는 줄 수.
+HEADING_LOOKBACK = 12
+#: 「전체·순위·표로」 요청에서 표 하나를 통째로 여는 행 상한. 넘으면 일치 행 주변 창으로 자른다.
+WHOLE_TABLE_MAX_ROWS = 80
+#: 문서 하나가 구조 구간으로 더하는 줄 상한(일반 / 표 전체 요청).
+DOC_EXPAND_MAX = 24
+DOC_EXPAND_MAX_WHOLE = 100
+#: 질문 하나의 구조 구간 총상한 — 줄 수와 글자 수. 전문 봇 근거 상한
+#: (`specialist_adapters.MAX_EVIDENCE_CHARS` = 40,000)의 절반 남짓을 넘지 않는다.
+EXPAND_MAX_LINES = 160
+EXPAND_MAX_CHARS = 24_000
+
+
+def _table_block(lines, pos: int) -> tuple[int, int]:
+    """`pos` 가 든 표의 [시작, 끝] 위치. 줄 번호가 끊기면(빈 줄) 다른 표다."""
+    start = pos
+    while (
+        start > 0
+        and _TABLE_ROW.match(lines[start - 1].text or "")
+        and lines[start].lineno - lines[start - 1].lineno == 1
+    ):
+        start -= 1
+    end = pos
+    while (
+        end + 1 < len(lines)
+        and _TABLE_ROW.match(lines[end + 1].text or "")
+        and lines[end + 1].lineno - lines[end].lineno == 1
+    ):
+        end += 1
+    return start, end
+
+
+def _heading_before(lines, pos: int) -> int | None:
+    for back in range(pos - 1, max(-1, pos - 1 - HEADING_LOOKBACK), -1):
+        text = lines[back].text or ""
+        if _TABLE_ROW.match(text):
+            continue
+        if _HEADING.match(text):
+            return back
+    return None
+
+
+def _table_positions(lines, start: int, end: int, matched: set[int], whole: bool) -> list[int]:
+    """표 하나에서 보낼 줄 위치 — 제목·헤더·구분선·일치 행(양옆)·합계, 또는 표 전체."""
+    out: set[int] = {start}  # 헤더
+    if start + 1 <= end and _TABLE_SEP.match(lines[start + 1].text or ""):
+        out.add(start + 1)
+    if (
+        start > 0
+        and not _TABLE_ROW.match(lines[start - 1].text or "")
+        and (lines[start].lineno - lines[start - 1].lineno <= 2)
+    ):
+        out.add(start - 1)  # 표 바로 위 제목 줄
+    heading = _heading_before(lines, start)
+    if heading is not None:
+        out.add(heading)
+    rows = end - start + 1
+    if whole and rows <= WHOLE_TABLE_MAX_ROWS:
+        out.update(range(start, end + 1))
+        return sorted(out)
+    if whole:
+        # 너무 크면 일치 행 주변 창으로 나눈다. 헤더는 이미 들어 있어 행-열 관계가 남는다.
+        span = max(1, WHOLE_TABLE_MAX_ROWS // max(1, len(matched) or 1) // 2)
+    else:
+        span = TABLE_NEIGHBORS
+    for pos in matched:
+        out.update(range(max(start, pos - span), min(end, pos + span) + 1))
+    for pos in range(start, end + 1):
+        if _TOTAL.search(lines[pos].text or ""):
+            out.add(pos)
+    return sorted(out)
+
+
+def _paragraph_positions(lines, pos: int, whole: bool) -> list[int]:
+    out = set(
+        range(max(0, pos - PARAGRAPH_NEIGHBORS), min(len(lines), pos + PARAGRAPH_NEIGHBORS + 1))
+    )
+    heading = _heading_before(lines, pos) if not _HEADING.match(lines[pos].text or "") else pos
+    if heading is not None:
+        out.add(heading)
+    if whole:
+        # 제목 바로 밑의 표를 가리킨 요청(「수주 현황 전체 표로」)이면 그 표를 연다.
+        for ahead in range(pos + 1, min(len(lines), pos + 4)):
+            if _TABLE_ROW.match(lines[ahead].text or ""):
+                start, end = _table_block(lines, ahead)
+                out.update(_table_positions(lines, start, end, set(), True))
+                break
+    return sorted(out)
+
+
+def expand_structure(hits: list[SearchHit], *, whole: bool) -> tuple[list[SearchHit], int]:
+    """첨부 일치 줄마다 같은 문서의 구조 구간을 더해 **문서별·원래 줄 순서**로 돌려준다.
+
+    돌려주는 둘째 값은 새로 더한 줄 수(`tableExpandedLines`). 입력 순서로 문서 순서를 정하고,
+    문서 안에서는 Vision 전사 → 원래 줄 순서다.
+    """
+    groups: dict[str, list[SearchHit]] = {}
+    for hit in hits:
+        groups.setdefault(_doc_key(hit), []).append(hit)
+    out: list[SearchHit] = []
+    added = 0
+    added_chars = 0
+    for group in groups.values():
+        vision = [h for h in group if is_vision(h)]
+        local = [h for h in group if not is_vision(h)]
+        if not local or not is_attachment_doc(local[0].doc):
+            # 옛 raw 의 `[첨부추출:…]` 줄은 채팅 문서 안에 있다 — 양옆은 남의 발언이다.
+            out.extend([*vision, *local])
+            continue
+        doc = local[0].doc
+        lines = sorted(
+            (ln for ln in doc.raw_lines if _doc_key(SearchHit(doc, ln, 0)) == _doc_key(local[0])),
+            key=lambda ln: ln.lineno,
+        )
+        position = {ln.lineno: i for i, ln in enumerate(lines)}
+        matched = [position[h.line.lineno] for h in local if h.line.lineno in position]
+        wanted: set[int] = set(matched)
+        cap = DOC_EXPAND_MAX_WHOLE if whole else DOC_EXPAND_MAX
+        tables: dict[tuple[int, int], set[int]] = {}
+        for pos in matched:
+            if _TABLE_ROW.match(lines[pos].text or ""):
+                tables.setdefault(_table_block(lines, pos), set()).add(pos)
+            else:
+                wanted.update(_paragraph_positions(lines, pos, whole))
+        for (start, end), rows in tables.items():
+            wanted.update(_table_positions(lines, start, end, rows, whole))
+        score = max(h.score for h in local)
+        existing = {h.line.lineno for h in local}
+        extra = 0
+        ordered: list[SearchHit] = []
+        by_lineno = {h.line.lineno: h for h in local}
+        for pos in sorted(wanted):
+            line = lines[pos]
+            if line.lineno in existing:
+                ordered.append(by_lineno[line.lineno])
+                continue
+            cost = len(line.text or "")
+            if extra >= cap or added >= EXPAND_MAX_LINES or added_chars + cost > EXPAND_MAX_CHARS:
+                continue
+            ordered.append(SearchHit(doc=doc, line=line, score=score))
+            extra += 1
+            added += 1
+            added_chars += cost
+        # 원래 순서에 없던 일치 줄(줄 목록에서 못 찾은 것)은 뒤에 그대로 둔다.
+        missing = [h for h in local if h.line.lineno not in position]
+        out.extend([*vision, *ordered, *missing])
+    return out, added
+
+
+# --- 합치기 -------------------------------------------------------------------
+
+
+@dataclass
+class Arranged:
+    hits: list[SearchHit]
+    stats: dict = field(default_factory=dict)
+
+
+def _ranked(hits: list[SearchHit], body: dict | None = None) -> list[SearchHit]:
+    """본문 점수 → 점수 → 최근순(`ArchiveStore._rank` 와 같은 뼈대). 시각 없는 줄은 뒤로."""
+    out = list(hits)
+    out.sort(key=lambda h: h.line.ts or "", reverse=True)
+    out.sort(key=lambda h: -int(h.score or 0))
+    if body is not None:
+        out.sort(key=lambda h: -body.get(_key(h), 0))
+    return out
+
+
+#: 파일 **이름만** 질문 낱말에 맞은 첨부에서 남기는 첫머리 줄 수(제목·개요).
+#:
+#: 첨부 줄의 발화자 칸은 파일 이름이라(`attachment_reader.as_archive_doc`), 이름이 질문 낱말을
+#: 가지면 본문 모든 줄이 같은 점수로 맞는다. 그대로 두면 60행 표의 아무 행이나 근거 자리를
+#: 채우고 정작 일치한 행·합계는 밀린다. 이름이 맞았다는 사실은 「이 문서가 관련 있다」 까지만
+#: 말한다 — 그래서 첫머리만 남기고, 본문이 맞은 줄이 먼저 선다.
+FILENAME_ONLY_OPENING = 3
+
+
+def _body_scores(hits: list[SearchHit], query: str) -> dict:
+    """첨부 줄의 **본문만** 본 점수(파일 이름 제외). 전사 줄은 본문 그대로 센다."""
+    from . import search_index
+
+    tokens = search_index.tokens_of(query)
+    if not tokens:
+        return {}
+    return {
+        _key(h): search_index.score_line(tokens, query, "", h.line.text or "") for h in hits
+    }
+
+
+def _drop_filename_only(hits: list[SearchHit], body: dict, rejected: Counter) -> list[SearchHit]:
+    """본문이 안 맞고 파일 이름만 맞은 줄은 문서마다 첫머리 몇 줄만 남긴다."""
+    if not body:
+        return hits
+    opening: dict[str, list[int]] = {}
+    for hit in hits:
+        if not body.get(_key(hit)) and not is_vision(hit):
+            opening.setdefault(_doc_key(hit), []).append(hit.line.lineno)
+    keep_lines = {
+        doc: set(sorted(linenos)[:FILENAME_ONLY_OPENING]) for doc, linenos in opening.items()
+    }
+    out = []
+    for hit in hits:
+        kept = body.get(_key(hit)) or is_vision(hit)
+        if kept or hit.line.lineno in keep_lines.get(_doc_key(hit), ()):
+            out.append(hit)
+        else:
+            rejected["filename_only_match"] += 1
+    return out
+
+
+def _pick(lane: list[SearchHit], slots: int, per_document: int) -> list[SearchHit]:
+    """순서를 지킨 채 문서마다 `per_document` 줄까지 먼저, 남은 자리는 나머지로."""
+    if slots <= 0:
+        return []
+    if per_document <= 0 or len(lane) <= slots:
+        return lane[:slots]
+    counts: Counter = Counter()
+    first, rest = [], []
+    for hit in lane:
+        key = _doc_key(hit)
+        if counts[key] < per_document:
+            counts[key] += 1
+            first.append(hit)
+        else:
+            rest.append(hit)
+    return (first + rest)[:slots]
+
+
+def arrange(
+    question: str,
+    hits,
+    *,
+    limit: int,
+    plan: LanePlan | None = None,
+    seed=(),
+    lanes=None,
+    named_hits=(),
+    digest_keys=frozenset(),
+    per_document: int = 0,
+    terms=None,
+    query: str = "",
+) -> Arranged:
+    """후보를 lane 별로 나눠 질문 유형대로 다시 줄 세운다. **권한 판정은 하지 않는다.**
+
+    `hits` 는 기존 검색·길잡이·질문 첨부·실시간을 합친 목록이다. `lanes` 는 저장소가 lane
+    별로 따로 줄 세운 후보(`ArchiveStore.search_lanes`)라 섞인 순위표에서 밀린 첨부가 여기
+    남아 있다. 둘 다 요청자의 현재 권한으로 이미 거른 것이다.
+    """
+    started = time.perf_counter_ns()
+    plan = plan or plan_for(question, terms)
+    limit = max(1, int(limit))
+    seen: set = set()
+    seed_keys = {_key(h) for h in seed or ()}
+    pool: list[SearchHit] = []
+    for source in (
+        seed or (),
+        named_hits or (),
+        hits or (),
+        getattr(lanes, "attachments", ()) or (),
+        getattr(lanes, "chat", ()) or (),
+    ):
+        for hit in source:
+            key = _key(hit)
+            if key in seen:
+                continue
+            seen.add(key)
+            pool.append(hit)
+
+    # 같은 이미지에 AI 전사가 있으면 그 이미지의 로컬 OCR 줄은 뺀다(`_with_image_guide` 와 같은 규칙).
+    from .image_guide import VISION_TRANSCRIPT_LABEL
+
+    transcript_docs = {
+        str(h.doc.path) for h in pool if (h.line.text or "").startswith(VISION_TRANSCRIPT_LABEL)
+    }
+    rejected: Counter = Counter()
+    current: list[SearchHit] = []
+    named: list[SearchHit] = []
+    attachments: list[SearchHit] = []
+    digest: list[SearchHit] = []
+    chat: list[SearchHit] = []
+    live: list[SearchHit] = []
+    for hit in pool:
+        key = _key(hit)
+        if key in seed_keys:
+            current.append(hit)
+            continue
+        kind = hit_kind(hit)
+        if kind == "live":
+            live.append(hit)
+            continue
+        if kind == "attachment":
+            if str(hit.doc.path) in transcript_docs and not is_vision(hit):
+                rejected["ocr_superseded_by_vision"] += 1
+                continue
+            if plan.named and any(name_matches(n, file_name(hit)) for n in plan.named):
+                named.append(hit)
+            else:
+                attachments.append(hit)
+            continue
+        if key in digest_keys:
+            digest.append(hit)
+        else:
+            chat.append(hit)
+
+    body = _body_scores([*attachments, *named], query or question)
+    attachments = _ranked(_drop_filename_only(attachments, body, rejected), body)
+    named = _ranked(_drop_filename_only(named, body, rejected), body)
+    if plan.priority != PRIORITY_CHAT:
+        # 파일 질문에서 업로드 안내 줄은 맨 뒤 — 파일명만 맞힌 줄이 본문 자리를 먹지 않게.
+        chat.sort(key=is_file_notice)
+    chat_pool = [*digest, *chat] if plan.priority != PRIORITY_CHAT else [*chat, *digest]
+
+    named_pick = _pick(named, limit, per_document)
+    remaining = max(0, limit - len(named_pick))
+    if plan.priority == PRIORITY_CHAT:
+        att_floor = min(len(attachments), max(2, limit // 4), remaining)
+        chat_pick = _pick(chat_pool, remaining - att_floor, 0)
+        att_pick = _pick(attachments, remaining - len(chat_pick), per_document)
+    elif plan.priority == PRIORITY_ATTACHMENT:
+        chat_floor = min(len(chat_pool), limit // 8, remaining)
+        att_pick = _pick(attachments, remaining - chat_floor, per_document)
+        chat_pick = _pick(chat_pool, remaining - len(att_pick), 0)
+    else:
+        att_floor = min(len(attachments), limit // 4, remaining)
+        chat_floor = min(len(chat_pool), limit // 4, remaining - att_floor)
+        att_pick = _pick(attachments, att_floor, per_document)
+        chat_pick = chat_pool[:chat_floor]
+        taken = {_key(h) for h in (*att_pick, *chat_pick)}
+        rest = _ranked(
+            [h for h in (*attachments, *chat_pool) if _key(h) not in taken]
+        )[: max(0, remaining - len(att_pick) - len(chat_pick))]
+        rest_keys = {_key(h) for h in rest}
+        # 몫을 채운 뒤 남은 자리는 두 lane 을 한 순위로. lane 안 순서는 그대로 둔다.
+        att_pick += [h for h in attachments if _key(h) in rest_keys]
+        chat_pick += [h for h in chat_pool if _key(h) in rest_keys]
+    rejected["over_budget"] += (len(attachments) - len(att_pick)) + (len(named) - len(named_pick))
+
+    expand_started = time.perf_counter_ns()
+    named_out, named_added = expand_structure(named_pick, whole=plan.whole)
+    att_out, att_added = expand_structure(att_pick, whole=plan.whole)
+    expand_ms = (time.perf_counter_ns() - expand_started) // 1_000_000
+
+    if plan.priority == PRIORITY_CHAT:
+        ordered = [*current, *named_out, *chat_pick, *live, *att_out]
+    else:
+        ordered = [*current, *named_out, *att_out, *chat_pick, *live]
+
+    stats = {
+        "priority": plan.priority,
+        "whole": int(plan.whole),
+        "named": len(plan.named),
+        "attachmentCandidates": len(attachments) + len(named),
+        "chatCandidates": len(chat) + len(digest),
+        "liveCandidates": len(live),
+        "attachmentSelected": len(att_pick) + len(named_pick),
+        "chatSelected": len(chat_pick),
+        "liveSelected": len(live),
+        "digestSelected": sum(1 for h in chat_pick if _key(h) in digest_keys),
+        "currentQuestionAttachmentSelected": sum(
+            1 for h in current if getattr(h.doc, "channel_id", None) is None
+        ),
+        "namedAttachmentSelected": len(named_pick),
+        "tableExpandedLines": named_added + att_added,
+        "attachmentRejectedByReason": dict(sorted(rejected.items())) if rejected else {},
+        "inputAttachmentLines": sum(1 for h in ordered if hit_kind(h) == "attachment"),
+        "inputChatLines": sum(1 for h in ordered if hit_kind(h) != "attachment"),
+        "expandMs": expand_ms,
+        "arrangeMs": (time.perf_counter_ns() - started) // 1_000_000,
+    }
+    return Arranged(hits=ordered, stats=stats)
+
+
+# --- 지목했지만 본문을 못 쓴 파일 ---------------------------------------------------
+
+#: 지목한 파일을 근거로 못 쓴 이유 — 사람이 할 일이 다르므로 섞지 않는다.
+#: 변환 실패는 원본 확인·재변환, 대기는 기다림, 일부 변환은 원본에서 나머지 확인,
+#: 본문 없음은 변환은 끝났지만 근거로 쓸 글자가 없다(빈 문서·삭제된 메시지·스캔본).
+UNRESOLVED_LABELS = {
+    "conversion_failed": "변환 실패",
+    "conversion_pending": "변환 대기",
+    "partial": "일부만 변환",
+    "empty_body": "본문 없음",
+}
+_FAILED_STATES = frozenset(
+    {"failed", "blocked", "unsupported", "download_or_extract_failed"}
+)
+_PENDING_STATES = frozenset({"pending", "pending_review", "unknown", ""})
+
+
+def unresolved_code(state: str) -> str:
+    state = str(state or "")
+    if state in _FAILED_STATES:
+        return "conversion_failed"
+    if state == "partial":
+        return "partial"
+    if state in _PENDING_STATES:
+        return "conversion_pending"
+    return "empty_body"
+
+
+def unresolved_named(root, names, found, scopes) -> list[tuple[str, str]]:
+    """지목했지만 본문을 근거로 못 쓴 파일과 그 이유(표시 낱말).
+
+    **보이는 채널(`scopes` = {(workspace, channel_id)})의 첨부만 본다.** 권한 밖에 같은 이름이
+    있다는 사실도 알려 주지 않는다(원칙 3). 보이는 곳에 그런 파일이 없으면 아무 말도 하지
+    않는다 — 「없는 파일」 을 「변환 실패」 로 만들면 사람이 엉뚱한 것을 고친다.
+    """
+    missing = [n for n in names or () if n and n not in set(found or ())]
+    if not missing:
+        return []
+    from . import attachment_review
+
+    try:
+        staged = attachment_review.scan(root)
+    except Exception:  # noqa: BLE001 - 표시 한 줄이 답변을 막지 않는다
+        return []
+    out: list[tuple[str, str]] = []
+    for name in missing:
+        items = [
+            item
+            for item in staged
+            if (str(item.workspace or ""), str(item.channel_id or "")) in scopes
+            and name_matches(name, str(item.name or ""))
+        ]
+        if not items:
+            continue
+        latest = max(items, key=lambda item: str(getattr(item, "staged_at", "") or ""))
+        label = UNRESOLVED_LABELS[unresolved_code(getattr(latest, "conversion_state", ""))]
+        out.append((name, label))
+    return out
+
+
+# --- 관측 ---------------------------------------------------------------------
+
+#: 질문 하나에서 lane 판정이 몇 번 돌았나(하위질문마다 한 번). 상한은 검색 경로와 같다.
+_LANE_TRAIL_MAX = 8
+_lane_trail: ContextVar[list[dict] | None] = ContextVar("tybot_lane_trail", default=None)
+
+
+def begin_lane_trail() -> None:
+    """이 질문의 lane 숫자 메모장을 새로 연다. 부르지 않은 호출(배치·콘솔)은 모으지 않는다."""
+    _lane_trail.set([])
+
+
+def lane_trail() -> list[dict]:
+    return [dict(item) for item in (_lane_trail.get() or [])]
+
+
+def note_lanes(stats: dict) -> None:
+    trail = _lane_trail.get()
+    if trail is None or len(trail) >= _LANE_TRAIL_MAX:
+        return
+    trail.append(dict(stats))

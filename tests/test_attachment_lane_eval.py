@@ -51,3 +51,18 @@ def test_summary_counts_selection_rate_and_time():
     assert summary["casesAllGold"] == 1
     assert summary["attachmentFirst"] == 1
     assert summary["totalMs"] == 20
+
+
+def test_every_packet_shape_puts_the_right_lane_first_with_all_gold_lines(tmp_path):
+    """B-111 이후의 기준선. 바뀌면 lane 계약이 깨진 것이다(전후 수치는 BACKLOG B-111)."""
+    suite = lane_eval.load_cases()
+    for config in lane_eval.CONFIGS:
+        for index, case in enumerate(suite["cases"]):
+            result = lane_eval.run_case(
+                suite, case, config=config, root=tmp_path / f"{config}-{index}"
+            )
+            assert result.gold_found == result.gold_total, (config, case["id"])
+            assert result.gold_chat_found == result.gold_chat_total, (config, case["id"])
+            expected = "chat" if case["priority"] == "chat" else "attachment"
+            assert result.first_kind == expected, (config, case["id"])
+            assert result.lane_stats["priority"] == case["priority"], (config, case["id"])

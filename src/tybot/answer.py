@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import ClassVar
 
-from . import document_evidence, documents, summary_guide
+from . import document_evidence, documents, evidence_lanes, summary_guide
 from .access import RequestContext, can_access
 from .archive.store import (
     ArchiveStore,
@@ -267,6 +267,34 @@ _ECHO_MAX_CHARS = 200
 _ECHO_COVERAGE = 0.8
 #: 메아리를 거를 여유분. 같은 질문을 여러 번 한 DM 이면 메아리가 이만큼 섞인다.
 _ECHO_SPARE = 20
+
+#: 마지막 `_search()` 의 lane 별 후보(B-111, `ArchiveStore.SearchLanes`). 요청 흐름마다 따로다 —
+#: 동시에 도는 질문끼리 섞이지 않게 ContextVar 로 둔다. lane 검색을 못 쓴 저장소면 `None`.
+_LAST_LANES: ContextVar = ContextVar("tybot_last_search_lanes", default=None)
+
+
+def _lane_stats(lanes, named, arranged: dict, *, started: int) -> dict:
+    """QA 기록 `lane_stats` 한 건(B-111 F). **숫자와 고정 낱말뿐**이다 — 본문·파일명·질문 없음.
+
+    저장소 단계(lane 별 후보·색인 누락 보완·거른 이유)와 합치기 단계(선택·구조 구간)를 한 줄로.
+    """
+    store_stats = dict(getattr(lanes, "stats", None) or {})
+    rejected = dict(store_stats.pop("attachmentRejectedByReason", None) or {})
+    for code, count in (arranged.get("attachmentRejectedByReason") or {}).items():
+        rejected[code] = rejected.get(code, 0) + int(count)
+    out = {
+        "attachmentFallbackScanned": int(store_stats.get("attachmentFallbackScanned", 0)),
+        "attachmentIndexMissing": int(store_stats.get("attachmentIndexMissing", 0)),
+        "attachmentDocsRead": int(store_stats.get("attachmentDocsRead", 0)),
+        "searchChatMs": int(store_stats.get("chatMs", 0)),
+        "searchAttachmentMs": int(store_stats.get("attachmentMs", 0)),
+        "namedDocsRead": int(getattr(named, "docs_read", 0) or 0),
+        "namedUnresolved": len(getattr(named, "unresolved", ()) or ()),
+    }
+    out.update(arranged)
+    out["attachmentRejectedByReason"] = dict(sorted(rejected.items()))
+    out["laneMs"] = (time.perf_counter_ns() - started) // 1_000_000
+    return out
 
 
 def is_question_echo(query: str, text: str) -> bool:
@@ -576,6 +604,30 @@ CHANNEL_NO_EVIDENCE = "현재 채널에서 해당 근거를 찾지 못했습니�
 PARTIAL_MARK = "미확인 항목"
 #: 옛 프롬프트(2026-12-10 이전)·전문 봇이 쓰는 같은 뜻의 표시. 기록 분류에만 쓴다.
 LEGACY_PARTIAL_MARKS = ("원문에서 확인되지 않음",)
+
+
+def with_unconfirmed(text: str, items) -> str:
+    """답 맨 끝 한 줄 `미확인 항목: 파일(이유), …` 을 붙인다(B-111 E · B-108 한 줄 규칙).
+
+    모델이 이미 `미확인 항목:` 줄을 썼으면 **그 줄에 이어 붙인다** — 두 줄이 되면 어느 것이
+    끝인지 읽는 사람이 헷갈린다. 이유는 고정 낱말(`evidence_lanes.UNRESOLVED_LABELS`)이다.
+    """
+    entries = [f"{name}({reason})" for name, reason in items or () if name]
+    if not entries:
+        return text
+    body = (text or "").rstrip()
+    lines = body.splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        stripped = lines[index].strip().strip("_*").strip()
+        if stripped.startswith(f"{PARTIAL_MARK}:"):
+            extra = [e for e in entries if e not in stripped]
+            if extra:
+                lines[index] = lines[index].rstrip() + ", " + ", ".join(extra)
+            return "\n".join(lines)
+    tail = f"{PARTIAL_MARK}: " + ", ".join(entries)
+    return f"{body}\n\n{tail}" if body else tail
+
+
 #: 대상·기간이 애매해 확인한 범위로 답하고 맨 끝 한 줄에 되묻는 표시(B-108 P1-3).
 #: 이 줄이 있으면 사람의 다음 답은 같은 질문의 범위 보충이다(`awaiting_clarification`).
 CONFIRM_MARK = _AUDIT_CONFIRM_MARK
@@ -3196,6 +3248,20 @@ class AnswerEngine:
                 rows.append(hit)
         return rows
 
+    def _named_lane(self, plan, query: str, ctx):
+        """질문이 이름으로 지목한 파일의 본문(B-111). 저장소가 못 하면 빈 결과다."""
+        from .archive.store import NamedAttachments
+
+        finder = getattr(self._store, "named_attachment_hits", None)
+        if not plan.named or finder is None:
+            return NamedAttachments()
+        try:
+            return finder(plan.named, query, ctx, per_document=max(4, self._per_document_hits * 2))
+        except Exception:
+            # 지목 파일을 못 열어도 일반 검색 근거로는 답한다.
+            logger.warning("지목 파일 본문을 열지 못했습니다", exc_info=True)
+            return NamedAttachments()
+
     def _with_approved_guide(self, query: str, hits, ctx) -> list[SearchHit]:
         """승인 요약이 가리키는 원문 좌표를 **검색 후보에만** 더한다(B-56).
 
@@ -3263,23 +3329,51 @@ class AnswerEngine:
             note_search_path("digest_guide")
         return merged[: len(hits) + digest_guide.MAX_EXTRA_HITS]
 
+    def _store_lanes(self):
+        """저장소의 lane 검색(`ArchiveStore.search_lanes`). 못 쓰면 `None`.
+
+        `search` 를 바꿔 끼운 저장소(시험의 가짜·하위 클래스)는 그 함수를 그대로 존중한다 —
+        lane 검색으로 우회하면 바꿔 끼운 동작이 조용히 사라진다.
+        """
+        store = self._store
+        if not isinstance(store, ArchiveStore) or "search" in vars(store):
+            return None
+        if type(store).search is not ArchiveStore.search:
+            return None
+        return store.search_lanes
+
     def _search(self, query: str, ctx) -> list[SearchHit]:
-        """엔진 설정(전수 탐색·문서당 상한)을 적용한 검색. 기본 설정이면 예전과 같다."""
+        """엔진 설정(전수 탐색·문서당 상한)을 적용한 검색. 기본 설정이면 예전과 같다.
+
+        결과는 예전과 같은 한 순위표다. lane 별 후보(B-111)는 `_LAST_LANES` 에 따로 남겨
+        `answer()` 가 질문 유형대로 다시 줄 세운다.
+        """
+        _LAST_LANES.set(None)
+        lanes_search = self._store_lanes()
         if (
             not self._exhaustive_search
             and not self._per_document_hits
             and not self._exhaustive_max_lines
         ):
-            return self._store.search(query, ctx, limit=self._max_hits)
+            if lanes_search is None:
+                return self._store.search(query, ctx, limit=self._max_hits)
+            lanes = lanes_search(query, ctx, limit=self._max_hits)
+            _LAST_LANES.set(lanes)
+            return lanes.merged()
         # 질문 메아리(같은 것을 물어본 기록)를 빼고도 근거 수가 줄지 않게 넉넉히 받아 거른다.
-        hits = self._store.search(
-            query,
-            ctx,
+        options = dict(
             limit=self._max_hits + _ECHO_SPARE,
             exhaustive=self._exhaustive_search,
             per_document=self._per_document_hits,
             exhaustive_max_lines=self._exhaustive_max_lines,
         )
+        if lanes_search is None:
+            hits = self._store.search(query, ctx, **options)
+        else:
+            lanes = lanes_search(query, ctx, **options)
+            hits = lanes.merged()
+            lanes.without(lambda hit: is_question_echo(query, hit.line.text))
+            _LAST_LANES.set(lanes)
         kept = [hit for hit in hits if not is_question_echo(query, hit.line.text)]
         echoes = len(hits) - len(kept)
         hits = kept[: self._max_hits]
@@ -3450,6 +3544,7 @@ class AnswerEngine:
 
         ctx = _prefer_managed_workspace_context(q, ctx, self._workspace_labels or None)
         scoped = evidence_hits is not None
+        named_unresolved: list[tuple[str, str]] = []
         if scoped:
             hits = _filter_scoped_hits(evidence_hits, ctx)
         else:
@@ -3459,7 +3554,10 @@ class AnswerEngine:
             if self._focus_terms:
                 # 요청 표현(「정리해·표로·설명해주세요」)은 찾을 대상이 아니다.
                 query = focus_query(query)
+            lane_started = time.perf_counter_ns()
+            plan = evidence_lanes.plan_for(q, terms)
             hits = self._search(query, ctx)
+            lanes = _LAST_LANES.get()
             if not hits and terms:
                 # 분류기가 고른 핵심어가 문서 표현과 어긋나면 0건이 된다. 사람이 쓴
                 # 질문에는 다른 낱말이 더 있다 — 「근거 없음」 으로 닫기 전에 그 낱말로
@@ -3467,6 +3565,7 @@ class AnswerEngine:
                 retry = expand_source_terms(_question_retry_query(q, terms), question=q)
                 if retry:
                     hits = self._search(retry, ctx)
+                    lanes = _LAST_LANES.get()
                     logger.info(
                         "answer 핵심어 0건 -> 질문 낱말로 재검색 terms=%r hits=%d ws=%s",
                         terms,
@@ -3475,16 +3574,44 @@ class AnswerEngine:
                     )
                     if hits:
                         query = retry
+            searched = len(hits)
+            base_keys = {evidence_lanes.hit_key(h) for h in hits}
             hits = self._with_approved_guide(query, hits, ctx)
             hits = self._with_digest_guide(query, hits, ctx)
+            # 요약 길잡이가 **다시 연 원문 줄**(digest lane). 길잡이 문장 자체는 근거가 아니다.
+            digest_keys = frozenset(
+                key for key in map(evidence_lanes.hit_key, hits) if key not in base_keys
+            )
             hits = self._with_image_guide(query, hits, ctx)
             hits = self._with_pdf_vision_guide(query, hits, ctx)
+            guide_extra = max(0, len(hits) - searched)
+            named = self._named_lane(plan, query, ctx)
+            named_unresolved = list(named.unresolved)
             # 방금 올린 첨부는 **검색 앞에** 둔다. 검색어가 파일 내용과 어긋나도
             # 빠지면 안 되는 근거다 — 사람은 그 파일을 보고 물었다(B-57 §4).
             # 검색을 끄지는 않는다. 「이 목록이 슬랙 어디 있나」 같은 질문은
             # 첨부만으로 답할 수 없다.
             hits = self._with_seed(extra_hits, hits)
             hits = self._with_live(query, hits, ctx)
+            # B-111: 채팅과 첨부를 lane 별로 다시 줄 세운다 — 질문 첨부 → 지목 파일 →
+            # 우선 lane → 나머지. 근거 자리 수는 예전과 같다(검색 상한 + 길잡이가 더한 줄).
+            # 후보는 모두 위에서 현재 권한으로 거른 것이다. 여기서 권한이 넓어지지 않는다.
+            arranged = evidence_lanes.arrange(
+                q,
+                hits,
+                limit=max(1, self._max_hits) + guide_extra,
+                plan=plan,
+                seed=extra_hits,
+                lanes=lanes,
+                named_hits=named.hits,
+                digest_keys=digest_keys,
+                per_document=self._per_document_hits,
+                query=query,
+            )
+            hits = arranged.hits
+            evidence_lanes.note_lanes(
+                _lane_stats(lanes, named, arranged.stats, started=lane_started)
+            )
 
         if not hits and scoped:
             return Answer(
@@ -3557,6 +3684,20 @@ class AnswerEngine:
             ):
                 return self._specialist_no_hits(outcome, q, ctx, terms=terms, task=task)
 
+        if not hits and named_unresolved:
+            # 지목한 파일이 있는데 본문을 못 썼다. 「근거 없음」 이 아니라 **그 파일과 이유**다 —
+            # 사람이 할 일(원본 확인·재변환·기다림)이 이유마다 다르다(B-111 E).
+            return Answer(
+                with_unconfirmed(
+                    "지목한 파일의 본문을 이번 답변 근거로 쓰지 못해 추측으로 답하지 않습니다.",
+                    named_unresolved,
+                ),
+                [],
+                None,
+                0.0,
+                0,
+                "no_hits",
+            )
         if not hits:
             # 3겹: 근거가 없으면 **다른 질문에 답하지 않는다.** 예전엔 최근 원문 요약으로 폴백했는데,
             # 아카이브와 무관한 질문에도 그럴듯한 딴 얘기를 내놓아 더 나빴다.
@@ -3634,7 +3775,7 @@ class AnswerEngine:
                     citations,
                 )
                 return Answer(
-                    _strip_blanket_lead(rendered),
+                    with_unconfirmed(_strip_blanket_lead(rendered), named_unresolved),
                     citations,
                     rendered_model,
                     rendered_cost,
@@ -3692,7 +3833,7 @@ class AnswerEngine:
                 f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, len(hits), "error"
             )
 
-        answer_text = _strip_blanket_lead(resp.text.strip())
+        answer_text = with_unconfirmed(_strip_blanket_lead(resp.text.strip()), named_unresolved)
         citations = _hit_citations(hits, ctx, answer_text)
         citations += _attachment_source_links(hits)
         # 4겹: 질문·답변·근거를 전부 남긴다.

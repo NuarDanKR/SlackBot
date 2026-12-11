@@ -588,17 +588,28 @@ def _newer(candidate: AttachmentDoc, current: AttachmentDoc) -> bool:
 
 def evidence(
     root: Path | str, channel_docs, *, cache: DocCache | None = None,
-    paths: set[str] | None = None,
+    paths: set[str] | None = None, rejected=None,
 ) -> list[AttachmentDoc]:
     """일반 근거로 쓸 첨부. 상태·revision·중복 셋 다 거른다."""
-    return list(iter_evidence(root, channel_docs, cache=cache, paths=paths))
+    return list(iter_evidence(root, channel_docs, cache=cache, paths=paths, rejected=rejected))
+
+
+#: 최신 판이 근거가 못 된 이유(B-111 관측). 고정 낱말 — 본문·파일명은 세지 않는다.
+REJECT_NOT_CONVERTED = "not_converted"
+REJECT_EMPTY_BODY = "empty_body"
+REJECT_LEGACY_DUPLICATE = "legacy_duplicate"
+REJECT_MESSAGE_DELETED = "message_deleted"
 
 
 def iter_evidence(
     root: Path | str, channel_docs, *, cache: DocCache | None = None,
-    paths: set[str] | None = None,
+    paths: set[str] | None = None, rejected=None,
 ) -> Iterator[AttachmentDoc]:
-    """Yield current evidence one file-id family at a time."""
+    """Yield current evidence one file-id family at a time.
+
+    `rejected`(Counter)를 주면 **최신 판**이 근거가 못 된 이유를 센다 — 변환 실패·보류·부분
+    (`not_converted`), 빈 본문, 옛 raw 와 중복, 붙은 메시지 삭제. 옛 판은 세지 않는다.
+    """
     files = source_files(root)
     requested: set[Path] | None = None
     if paths is not None:
@@ -632,13 +643,20 @@ def iter_evidence(
         ]
         # A newer partial/failed revision must not expose an older successful body.
         for doc in current_by_file(loaded):
-            if (
-                doc.conversion_state not in GENERAL_EVIDENCE
-                or not doc.text.strip()
-                or legacy.has(doc.workspace, doc.channel_id, doc.name)
+            if doc.conversion_state not in GENERAL_EVIDENCE:
+                reason = REJECT_NOT_CONVERTED
+            elif not doc.text.strip():
+                reason = REJECT_EMPTY_BODY
+            elif legacy.has(doc.workspace, doc.channel_id, doc.name):
+                reason = REJECT_LEGACY_DUPLICATE
+            elif (doc.workspace, doc.channel_id, doc.message_ts) in removed:
                 # 붙어 있던 메시지가 지워졌다. 원문 줄과 함께 근거에서 뺀다.
-                or (doc.workspace, doc.channel_id, doc.message_ts) in removed
-            ):
+                reason = REJECT_MESSAGE_DELETED
+            else:
+                reason = ""
+            if reason:
+                if rejected is not None:
+                    rejected[reason] += 1
                 continue
             if requested is not None and (
                 doc.source_path is None or doc.source_path.resolve() not in requested
@@ -712,14 +730,14 @@ def as_archive_doc(doc: AttachmentDoc, root: Path | str) -> ArchiveDoc:
 
 def archive_docs(
     root: Path | str, channel_docs, *, cache: DocCache | None = None,
-    paths: set[str] | None = None,
+    paths: set[str] | None = None, rejected=None,
 ) -> list[ArchiveDoc]:
     """`ArchiveStore.docs()` 가 채널 문서 뒤에 붙이는 것.
 
     `cache` 가 있으면 **줄 객체까지** 재사용한다. 첨부 본문은 한 줄이 `RawLine`
     하나가 되므로, 여기서 다시 만들면 한 질문이 같은 것을 수십 번 만든다.
     """
-    docs = evidence(root, channel_docs, cache=cache, paths=paths)
+    docs = evidence(root, channel_docs, cache=cache, paths=paths, rejected=rejected)
     if cache is None:
         return [as_archive_doc(doc, root) for doc in docs]
     return [
@@ -734,10 +752,10 @@ def archive_docs(
 
 def iter_archive_docs(
     root: Path | str, channel_docs, *, cache: DocCache | None = None,
-    paths: set[str] | None = None,
+    paths: set[str] | None = None, rejected=None,
 ) -> Iterator[ArchiveDoc]:
     """Yield searchable attachments without retaining the full archive list."""
-    for doc in iter_evidence(root, channel_docs, cache=cache, paths=paths):
+    for doc in iter_evidence(root, channel_docs, cache=cache, paths=paths, rejected=rejected):
         if cache is None:
             yield as_archive_doc(doc, root)
             continue

@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -702,6 +703,77 @@ class _RelPaths:
         return got
 
 
+@dataclass
+class SearchLanes:
+    """lane 별 검색 결과(B-111). 채팅 원문과 첨부 본문을 **따로** 줄 세운 두 목록과 숫자.
+
+    두 목록은 각각 `limit` 까지다. `merged()` 는 예전 한 순위표와 같은 규칙으로 합친 것이고,
+    답변 엔진은 두 목록을 질문 유형대로 다시 합친다(`evidence_lanes.arrange`). 숫자(`stats`)
+    에는 본문·경로를 넣지 않는다 — QA 기록으로 간다.
+    """
+
+    limit: int = 20
+    per_document: int = 0
+    preferred_workspaces: frozenset[str] = frozenset()
+    chat: list[SearchHit] = field(default_factory=list)
+    attachments: list[SearchHit] = field(default_factory=list)
+    stats: dict = field(default_factory=dict)
+
+    def _ranked(self, hits: list[SearchHit]) -> list[SearchHit]:
+        return ArchiveStore._rank(
+            hits,
+            self.limit,
+            preferred_workspaces=self.preferred_workspaces,
+            per_document=self.per_document,
+        )
+
+    def set_chat(self, hits: list[SearchHit]) -> None:
+        self.stats["chatCandidates"] = len(
+            {(str(h.line.source_path or h.doc.path), h.line.lineno) for h in hits}
+        )
+        self.chat = self._ranked(hits)
+
+    def set_attachments(self, hits: list[SearchHit]) -> None:
+        self.stats["attachmentCandidates"] = len(
+            {(str(h.line.source_path or h.doc.path), h.line.lineno) for h in hits}
+        )
+        self.attachments = self._ranked(hits)
+
+    def note_rejected(self, reasons) -> None:
+        if not reasons:
+            return
+        merged = dict(self.stats.get("attachmentRejectedByReason") or {})
+        for code, count in reasons.items():
+            merged[code] = merged.get(code, 0) + int(count)
+        self.stats["attachmentRejectedByReason"] = dict(sorted(merged.items()))
+
+    def without(self, drop) -> int:
+        """`drop(hit)` 이 참인 줄을 두 lane 에서 뺀다. 뺀 수를 돌려준다."""
+        before = len(self.chat) + len(self.attachments)
+        self.chat = [h for h in self.chat if not drop(h)]
+        self.attachments = [h for h in self.attachments if not drop(h)]
+        return before - len(self.chat) - len(self.attachments)
+
+    def merged(self, limit: int | None = None) -> list[SearchHit]:
+        """예전 `search()` 결과 — 두 lane 을 한 순위로(점수 → 최근순, 문서당 상한)."""
+        return ArchiveStore._rank(
+            [*self.chat, *self.attachments],
+            self.limit if limit is None else limit,
+            preferred_workspaces=self.preferred_workspaces,
+            per_document=self.per_document,
+        )
+
+
+@dataclass
+class NamedAttachments:
+    """질문이 이름으로 지목한 첨부의 본문 줄과, 본문을 못 쓴 지목 파일(B-111)."""
+
+    hits: list[SearchHit] = field(default_factory=list)
+    found: list[str] = field(default_factory=list)
+    unresolved: list[tuple[str, str]] = field(default_factory=list)
+    docs_read: int = 0
+
+
 class ArchiveStore:
     """v1/v2 원문 MD 파일을 논리 채널 단위로 합쳐 제공한다.
 
@@ -1289,7 +1361,6 @@ class ArchiveStore:
 
         return rel_path(path, self.root)
 
-    @_timed_search
     def search(
         self,
         query: str,
@@ -1301,7 +1372,41 @@ class ArchiveStore:
         per_document: int = 0,
         exhaustive_max_lines: int = 0,
     ) -> list[SearchHit]:
-        """근거 줄 찾기. 색인(DB)을 먼저 보고, 못 보면 파일을 훑는다.
+        """근거 줄 찾기. 채팅과 첨부를 lane 별로 찾은 뒤(`search_lanes`) **예전 순위로** 합친다.
+
+        순위 규칙(점수 → 최근순, 문서당 상한)은 그대로다. 각 lane 이 `limit` 까지 자기 몫을
+        먼저 줄 세우므로, 합친 결과의 상위 `limit` 은 예전 한 순위표의 상위 `limit` 과 같다.
+        달라지는 것은 후보의 **폭**뿐이다 — 색인에서 빠진 첨부도 이제 후보가 된다(B-111).
+
+        답변 엔진은 lane 을 따로 받아 질문 유형대로 다시 줄 세운다(`evidence_lanes.arrange`).
+        """
+        return self.search_lanes(
+            query,
+            ctx,
+            limit=limit,
+            channels=channels,
+            exhaustive=exhaustive,
+            per_document=per_document,
+            exhaustive_max_lines=exhaustive_max_lines,
+        ).merged()
+
+    @_timed_search
+    def search_lanes(
+        self,
+        query: str,
+        ctx: RequestContext,
+        *,
+        limit: int = 20,
+        channels: frozenset[str] | None = None,
+        exhaustive: bool = False,
+        per_document: int = 0,
+        exhaustive_max_lines: int = 0,
+    ) -> SearchLanes:
+        """채팅 원문 lane 과 첨부 본문 lane 을 **따로** 찾고 따로 줄 세운다(B-111).
+
+        한 순위표에 두면 같은 낱말을 많이 가진 채팅이 첨부 본문을 밀어낸다 — 보고서를 올리며
+        「공정률 확인 부탁」 이라 쓴 채팅 수십 줄이, 「| 공정률 | 45% |」 한 줄만 맞는 표 행보다
+        늘 앞선다. lane 마다 `limit` 까지 자기 몫을 줄 세우면 그 행이 후보에서 사라지지 않는다.
 
         `exhaustive=True` 면 색인 후보(최대 500줄)를 거치지 않고 **보이는 문서 전부**
         (채널 원문과 첨부 정본)의 모든 줄을 점수 매긴다. 근거 채널이 관리자가 고른 집합으로
@@ -1314,17 +1419,27 @@ class ArchiveStore:
         전수 탐색으로 간다(B-93). 범위가 아카이브 전체인 질문(임원·전체 권한)을 매번 파이썬으로
         다 훑으면 수 초~수십 초가 걸리고 메모리가 터진 적이 있다(2026-11-02).
 
+        **첨부 lane 은 채팅 후보가 있어도 색인 누락을 보완한다.** 예전에는 색인에 채팅 후보가
+        하나라도 있으면 색인에 없는 첨부(재변환 직후·색인 지연)를 한 번도 보지 않았다. 지금은
+        보이는 채널의 첨부 파일 중 색인에 한 줄도 없는 것을 파일에서 읽어 점수 매긴다.
+
         **권한은 여기서, 코드가 판정한다**(`visible_docs`). 색인에는 이미 통과한
         채널 목록만 넘긴다 — 판정을 SQL 로 옮기면 ACL 이 두 곳으로 갈라진다(원칙 3).
+        색인 누락을 찾을 때도 보이는 채널의 첨부 경로만 DB 에 묻는다.
 
         **DB 를 못 읽는 것과 색인에 없는 것을 구별한다.** 섞으면 DB 장애가
         「자료를 찾지 못했습니다」 로 나가고, 그건 장애가 아니라 정상 답으로 보인다.
         """
         from .. import search_index
 
+        lanes = SearchLanes(
+            limit=limit,
+            per_document=per_document,
+            preferred_workspaces=ctx.preferred_workspaces,
+        )
         tokens = search_index.tokens_of(query)
         if not tokens:
-            return []
+            return lanes
 
         docs = self._visible_channel_docs(ctx)
         if ctx.preferred_workspaces:
@@ -1345,37 +1460,14 @@ class ArchiveStore:
             )
         if exhaustive:
             _note_search_path("exhaustive", visible_lines)
-            return self._scan_attachment_fallback(
-                query, tokens, docs, ctx, limit, channels, per_document=per_document
-            )
+            return self._scan_lanes(lanes, query, tokens, docs, ctx, channels)
         found = search_index.candidates(query, sorted({d.channel for d in docs if d.channel}))
         if found is None:
             _note_search_path("scan_no_index", visible_lines)
-            return self._scan_attachment_fallback(
-                query, tokens, docs, ctx, limit, channels, per_document=per_document
-            )
+            return self._scan_lanes(lanes, query, tokens, docs, ctx, channels)
 
-        # Candidate coordinates narrow attachment bodies before they become Python
-        # objects. Channel originals stay eager because the bounded raw cache owns
-        # them. If these candidates prove unusable, the existing full scan below
-        # preserves the fail-safe behavior for a stale index.
-        from . import attachment_reader
-
-        attachment_paths = {
-            cand.doc_path
-            for cand in found
-            if "attachments" in Path(cand.doc_path).parts
-        }
-        if attachment_paths:
-            attachments = attachment_reader.archive_docs(
-                self.root,
-                docs,
-                cache=self._attachments,
-                paths=attachment_paths,
-            )
-            permitted = self._visible_predicate(ctx)
-            docs += [doc for doc in attachments if permitted(doc)]
-
+        # --- 채팅 lane: 색인 후보 좌표 → 줄 ---------------------------------------
+        chat_started = time.perf_counter_ns()
         # 색인이 넣은 것과 같은 실제 파일 좌표로 찾는다. 병합 문서의 `doc.path`는
         # 최신 일자 파일 하나뿐이지만 line_no는 일자 파일마다 다시 시작한다.
         #
@@ -1394,7 +1486,7 @@ class ArchiveStore:
                 key = (path, line.lineno)
                 if key in wanted:
                     indexed_lines[key] = (doc, line)
-        hits: list[SearchHit] = []
+        chat_hits: list[SearchHit] = []
         for cand in found:
             entry = indexed_lines.get((cand.doc_path, cand.line_no))
             # 색인에 있으나 지금 권한으로는 안 보이는 문서 — 조용히 건너뛴다.
@@ -1404,14 +1496,21 @@ class ArchiveStore:
             doc, line = entry
             score = search_index.score_line(tokens, query, line.speaker, line.text)
             if score:
-                hits.append(SearchHit(doc=doc, line=line, score=score))
-        if not hits:
+                chat_hits.append(SearchHit(doc=doc, line=line, score=score))
+        lanes.stats["chatMs"] = (time.perf_counter_ns() - chat_started) // 1_000_000
+
+        # --- 첨부 lane: 색인 후보 + 첨부 전용 후보 + 색인 누락 파일 ----------------
+        attachment_started = time.perf_counter_ns()
+        attachment_hits = self._indexed_attachment_hits(
+            lanes, query, tokens, docs, ctx, channels, found
+        )
+        lanes.stats["attachmentMs"] = (time.perf_counter_ns() - attachment_started) // 1_000_000
+
+        if not chat_hits and not attachment_hits:
             # 색인이 아직 안 돌았을 수 있다. 0건으로 답하기 전에 파일을 한 번 본다 —
             # 「색인 없음」이 「자료 없음」으로 보이는 것이 이 기능의 가장 나쁜 실패다.
             _note_search_path("scan_index_empty", visible_lines)
-            return self._scan_attachment_fallback(
-                query, tokens, docs, ctx, limit, channels, per_document=per_document
-            )
+            return self._scan_lanes(lanes, query, tokens, docs, ctx, channels)
         _note_search_path("index", visible_lines)
 
         # 색인에 **일부** 결과가 있으면 예전에는 여기서 끝났다. 그래서 방금 들어온
@@ -1419,32 +1518,115 @@ class ArchiveStore:
         # 「예전 것만 나오는」 답이 된다(설계 §2.2·§7.2).
         #
         # 낡은 문서만 파일에서 보완한다. 전체 아카이브를 매번 훑지 않는다.
-        hits += self._stale_hits(query, tokens, docs, expected_counts)
-        return self._rank(
-            hits, limit, preferred_workspaces=ctx.preferred_workspaces,
-            per_document=per_document,
-        )
+        chat_hits += self._stale_hits(query, tokens, docs, expected_counts)
+        lanes.set_chat(chat_hits)
+        lanes.set_attachments(attachment_hits)
+        return lanes
 
-    def _scan_attachment_fallback(
-        self, query, tokens, channel_docs, ctx, limit, channels, *, per_document: int = 0
-    ) -> list[SearchHit]:
-        """Scan attachments one file family at a time when the index cannot help."""
+    def _attachment_index_missing(self, channel_docs) -> set[str] | None:
+        """보이는 채널의 첨부 파일 중 **색인에 한 줄도 없는** 상대 경로. DB 를 못 보면 `None`.
+
+        파일을 열지 않고 경로(`attachment_reader._family_key`)로만 채널을 가린다. 권한 밖
+        채널의 경로는 DB 에도 묻지 않는다.
+        """
+        from .. import search_index
         from . import attachment_reader
 
-        keep = max(limit, 1) * SCAN_KEEP_FACTOR
-        hits = self._scan(
-            query,
-            tokens,
-            channel_docs,
-            keep,
-            preferred_workspaces=ctx.preferred_workspaces,
-        )
+        scopes = {
+            (str(doc.workspace or ""), str(doc.channel_id or ""))
+            for doc in channel_docs
+            if doc.channel_id
+        }
+        if not scopes:
+            return set()
+        rels = _RelPaths(self.root)
+        paths: list[str] = []
+        for path in attachment_reader.source_files(self.root):
+            family = attachment_reader._family_key(path, self.root)
+            if len(family) == 3 and (family[0], family[1]) in scopes:
+                paths.append(rels.of(path))
+        if not paths:
+            return set()
+        counts = search_index.indexed_counts(paths)
+        if counts is None:
+            return None
+        return {path for path in paths if not counts.get(path, 0)}
+
+    def _indexed_attachment_hits(
+        self, lanes, query, tokens, channel_docs, ctx, channels, found
+    ) -> list[SearchHit]:
+        """색인 경로의 첨부 lane. 후보 좌표가 가리킨 첨부와 색인에서 빠진 첨부를 읽는다.
+
+        세 곳에서 경로를 모은다.
+
+        1. 공용 후보 창(`candidates`)에 든 첨부 줄
+        2. 첨부 전용 후보(`attachment_candidates`) — 채팅이 500줄 창을 채워도 첨부 몫이 있다
+        3. 보이는 채널의 첨부 중 색인에 한 줄도 없는 파일(색인 누락)
+
+        읽은 문서는 줄 전부를 같은 점수 함수로 매긴다(`_scan`). 후보 좌표의 줄만 보면, 같은
+        문서의 다른 일치 줄이 창 밖이었다는 이유로 빠진다. 최신 판·삭제·실패 판 거르기는
+        `attachment_reader.iter_evidence` 한 곳이 한다 — 옛 판 경로를 넘겨도 되살아나지 않는다.
+        """
+        from .. import search_index
+        from . import attachment_reader
+
+        paths = {
+            cand.doc_path for cand in found if "attachments" in Path(cand.doc_path).parts
+        }
+        channel_names = sorted({d.channel for d in channel_docs if d.channel})
+        dedicated = search_index.attachment_candidates(query, channel_names)
+        if dedicated:
+            paths.update(cand.doc_path for cand in dedicated)
+        missing = self._attachment_index_missing(channel_docs)
+        if missing is None:
+            lanes.stats["attachmentIndexUnknown"] = 1
+        else:
+            lanes.stats["attachmentIndexMissing"] = len(missing)
+            paths.update(missing)
+        if missing is None and not paths:
+            # 색인 누락을 확인할 수 없고 첨부 후보도 없다. 첨부 lane 이 비었다고 단정하지 않고
+            # 첨부만 파일에서 훑는다 — 채팅 후보가 있다는 이유로 건너뛰지 않는다(B-111).
+            return self._scan_attachments(lanes, query, tokens, channel_docs, ctx, channels)
+        if not paths:
+            return []
+        rejected: Counter = Counter()
         permitted = self._visible_predicate(ctx)
+        keep = max(lanes.limit, 1) * SCAN_KEEP_FACTOR
+        hits: list[SearchHit] = []
+        rels = _RelPaths(self.root)
         for doc in attachment_reader.iter_archive_docs(
-            self.root, channel_docs, cache=self._attachments
+            self.root, channel_docs, cache=self._attachments, paths=paths, rejected=rejected
         ):
             if not permitted(doc) or (channels is not None and doc.channel not in channels):
                 continue
+            lanes.stats["attachmentDocsRead"] = lanes.stats.get("attachmentDocsRead", 0) + 1
+            if missing and rels.of(doc.path) in missing:
+                lanes.stats["attachmentFallbackScanned"] = (
+                    lanes.stats.get("attachmentFallbackScanned", 0) + 1
+                )
+            hits.extend(self._scan(query, tokens, [doc], keep))
+        lanes.note_rejected(rejected)
+        return hits
+
+    def _scan_attachments(
+        self, lanes, query, tokens, channel_docs, ctx, channels
+    ) -> list[SearchHit]:
+        """보이는 첨부를 한 파일 가족씩 훑는다(색인 없음·전수·색인 누락 확인 불가)."""
+        from . import attachment_reader
+
+        started = time.perf_counter_ns()
+        keep = max(lanes.limit, 1) * SCAN_KEEP_FACTOR
+        per_document = lanes.per_document
+        permitted = self._visible_predicate(ctx)
+        rejected: Counter = Counter()
+        hits: list[SearchHit] = []
+        scanned = 0
+        for doc in attachment_reader.iter_archive_docs(
+            self.root, channel_docs, cache=self._attachments, rejected=rejected
+        ):
+            if not permitted(doc) or (channels is not None and doc.channel not in channels):
+                continue
+            scanned += 1
             hits.extend(self._scan(query, tokens, [doc], keep))
             if len(hits) >= keep * 2:
                 # 중간 정리도 문서당 상한을 지킨다. 점수만으로 자르면 한 문서의 줄이
@@ -1455,10 +1637,96 @@ class ArchiveStore:
                     preferred_workspaces=ctx.preferred_workspaces,
                     per_document=per_document * SCAN_KEEP_FACTOR if per_document else 0,
                 )
-        return self._rank(
-            hits, limit, preferred_workspaces=ctx.preferred_workspaces,
-            per_document=per_document,
+        lanes.stats["attachmentFallbackScanned"] = (
+            lanes.stats.get("attachmentFallbackScanned", 0) + scanned
         )
+        lanes.stats["attachmentMs"] = lanes.stats.get("attachmentMs", 0) + (
+            (time.perf_counter_ns() - started) // 1_000_000
+        )
+        lanes.note_rejected(rejected)
+        return hits
+
+    def _scan_lanes(self, lanes, query, tokens, channel_docs, ctx, channels) -> SearchLanes:
+        """색인을 못 쓸 때(없음·전수·색인 0건) 두 lane 을 파일에서 찾는다.
+
+        채팅과 첨부를 **따로** 줄 세운다. 예전에는 한 목록에 쌓으며 중간 정리를 했는데,
+        그때 같은 낱말을 많이 가진 채팅이 첨부 줄을 중간 정리에서 먼저 지웠다.
+        """
+        started = time.perf_counter_ns()
+        keep = max(lanes.limit, 1) * SCAN_KEEP_FACTOR
+        chat = self._scan(
+            query,
+            tokens,
+            channel_docs,
+            keep,
+            preferred_workspaces=ctx.preferred_workspaces,
+        )
+        lanes.stats["chatMs"] = (time.perf_counter_ns() - started) // 1_000_000
+        attachments = self._scan_attachments(lanes, query, tokens, channel_docs, ctx, channels)
+        lanes.set_chat(chat)
+        lanes.set_attachments(attachments)
+        return lanes
+
+    def named_attachment_hits(
+        self,
+        names,
+        query: str,
+        ctx: RequestContext,
+        *,
+        per_document: int = 8,
+        opening_lines: int = 6,
+    ) -> NamedAttachments:
+        """질문이 이름으로 지목한 첨부의 본문(B-111). **보이는 첨부만** 연다.
+
+        파일 이름은 검색 낱말이 아니다. 「가상협약서.hwp 의 분담 비율」 에서 파일명을
+        검색어로만 쓰면 그 이름이 적힌 업로드 안내 채팅이 본문보다 높은 점수를 받는다.
+        그래서 이름으로 문서를 먼저 고르고, 그 문서 안에서 나머지 낱말로 줄을 고른다.
+        낱말이 한 줄도 안 맞으면 문서 첫머리(제목·개요)를 연다 — 사람은 그 파일을 보라고 했다.
+
+        최신 판·삭제·실패 판 거르기는 `attachment_reader.iter_evidence` 한 곳이 한다.
+        본문을 못 쓴 지목 파일은 `unresolved` 에 이유와 함께 남는다(보이는 채널 것만).
+        """
+        from .. import search_index
+        from ..evidence_lanes import name_matches, unresolved_named
+        from . import attachment_reader
+
+        wanted = [str(n) for n in names or () if str(n or "").strip()]
+        out = NamedAttachments()
+        if not wanted:
+            return out
+        channel_docs = self._visible_channel_docs(ctx)
+        permitted = self._visible_predicate(ctx)
+        tokens = search_index.tokens_of(query)
+        for doc in attachment_reader.iter_archive_docs(
+            self.root, channel_docs, cache=self._attachments
+        ):
+            if not permitted(doc) or not doc.raw_lines:
+                continue
+            title = doc.raw_lines[0].speaker
+            matched = [n for n in wanted if name_matches(n, title)]
+            if not matched:
+                continue
+            out.docs_read += 1
+            for name in matched:
+                if name not in out.found:
+                    out.found.append(name)
+            scored = [
+                (search_index.score_line(tokens, query, "", line.text), line)
+                for line in doc.raw_lines
+            ]
+            picked = sorted(
+                ((s, ln) for s, ln in scored if s), key=lambda item: (-item[0], item[1].lineno)
+            )[:per_document]
+            if not picked:
+                picked = [(1, ln) for ln in doc.raw_lines[:opening_lines]]
+            out.hits.extend(SearchHit(doc=doc, line=ln, score=s) for s, ln in picked)
+        scopes = {
+            (str(doc.workspace or ""), str(doc.channel_id or ""))
+            for doc in channel_docs
+            if doc.channel_id
+        }
+        out.unresolved = unresolved_named(self.root, wanted, out.found, scopes)
+        return out
 
     def _stale_hits(self, query, tokens, docs, expected_counts) -> list[SearchHit]:
         """색인이 뒤처진 문서만 파일에서 찾아 보탠다.
