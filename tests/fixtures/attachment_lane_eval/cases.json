@@ -145,6 +145,164 @@
       ],
       "gold_chat": ["가상현장D 일정 논의: 담당자 의견"],
       "gold": ["| 단계 | 가상현장D 일정 | 논의 상태 |"]
+    },
+    {
+      "id": "rhwp-hwp-named-to-pdf",
+      "shape": "B-111 2단계 rhwp 실제 경로 — 사람이 올린 HWP 는 위임, 승인된 rhwp 앱의 PDF 가 정본. HWP 이름으로 물어도 PDF 본문",
+      "question": "가상협약서R.hwp의 사업비 분담 비율 알려줘",
+      "terms": ["가상협약서R.hwp", "사업비", "분담", "비율"],
+      "priority": "attachment",
+      "chat": {"count": 30, "template": "[첨부:변환앱위임] 가상협약서R.hwp (hwp, 120KB) 사업비 분담 비율 확인 부탁 {i}"},
+      "staging": [
+        {"file_id": "F0RHWPH001", "name": "가상협약서R.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000000.000000"},
+        {"file_id": "F0RHWPP001", "name": "가상협약서R.pdf", "message_ts": "1792000060.000000", "converter_app_id": "A0EVALRHWP1"}
+      ],
+      "attachments": [
+        {
+          "file_id": "F0RHWPP001",
+          "name": "가상협약서R.pdf",
+          "message_ts": "1792000060.000000",
+          "body": [
+            "# 가상 공동사업 협약서",
+            "제4조(목적) 갑과 을은 가상 공동사업을 수행한다.",
+            "제5조(사업비 분담)",
+            "① 사업비 분담 비율은 갑 7 을 3 으로 한다.",
+            "② 추가 사업비는 별도 합의로 정한다."
+          ]
+        }
+      ],
+      "expect_unresolved": [],
+      "gold": ["제5조(사업비 분담)", "① 사업비 분담 비율은 갑 7 을 3 으로 한다."]
+    },
+    {
+      "id": "rhwp-named-followup",
+      "shape": "파일명을 명시한 후속 질문 — 같은 rhwp PDF 를 HWP 이름으로 다시 지목",
+      "question": "그럼 가상협약서F.hwp 에서 해지 통보 기한은?",
+      "terms": ["가상협약서F.hwp", "해지", "통보", "기한"],
+      "priority": "attachment",
+      "chat": {"count": 12, "template": "가상협약서F 해지 얘기는 다음 회의에서 {i}"},
+      "staging": [
+        {"file_id": "F0RHWPH002", "name": "가상협약서F.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000100.000000"},
+        {"file_id": "F0RHWPP002", "name": "가상협약서F.pdf", "message_ts": "1792000160.000000", "converter_app_id": "A0EVALRHWP1"}
+      ],
+      "attachments": [
+        {
+          "file_id": "F0RHWPP002",
+          "name": "가상협약서F.pdf",
+          "message_ts": "1792000160.000000",
+          "body": [
+            "# 가상 용역 협약서",
+            "제8조(해지)",
+            "① 해지 통보 기한은 해지일 30일 전까지로 한다.",
+            "제9조(분쟁) 분쟁은 가상 중재원에서 해결한다."
+          ]
+        }
+      ],
+      "expect_unresolved": [],
+      "gold": ["① 해지 통보 기한은 해지일 30일 전까지로 한다."]
+    },
+    {
+      "id": "rhwp-pending",
+      "shape": "rhwp PDF 가 아직 안 들어온 위임 HWP — 「변환 실패」 가 아니라 「rhwp 변환 대기」",
+      "question": "가상공문W.hwp 시행일 알려줘",
+      "terms": ["가상공문W.hwp", "시행일"],
+      "priority": "attachment",
+      "first": "chat",
+      "chat": {"count": 6, "template": "가상공문W 시행일 공유 부탁드립니다 {i}"},
+      "staging": [
+        {"file_id": "F0RHWPH003", "name": "가상공문W.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000200.000000"}
+      ],
+      "attachments": [],
+      "expect_unresolved": [["가상공문W.hwp", "rhwp_pending"]],
+      "gold": []
+    },
+    {
+      "id": "rhwp-pdf-failed",
+      "shape": "rhwp PDF 는 들어왔지만 PDF 변환이 실패 — 위임이 아니라 실제 실패 사유",
+      "question": "가상공문X.hwp 시행일 알려줘",
+      "terms": ["가상공문X.hwp", "시행일"],
+      "priority": "attachment",
+      "first": "chat",
+      "chat": {"count": 6, "template": "가상공문X 시행일 공유 부탁드립니다 {i}"},
+      "staging": [
+        {"file_id": "F0RHWPH004", "name": "가상공문X.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000300.000000"},
+        {"file_id": "F0RHWPP004", "name": "가상공문X.pdf", "status": "download_or_extract_failed", "conversion_state": "failed", "error_code": "corrupt", "message_ts": "1792000360.000000", "converter_app_id": "A0EVALRHWP1"}
+      ],
+      "attachments": [],
+      "expect_unresolved": [["가상공문X.hwp", "conversion_failed"]],
+      "gold": []
+    },
+    {
+      "id": "rhwp-pdf-partial",
+      "shape": "rhwp PDF 가 일부만 변환 — 「일부만 변환」(부분 변환본은 근거가 아니다)",
+      "question": "가상공문Y.hwp 시행일 알려줘",
+      "terms": ["가상공문Y.hwp", "시행일"],
+      "priority": "attachment",
+      "first": "chat",
+      "chat": {"count": 6, "template": "가상공문Y 시행일 공유 부탁드립니다 {i}"},
+      "staging": [
+        {"file_id": "F0RHWPH005", "name": "가상공문Y.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000400.000000"},
+        {"file_id": "F0RHWPP005", "name": "가상공문Y.pdf", "status": "converted", "conversion_state": "partial", "message_ts": "1792000460.000000", "converter_app_id": "A0EVALRHWP1"}
+      ],
+      "attachments": [
+        {"file_id": "F0RHWPP005", "name": "가상공문Y.pdf", "state": "partial", "message_ts": "1792000460.000000", "body": ["가상공문Y 1쪽 머리말만 읽힘"]}
+      ],
+      "expect_unresolved": [["가상공문Y.hwp", "partial"]],
+      "gold": []
+    },
+    {
+      "id": "rhwp-link-ambiguous",
+      "shape": "같은 줄기 위임 HWP 둘 뒤에 rhwp PDF 하나 — 임의로 잇지 않고 「변환 PDF 연결 미확인」",
+      "question": "가상공문Z.hwp 시행일 알려줘",
+      "terms": ["가상공문Z.hwp", "시행일"],
+      "priority": "attachment",
+      "first": "chat",
+      "chat": {"count": 6, "template": "가상공문Z 시행일 공유 부탁드립니다 {i}"},
+      "staging": [
+        {"file_id": "F0RHWPH006", "name": "가상공문Z.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000500.000000"},
+        {"file_id": "F0RHWPH007", "name": "가상공문Z.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000530.000000"},
+        {"file_id": "F0RHWPP006", "name": "가상공문Z.pdf", "message_ts": "1792000560.000000", "converter_app_id": "A0EVALRHWP1"}
+      ],
+      "attachments": [],
+      "expect_unresolved": [["가상공문Z.hwp", "rhwp_link_ambiguous"]],
+      "gold": []
+    },
+    {
+      "id": "latest-revision-and-deleted-old-file",
+      "shape": "같은 파일의 옛 revision + 같은 이름으로 먼저 올렸다 지운 파일 — 최신 판 본문만",
+      "question": "가상주간보고M.pdf 공정률?",
+      "terms": ["가상주간보고M.pdf", "공정률"],
+      "priority": "attachment",
+      "chat": {"count": 10, "template": "가상주간보고M 공정률 확인 부탁 {i}"},
+      "deleted": ["1792000600.000000"],
+      "attachments": [
+        {"file_id": "F0REVOLD01", "name": "가상주간보고M.pdf", "message_ts": "1792000600.000000", "body": ["| 구분 | 실적 |", "|---|---|", "| 공정률 | 11.1% 삭제된판 |"]},
+        {"file_id": "F0REVCUR01", "name": "가상주간보고M.pdf", "revision": "r01", "message_ts": "1792000700.000000", "converted_at": "2026-11-01T00:10:00+00:00", "body": ["| 구분 | 실적 |", "|---|---|", "| 공정률 | 22.2% 옛판 |"]},
+        {"file_id": "F0REVCUR01", "name": "가상주간보고M.pdf", "revision": "r02", "message_ts": "1792000700.000000", "converted_at": "2026-11-03T00:10:00+00:00", "body": ["| 구분 | 실적 |", "|---|---|", "| 공정률 | 33.3% 최신판 |"]}
+      ],
+      "stale": ["11.1% 삭제된판", "22.2% 옛판"],
+      "gold": ["| 공정률 | 33.3% 최신판 |"]
+    },
+    {
+      "id": "acl-hidden-same-name",
+      "shape": "권한 밖 채널에 같은 이름 파일·같은 이름 위임 HWP — 본문도 존재도 비노출",
+      "question": "가상협약서K.hwp 해지 조건 알려줘",
+      "terms": ["가상협약서K.hwp", "해지", "조건"],
+      "priority": "attachment",
+      "chat": {"count": 8, "template": "가상협약서K 해지 조건 검토 중 {i}"},
+      "staging": [
+        {"file_id": "F0RHWPH009", "name": "가상협약서K.hwp", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000800.000000"},
+        {"file_id": "F0RHWPP009", "name": "가상협약서K.pdf", "message_ts": "1792000860.000000", "converter_app_id": "A0EVALRHWP1"},
+        {"file_id": "F0SECH0001", "name": "가상협약서K.hwp", "channel_id": "C0SECRET01", "status": "unsupported", "conversion_state": "unsupported", "error_code": "delegated_to_converter_app", "message_ts": "1792000900.000000"},
+        {"file_id": "F0SECP0001", "name": "가상협약서K.pdf", "channel_id": "C0SECRET01", "message_ts": "1792000960.000000", "converter_app_id": "A0EVALRHWP1"}
+      ],
+      "attachments": [
+        {"file_id": "F0RHWPP009", "name": "가상협약서K.pdf", "message_ts": "1792000860.000000", "body": ["# 가상 협약서K", "제7조(해지 조건) 해지 조건은 2회 이상 지연 시로 한다."]},
+        {"file_id": "F0SECP0001", "name": "가상협약서K.pdf", "channel": "#팀-비밀_zzz901-금지", "channel_id": "C0SECRET01", "message_ts": "1792000960.000000", "body": ["# 비밀 채널 가상 협약서K", "제7조(해지 조건) 비밀채널본문 해지 조건은 즉시 해지로 한다."]}
+      ],
+      "expect_unresolved": [],
+      "forbidden": ["비밀채널본문"],
+      "gold": ["제7조(해지 조건) 해지 조건은 2회 이상 지연 시로 한다."]
     }
   ]
 }

@@ -21,7 +21,8 @@ def test_the_case_table_covers_every_packet_shape():
         "conversation-chat-first",
     } <= ids
     for case in suite["cases"]:
-        assert case["gold"], case["id"]
+        # 미확인 사유를 보는 사례(rhwp 대기·실패 등)는 근거가 없는 것이 정답이다.
+        assert case["gold"] or case.get("expect_unresolved"), case["id"]
         bodies = [line for spec in case["attachments"] for line in lane_eval.attachment_body(spec)]
         # 정답 줄은 합성 첨부 본문에 실제로 있어야 한다 — 없으면 선택률이 늘 0 이다.
         for gold in case["gold"]:
@@ -63,6 +64,47 @@ def test_every_packet_shape_puts_the_right_lane_first_with_all_gold_lines(tmp_pa
             )
             assert result.gold_found == result.gold_total, (config, case["id"])
             assert result.gold_chat_found == result.gold_chat_total, (config, case["id"])
-            expected = "chat" if case["priority"] == "chat" else "attachment"
-            assert result.first_kind == expected, (config, case["id"])
+            expected = case.get("first") or (
+                "chat" if case["priority"] == "chat" else "attachment"
+            )
+            if expected != "any":
+                assert result.first_kind == expected, (config, case["id"])
             assert result.lane_stats["priority"] == case["priority"], (config, case["id"])
+            # B-111 2단계: 낡은 판·권한 밖 본문은 없고, 미확인 사유는 기대한 코드 그대로.
+            assert result.stale_found == 0, (config, case["id"])
+            assert result.forbidden_found == 0, (config, case["id"])
+            assert result.unresolved_correct == result.unresolved_checked, (config, case["id"])
+
+
+def test_rhwp_revision_and_acl_shapes_are_in_the_case_table():
+    """B-111 2단계 rhwp 실제 경로·최신 revision·권한 밖 같은 이름·후속 질문 사례."""
+    ids = {case["id"] for case in lane_eval.load_cases()["cases"]}
+    assert {
+        "rhwp-hwp-named-to-pdf",
+        "rhwp-named-followup",
+        "rhwp-pending",
+        "rhwp-pdf-failed",
+        "rhwp-pdf-partial",
+        "rhwp-link-ambiguous",
+        "latest-revision-and-deleted-old-file",
+        "acl-hidden-same-name",
+    } <= ids
+
+
+def test_summary_reports_latest_revision_and_unresolved_accuracy():
+    base = ("tybot", 10, 6, 4, 1, 1, 0, 0, "attachment", 5)
+    rows = [
+        lane_eval.CaseResult("a", *base, stale_total=2, stale_found=0),
+        lane_eval.CaseResult("b", *base, stale_total=1, stale_found=1),
+        lane_eval.CaseResult("c", *base, unresolved_checked=1, unresolved_correct=1),
+        lane_eval.CaseResult("d", *base, unresolved_checked=1, unresolved_correct=0),
+        lane_eval.CaseResult("e", *base, forbidden_total=1, forbidden_found=1),
+    ]
+    summary = lane_eval.summarize(rows)
+    assert summary["latestRevisionRate"] == 0.5
+    assert summary["unresolvedReasonAccuracy"] == 0.5
+    assert summary["forbiddenLeaks"] == 1
+    # 해당 사례가 없으면 0% 가 아니라 모른다.
+    assert lane_eval.summarize(rows[:1][:0] or [lane_eval.CaseResult("z", *base)])[
+        "unresolvedReasonAccuracy"
+    ] is None

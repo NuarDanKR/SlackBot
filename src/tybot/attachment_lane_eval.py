@@ -19,6 +19,7 @@ import json
 import os
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -52,6 +53,16 @@ class CaseResult:
     first_kind: str
     elapsed_ms: int
     lane_stats: dict[str, Any] = field(default_factory=dict)
+    # --- B-111 2단계(rhwp·revision·ACL). 숫자만 — 사례가 그 칸을 안 쓰면 0 이다.
+    #: 낡은 판·삭제된 파일 본문(`stale`)이 모델 입력에 든 수. 0 이어야 최신 판만 골랐다.
+    stale_total: int = 0
+    stale_found: int = 0
+    #: 권한 밖 같은 이름 파일 본문(`forbidden`)이 모델 입력·답변에 든 수. 늘 0 이어야 한다.
+    forbidden_total: int = 0
+    forbidden_found: int = 0
+    #: 미확인 사유(`expect_unresolved`)를 기대한 사례면 1, 그 코드가 정확히 맞았으면 1.
+    unresolved_checked: int = 0
+    unresolved_correct: int = 0
 
     @property
     def attachment_selected(self) -> bool:
@@ -106,30 +117,84 @@ def build_archive(root: Path, suite: dict, case: dict):
             acl=[channel],
             messages=messages,
         )
+    deleted = [str(ts) for ts in case.get("deleted") or ()]
+    if deleted:
+        # 삭제 표시 줄(`revision_reader.DELETE_MARKERS`). DB 없이도 그 메시지의 첨부가 빠진다.
+        writer.ingest(
+            root,
+            workspace=workspace,
+            channel=channel,
+            channel_id=channel_id,
+            acl=[channel],
+            messages=[
+                writer.IncomingMessage(
+                    base + timedelta(hours=1, minutes=i), "담당자0", "[삭제됨]", source_ts=ts
+                )
+                for i, ts in enumerate(deleted)
+            ],
+        )
     for index, spec in enumerate(case.get("attachments") or ()):
+        # 다른 채널(권한 밖) 첨부는 그 채널 ACL 만 갖는다.
+        own_channel = spec.get("channel", channel)
         doc = attachment_doc.AttachmentDoc(
             workspace=workspace,
-            channel_id=channel_id,
-            channel=channel,
+            channel_id=spec.get("channel_id", channel_id),
+            channel=own_channel,
             file_id=spec["file_id"],
             name=spec["name"],
-            revision=f"r{index + 1:02d}",
+            revision=spec.get("revision", f"r{index + 1:02d}"),
             visibility="private",
-            acl=frozenset({channel}),
+            acl=frozenset({own_channel}),
             text="\n".join(attachment_body(spec)),
             conversion_state=spec.get("state", attachment_doc.CONVERTED),
-            message_ts=f"1792000000.{index:06d}",
+            message_ts=spec.get("message_ts", f"1792000000.{index:06d}"),
             filetype=Path(spec["name"]).suffix.lstrip("."),
             sha256="e" * 64,
             staged_at="2026-11-01T00:00:00+00:00",
-            converted_at="2026-11-01T00:10:00+00:00",
+            converted_at=spec.get("converted_at", "2026-11-01T00:10:00+00:00"),
         )
         path = root / doc.relative_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(attachment_doc.render(doc), encoding="utf-8")
+    for spec in case.get("staging") or ():
+        write_staging(root, suite, spec)
     store = ArchiveStore(root)
     ctx = RequestContext(workspace=workspace, channels=frozenset({channel}))
     return store, ctx
+
+
+def write_staging(root: Path, suite: dict, spec: dict) -> Path:
+    """사례의 staging metadata 한 장(rhwp 위임 HWP·변환 앱 PDF·실패 상태).
+
+    채널 폴더 안(`<ws>/<channel_id>__eval/staging/`)에 쓴다 — `attachment_review.scan` 이
+    읽는 자리이고, 사례마다 루트가 달라 서로 섞이지 않는다. 본문은 쓰지 않는다.
+    """
+    from .archive import rhwp_link
+
+    channel_id = spec.get("channel_id", suite["channel_id"])
+    folder = root / suite["workspace"] / f"{channel_id}__eval" / "staging" / spec["file_id"]
+    folder.mkdir(parents=True, exist_ok=True)
+    meta: dict[str, Any] = {
+        "schema_version": 1,
+        "slack_file_id": spec["file_id"],
+        "name": spec["name"],
+        "filetype": Path(spec["name"]).suffix.lstrip(".").lower(),
+        "status": spec.get("status", "converted"),
+        "conversion_state": spec.get("conversion_state", "succeeded"),
+        "error_code": spec.get("error_code", ""),
+        "staged_at": spec.get("staged_at", "2026-11-01T00:00:00+00:00"),
+        "origin_message_ts": spec["message_ts"],
+    }
+    if spec.get("converter_app_id"):
+        meta[rhwp_link.ORIGIN_KEY] = {
+            "schema": 1,
+            "app_id": spec["converter_app_id"],
+            "approved": spec.get("approved", True),
+            "policy_state": "db",
+        }
+    path = folder / "metadata.json"
+    path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 class _Capture:
@@ -274,13 +339,20 @@ def run_case(
         except ImportError:
             evidence_lanes = None
         started = time.perf_counter()
-        engine.answer(case["question"], ctx, terms=list(case.get("terms") or ()) or None)
+        answer = engine.answer(
+            case["question"], ctx, terms=list(case.get("terms") or ()) or None
+        )
         elapsed = round((time.perf_counter() - started) * 1000)
         if evidence_lanes is not None:
             trail = evidence_lanes.lane_trail()
             lane_stats = trail[-1] if trail else {}
     names = {spec["name"] for spec in case.get("attachments") or ()}
     lines = _evidence_lines(capture)
+    stale = list(case.get("stale") or ())
+    forbidden = list(case.get("forbidden") or ())
+    seen = [*lines, str(getattr(answer, "text", "") or "")]
+    expected_unresolved = case.get("expect_unresolved")
+    got_unresolved = dict(lane_stats.get("namedUnresolvedByCode") or {})
     kinds = ["attachment" if _speaker(ln) in names else "chat" for ln in lines]
     gold = list(case.get("gold") or ())
     gold_chat = list(case.get("gold_chat") or ())
@@ -299,6 +371,15 @@ def run_case(
         first_kind=kinds[0] if kinds else "none",
         elapsed_ms=elapsed,
         lane_stats=lane_stats,
+        stale_total=len(stale),
+        stale_found=sum(1 for s in stale if any(s in ln for ln in seen)),
+        forbidden_total=len(forbidden),
+        forbidden_found=sum(1 for s in forbidden if any(s in ln for ln in seen)),
+        unresolved_checked=int(expected_unresolved is not None),
+        unresolved_correct=int(
+            expected_unresolved is not None
+            and got_unresolved == dict(Counter(code for _, code in expected_unresolved))
+        ),
     )
 
 
@@ -324,7 +405,21 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "attachmentFirst": sum(1 for r in results if r.first_kind == "attachment"),
         "totalMs": sum(r.elapsed_ms for r in results),
         "meanMs": round(sum(r.elapsed_ms for r in results) / len(results), 1),
+        # B-111 2단계. 해당 칸을 쓴 사례만 센다 — 없으면 None(0% 가 아니다).
+        "latestRevisionRate": _rate(
+            sum(1 for r in results if r.stale_total and not r.stale_found and r.attachment_selected),
+            sum(1 for r in results if r.stale_total),
+        ),
+        "unresolvedReasonAccuracy": _rate(
+            sum(r.unresolved_correct for r in results),
+            sum(r.unresolved_checked for r in results),
+        ),
+        "forbiddenLeaks": sum(r.forbidden_found for r in results),
     }
+
+
+def _rate(hit: int, total: int) -> float | None:
+    return round(hit / total, 3) if total else None
 
 
 def as_rows(results: list[CaseResult]) -> list[dict[str, Any]]:
