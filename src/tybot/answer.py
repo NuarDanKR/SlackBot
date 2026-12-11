@@ -290,6 +290,11 @@ def _lane_stats(lanes, named, arranged: dict, *, started: int) -> dict:
         "searchAttachmentMs": int(store_stats.get("attachmentMs", 0)),
         "namedDocsRead": int(getattr(named, "docs_read", 0) or 0),
         "namedUnresolved": len(getattr(named, "unresolved", ()) or ()),
+        # 미확인 사유는 고정 코드만(B-111 2단계). 파일 이름·사람 낱말은 싣지 않는다.
+        "namedUnresolvedByCode": dict(
+            sorted(Counter(getattr(named, "unresolved_codes", ()) or ()).items())
+        ),
+        "namedRhwpAliasDocs": int(getattr(named, "rhwp_alias_docs", 0) or 0),
     }
     out.update(arranged)
     out["attachmentRejectedByReason"] = dict(sorted(rejected.items()))

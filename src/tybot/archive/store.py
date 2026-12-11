@@ -771,7 +771,30 @@ class NamedAttachments:
     hits: list[SearchHit] = field(default_factory=list)
     found: list[str] = field(default_factory=list)
     unresolved: list[tuple[str, str]] = field(default_factory=list)
+    #: `unresolved` 와 같은 순서의 **고정 코드**(`evidence_lanes.UNRESOLVED_LABELS` 키).
+    #: 로그·QA 는 이것만 싣는다 — 파일 이름·사람 낱말은 싣지 않는다.
+    unresolved_codes: list[str] = field(default_factory=list)
     docs_read: int = 0
+    #: 확정된 rhwp 관계로 「보고서.hwp → 보고서.pdf」 별칭을 연 정본 수(B-111 2단계).
+    rhwp_alias_docs: int = 0
+
+
+def _rhwp_aliases(root, scopes, removed) -> tuple[list | None, dict[tuple[str, str, str], str]]:
+    """보이는 채널의 확정된 rhwp 관계 — `(workspace, channel_id, PDF file_id) → 원본 HWP 이름`.
+
+    staging 을 못 읽으면 별칭이 없다(관계를 모르면 잇지 않는다). 첫 값은 읽은 staging 항목 —
+    같은 질문의 미확인 사유 판정이 다시 훑지 않게 돌려준다.
+    """
+    from .. import attachment_review
+    from . import rhwp_link
+
+    try:
+        staged = attachment_review.scan(root)
+    except Exception:  # 별칭을 못 열어도 이름 그대로 찾는다
+        logger.warning("rhwp 관계를 읽지 못했다", exc_info=True)
+        return None, {}
+    relations = rhwp_link.resolve(rhwp_link.visible(staged, scopes), removed=removed)
+    return staged, relations.source_names()
 
 
 class ArchiveStore:
@@ -1685,9 +1708,18 @@ class ArchiveStore:
 
         최신 판·삭제·실패 판 거르기는 `attachment_reader.iter_evidence` 한 곳이 한다.
         본문을 못 쓴 지목 파일은 `unresolved` 에 이유와 함께 남는다(보이는 채널 것만).
+
+        「보고서.hwp」 처럼 HWP/HWPX 이름이면, 승인된 rhwp 앱이 올린 `보고서.pdf` 정본과의
+        관계가 **확정된 경우에만** 그 PDF 를 고른다(`archive.rhwp_link`). 근거·출처는 PDF 다.
         """
         from .. import search_index
-        from ..evidence_lanes import name_matches, unresolved_named
+        from ..evidence_lanes import (
+            RHWP_SOURCE_SUFFIXES,
+            UNRESOLVED_LABELS,
+            alias_matches,
+            name_matches,
+            unresolved_named_codes,
+        )
         from . import attachment_reader
 
         wanted = [str(n) for n in names or () if str(n or "").strip()]
@@ -1697,6 +1729,18 @@ class ArchiveStore:
         channel_docs = self._visible_channel_docs(ctx)
         permitted = self._visible_predicate(ctx)
         tokens = search_index.tokens_of(query)
+        scopes = {
+            (str(doc.workspace or ""), str(doc.channel_id or ""))
+            for doc in channel_docs
+            if doc.channel_id
+        }
+        removed = attachment_reader._removed_messages(channel_docs)
+        staged = None
+        aliases: dict[tuple[str, str, str], str] = {}
+        if any(
+            Path(re.sub(r"\s+", "", n).lower()).suffix in RHWP_SOURCE_SUFFIXES for n in wanted
+        ):
+            staged, aliases = _rhwp_aliases(self.root, scopes, removed)
         for doc in attachment_reader.iter_archive_docs(
             self.root, channel_docs, cache=self._attachments
         ):
@@ -1704,6 +1748,16 @@ class ArchiveStore:
                 continue
             title = doc.raw_lines[0].speaker
             matched = [n for n in wanted if name_matches(n, title)]
+            source = aliases.get(
+                (str(doc.workspace or ""), str(doc.channel_id or ""), Path(doc.path).parent.name),
+                "",
+            )
+            aliased = [
+                n for n in wanted if n not in matched and alias_matches(n, title, source)
+            ]
+            if aliased:
+                out.rhwp_alias_docs += 1
+            matched += aliased
             if not matched:
                 continue
             out.docs_read += 1
@@ -1720,12 +1774,11 @@ class ArchiveStore:
             if not picked:
                 picked = [(1, ln) for ln in doc.raw_lines[:opening_lines]]
             out.hits.extend(SearchHit(doc=doc, line=ln, score=s) for s, ln in picked)
-        scopes = {
-            (str(doc.workspace or ""), str(doc.channel_id or ""))
-            for doc in channel_docs
-            if doc.channel_id
-        }
-        out.unresolved = unresolved_named(self.root, wanted, out.found, scopes)
+        codes = unresolved_named_codes(
+            self.root, wanted, out.found, scopes, removed=removed, staged=staged
+        )
+        out.unresolved = [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
+        out.unresolved_codes = [code for _, code in codes]
         return out
 
     def _stale_hits(self, query, tokens, docs, expected_counts) -> list[SearchHit]:

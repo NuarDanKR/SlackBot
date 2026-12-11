@@ -43,6 +43,7 @@ import time
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .archive.attachment_reader import is_attachment_doc
@@ -137,6 +138,27 @@ def name_matches(named: str, file_name: str) -> bool:
     if Path(want).suffix:
         return want_stem == have_stem and Path(want).suffix == Path(have).suffix
     return len(want) >= 4 and (want == have_stem or want in have_stem)
+
+
+#: 변환 앱(rhwp) PDF 로 별칭을 여는 원본 형식. **이 둘뿐이다** — 예산.xlsx ↔ 예산.pdf,
+#: 협약서.docx ↔ 협약서.pdf 처럼 다른 형식끼리는 이름이 같아도 다른 문서다.
+RHWP_SOURCE_SUFFIXES = frozenset({".hwp", ".hwpx"})
+
+
+def alias_matches(named: str, file_name: str, source_name: str) -> bool:
+    """「보고서.hwp」 로 지목한 것이 rhwp 가 올린 「보고서.pdf」 정본인가(B-111 2단계).
+
+    `source_name` 은 **확정된** rhwp 관계의 원본 HWP 이름이다(`archive.rhwp_link`). 관계가
+    없으면 빈 문자열이고, 그러면 언제나 거짓이다 — 확장자만 바꿔 맞히는 별칭은 없다.
+    """
+    want, have, source = _norm(named), _norm(file_name), _norm(source_name)
+    if not want or not have or not source:
+        return False
+    if Path(want).suffix not in RHWP_SOURCE_SUFFIXES or Path(source).suffix not in RHWP_SOURCE_SUFFIXES:
+        return False
+    if Path(have).suffix != ".pdf":
+        return False
+    return name_matches(named, source_name)
 
 
 # --- 줄 종류 ------------------------------------------------------------------
@@ -488,6 +510,7 @@ def arrange(
         str(h.doc.path) for h in pool if (h.line.text or "").startswith(VISION_TRANSCRIPT_LABEL)
     }
     rejected: Counter = Counter()
+    named_keys = {_key(h) for h in named_hits or ()}
     current: list[SearchHit] = []
     named: list[SearchHit] = []
     attachments: list[SearchHit] = []
@@ -507,7 +530,11 @@ def arrange(
             if str(hit.doc.path) in transcript_docs and not is_vision(hit):
                 rejected["ocr_superseded_by_vision"] += 1
                 continue
-            if plan.named and any(name_matches(n, file_name(hit)) for n in plan.named):
+            # 지목 파일 본문은 저장소가 이름(과 확정된 rhwp 별칭)으로 고른 것이다. 파일 칸
+            # 이름이 질문 표기와 달라도(보고서.hwp → 보고서.pdf) 그 자리에 선다.
+            if key in named_keys or (
+                plan.named and any(name_matches(n, file_name(hit)) for n in plan.named)
+            ):
                 named.append(hit)
             else:
                 attachments.append(hit)
@@ -595,6 +622,9 @@ UNRESOLVED_LABELS = {
     "conversion_pending": "변환 대기",
     "partial": "일부만 변환",
     "empty_body": "본문 없음",
+    # rhwp 위임 HWP(B-111 2단계). 실패가 아니다 — 사람이 고칠 것이 없거나(대기) 다르다(연결).
+    "rhwp_pending": "rhwp 변환 대기",
+    "rhwp_link_ambiguous": "변환 PDF 연결 미확인",
 }
 _FAILED_STATES = frozenset(
     {"failed", "blocked", "unsupported", "download_or_extract_failed"}
@@ -613,36 +643,86 @@ def unresolved_code(state: str) -> str:
     return "empty_body"
 
 
-def unresolved_named(root, names, found, scopes) -> list[tuple[str, str]]:
-    """지목했지만 본문을 근거로 못 쓴 파일과 그 이유(표시 낱말).
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _effective_code(item, relations) -> str:
+    """지목 파일 하나의 미확인 사유 코드. rhwp 위임 원본은 **연결된 PDF 의 상태**로 본다.
+
+    위임 원본의 staging 상태는 `unsupported` 다. 그대로 읽으면 「변환 실패」 가 되는데,
+    실패가 아니다 — 변환은 rhwp 가 하고 근거는 그 PDF 다(B-111 2단계).
+    """
+    from .archive import rhwp_link
+
+    if not rhwp_link.is_delegated(item):
+        return unresolved_code(getattr(item, "conversion_state", ""))
+    link = relations.of_hwp(item)
+    if link is None or link.state == rhwp_link.WAITING:
+        return "rhwp_pending"
+    if link.state != rhwp_link.LINKED or link.other is None:
+        return "rhwp_link_ambiguous"
+    return unresolved_code(getattr(link.other, "conversion_state", ""))
+
+
+def unresolved_named_codes(
+    root, names, found, scopes, *, removed=frozenset(), staged=None
+) -> list[tuple[str, str]]:
+    """지목했지만 본문을 근거로 못 쓴 파일과 그 이유 **코드**(`UNRESOLVED_LABELS` 의 키).
 
     **보이는 채널(`scopes` = {(workspace, channel_id)})의 첨부만 본다.** 권한 밖에 같은 이름이
     있다는 사실도 알려 주지 않는다(원칙 3). 보이는 곳에 그런 파일이 없으면 아무 말도 하지
     않는다 — 「없는 파일」 을 「변환 실패」 로 만들면 사람이 엉뚱한 것을 고친다.
+
+    삭제된 메시지에 붙은 파일은 없는 파일이다(`removed`). `staged` 를 주면 staging 을 다시
+    훑지 않는다(같은 질문에서 rhwp 별칭을 판정하느라 이미 읽은 것).
     """
     missing = [n for n in names or () if n and n not in set(found or ())]
     if not missing:
         return []
-    from . import attachment_review
+    from .archive import rhwp_link
 
-    try:
-        staged = attachment_review.scan(root)
-    except Exception:  # noqa: BLE001 - 표시 한 줄이 답변을 막지 않는다
-        return []
+    if staged is None:
+        from . import attachment_review
+
+        try:
+            staged = attachment_review.scan(root)
+        except Exception:  # noqa: BLE001 - 표시 한 줄이 답변을 막지 않는다
+            return []
+    items = [
+        item for item in rhwp_link.visible(staged, scopes)
+        if not rhwp_link.is_removed(item, removed)
+    ]
+    relations = None
     out: list[tuple[str, str]] = []
     for name in missing:
-        items = [
-            item
-            for item in staged
-            if (str(item.workspace or ""), str(item.channel_id or "")) in scopes
-            and name_matches(name, str(item.name or ""))
-        ]
-        if not items:
+        matched = [item for item in items if name_matches(name, str(item.name or ""))]
+        if not matched:
             continue
-        latest = max(items, key=lambda item: str(getattr(item, "staged_at", "") or ""))
-        label = UNRESOLVED_LABELS[unresolved_code(getattr(latest, "conversion_state", ""))]
-        out.append((name, label))
+        if relations is None:
+            relations = rhwp_link.resolve(items, removed=removed)
+        # 최신은 Slack 메시지 시각으로 본다(없으면 staging 시각). 한 번의 수집이 여러 파일을
+        # 같은 초에 staging 하므로 staging 시각만으로는 다시 올린 판을 가르지 못한다.
+        latest = max(
+            matched,
+            key=lambda item: (
+                rhwp_link.moment(item) or _EPOCH,
+                str(getattr(item, "staged_at", "") or ""),
+            ),
+        )
+        out.append((name, _effective_code(latest, relations)))
     return out
+
+
+def unresolved_named(
+    root, names, found, scopes, *, removed=frozenset(), staged=None
+) -> list[tuple[str, str]]:
+    """`unresolved_named_codes` 의 사람 낱말판 — 답변 끝 `미확인 항목:` 줄에 쓴다."""
+    return [
+        (name, UNRESOLVED_LABELS[code])
+        for name, code in unresolved_named_codes(
+            root, names, found, scopes, removed=removed, staged=staged
+        )
+    ]
 
 
 # --- 관측 ---------------------------------------------------------------------
