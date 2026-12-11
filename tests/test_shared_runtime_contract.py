@@ -312,8 +312,9 @@ def test_hermes_is_not_a_timer_the_installer_or_the_console_turns_on():
     assert not [name for name in timer_manager.TIMERS if "hermes" in name]
 
 
-def test_the_installer_retires_every_hermes_summary_unit():
-    install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+def test_the_deploy_retires_every_hermes_summary_unit():
+    """배포 마지막 단계(`deploy/retire-hermes-summary.sh`)가 끈다 — 순서는 test_deploy_hermes_cutover."""
+    install = (ROOT / "deploy" / "retire-hermes-summary.sh").read_text(encoding="utf-8")
     listed = next(row for row in install.splitlines() if row.startswith("RETIRED_HERMES_UNITS="))
 
     for unit in RETIRED_HERMES_UNITS:
@@ -328,7 +329,7 @@ def test_the_installer_retires_every_hermes_summary_unit():
 
 
 def _retire_snippet() -> str:
-    install = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    install = (ROOT / "deploy" / "retire-hermes-summary.sh").read_text(encoding="utf-8")
     start = install.index("RETIRED_HERMES_UNITS=(")
     end = install.index("\nretire_hermes_summary_runtime\n", start)
     return install[start:end] + "\nretire_hermes_summary_runtime\n"
@@ -357,7 +358,7 @@ def _bash() -> str | None:
 
 @pytest.mark.parametrize("scenario", ["running", "clean"])
 def test_the_retirement_stops_what_runs_and_is_idempotent(tmp_path, scenario):
-    """install.sh 의 퇴역 토막을 가짜 systemctl 로 실제 실행한다(`set -euo pipefail`).
+    """retire-hermes-summary.sh 의 퇴역 토막을 가짜 systemctl 로 실제 실행한다(`set -euo pipefail`).
 
     - running: 공유 worker·독립 봇·동기화 타이머가 켜져 있고, 인스턴스 하나는 떠 있고
       하나는 enable 링크만 있다 → 전부 `disable --now`

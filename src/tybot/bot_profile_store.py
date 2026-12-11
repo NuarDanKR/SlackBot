@@ -804,6 +804,65 @@ def migrate_internal(
     return out
 
 
+#: 이전이 끝났다고 볼 수 있는 결과. `migrate`(남음)·오류가 있으면 Hermes RPC 를 끄지 않는다.
+MIGRATION_DONE = frozenset({"none", "internal", "migrated"})
+#: 재시작 뒤 반드시 내부 요약으로 떠 있어야 하는 봇. VIPBot 은 연결이 있을 때만 뜨므로,
+#: 재시작 뒤 기록을 남겼으면 같은 기준으로 본다(`verify_runtime`).
+VERIFY_REQUIRED = ("tybot",)
+
+
+def migration_complete(steps) -> bool:
+    return all(step.action in MIGRATION_DONE for step in steps)
+
+
+def verify_runtime(*, since, required=VERIFY_REQUIRED, conn=None) -> dict:
+    """재시작한 봇이 **`since` 뒤에** profile 을 읽었고, 그 판이 내부 요약인지 본다.
+
+    배포가 Hermes RPC 를 끄기 전 마지막 관문이다(B-106). 하나라도 아니면 `ok=False` —
+    호출자는 Hermes 를 살려 두고 배포를 실패로 끝낸다. 판정 코드는 고정 낱말이다:
+    `ok` · `not_loaded`(기록 없음·재시작 전 기록) · `load_failed` · `legacy_specialist` ·
+    `specialist_engine` · `revision_missing`.
+    """
+    out: list[dict] = []
+    with _Conn(conn) as c:
+        rows = c.execute(
+            f"SELECT bot_key, loaded_revision, load_ok, load_error, loaded_at >= %s AS fresh"
+            f" FROM {RUNTIME_TABLE}",
+            (since,),
+        ).fetchall()
+        by_key = {str(r["bot_key"]): r for r in rows}
+        keys = sorted(set(required) | {k for k, r in by_key.items() if r["fresh"]})
+        for key in keys:
+            row = by_key.get(key)
+            if row is None or not row["fresh"]:
+                state = "not_loaded"
+            elif not row["load_ok"]:
+                state = "load_failed"
+            elif row["load_error"] == LEGACY_SPECIALIST_ROLLOUT:
+                state = "legacy_specialist"
+            else:
+                state = _loaded_engine_state(c, key, int(row["loaded_revision"]))
+            out.append({"key": key, "state": state})
+    return {"ok": bool(out) and all(b["state"] == "ok" for b in out), "bots": out}
+
+
+def _loaded_engine_state(c, key: str, revision: int) -> str:
+    if revision == 0:
+        try:
+            engine = bot_profile.builtin(key).summary_engine
+        except KeyError:
+            return "revision_missing"
+        return "ok" if engine == "internal" else "specialist_engine"
+    row = c.execute(
+        f"SELECT body FROM {REVISION_TABLE} WHERE bot_key = %s AND revision = %s",
+        (key, revision),
+    ).fetchone()
+    if not row:
+        return "revision_missing"
+    engine = bot_profile.validate(effective_raw(key, dict(row["body"]))).summary_engine
+    return "ok" if engine == "internal" else "specialist_engine"
+
+
 def _main(argv=None) -> int:
     import argparse
     import json
@@ -821,14 +880,37 @@ def _main(argv=None) -> int:
     parser.add_argument("--apply", action="store_true", help="실제로 쓴다(없으면 dry-run)")
     parser.add_argument("--actor", default=MIGRATE_ACTOR)
     parser.add_argument("--reason", default=MIGRATE_REASON)
+    parser.add_argument(
+        "--require-internal",
+        action="store_true",
+        help="옮긴 뒤 남은 migrate 가 있으면 종료 코드 3(배포가 Hermes RPC 를 끄지 않는다)",
+    )
+    parser.add_argument(
+        "--verify-runtime",
+        action="store_true",
+        help="재시작 뒤 봇이 내부 요약 profile 을 읽었는지 본다(--since 필요). 아니면 종료 코드 3",
+    )
+    parser.add_argument("--since", help="재시작 직전 시각(ISO 8601, 시간대 포함)")
     args = parser.parse_args(argv)
-    if not args.migrate_internal:
+    if not (args.migrate_internal or args.verify_runtime):
         parser.print_help()
         return 2
 
     from .envfile import load_env_file
 
     load_env_file()
+    if args.verify_runtime:
+        if not args.since:
+            print("실패: --verify-runtime 에는 --since 가 필요합니다", file=sys.stderr)
+            return 2
+        try:
+            result = verify_runtime(since=args.since)
+        except StoreUnavailable as exc:
+            # 기록을 못 읽으면 내부 요약으로 떴는지 모른다 — 막는 쪽(Hermes 를 살려 둔다).
+            print(json.dumps({"ok": False, "bots": [], "note": exc.reason}))
+            return 3
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 3
     try:
         steps = migrate_internal(apply=args.apply, actor=args.actor, reason=args.reason)
     except StoreUnavailable as exc:
@@ -853,6 +935,9 @@ def _main(argv=None) -> int:
     )
     if not args.apply and any(step.action == "migrate" for step in steps):
         print("dry-run 이었습니다. 옮기려면 --apply 를 붙여 다시 실행하세요.", file=sys.stderr)
+    if args.require_internal and not migration_complete(steps):
+        print("실패: 내부 요약으로 옮기지 못한 봇이 남았습니다", file=sys.stderr)
+        return 3
     return 0
 
 

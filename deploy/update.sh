@@ -165,7 +165,42 @@ if [[ -e /etc/systemd/system/tybot-vipbot.service ]]; then
   systemctl daemon-reload
   log "폐기된 단독 VIPBot systemd 유닛을 제거했습니다"
 fi
+
+# B-106 Hermes 요약 런타임 절체 — **순서가 계약이다**(tests/test_deploy_hermes_cutover.py).
+#   설치 → 스키마(위) → profile 내부 요약 이전 → TYBot 재시작 → 기동 검증 → 그 뒤에만 RPC 종료
+# 이전·검증이 하나라도 실패하면 Hermes RPC 는 살려 둔다(옛 specialist 판으로도 요약이 된다)
+# 그리고 배포를 실패(6)로 끝낸다. 나머지 단계(Archiver·타이머)는 그대로 진행한다.
+# hermes-archiver@ 는 PF 직접 Hermes 라 여기서 다루지 않는다.
+PROFILE_CLI=(sudo -u tybot env TYBOT_ENV_FILE="${TYBOT_ENV_FILE:-/etc/tybot/tybot.env}"
+  "$APP/.venv/bin/python" -m tybot.bot_profile_store)
+HERMES_CUTOVER_FAILED=""
+log "봇 profile 을 내부 요약으로 옮깁니다(B-106)"
+if MIGRATION_JSON=$("${PROFILE_CLI[@]}" --migrate-internal --apply --require-internal); then
+  log "  이전 결과: $MIGRATION_JSON"
+else
+  HERMES_CUTOVER_FAILED="profile 이전 실패"
+  log "  이전 실패 — Hermes RPC 를 끄지 않습니다: ${MIGRATION_JSON:-(출력 없음)}"
+fi
+RESTART_SINCE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 systemctl restart tybot
+if [[ -z "$HERMES_CUTOVER_FAILED" ]]; then
+  HERMES_VERIFIED=0
+  VERIFY_JSON=""
+  for _ in $(seq 1 12); do
+    sleep 5
+    if VERIFY_JSON=$("${PROFILE_CLI[@]}" --verify-runtime --since "$RESTART_SINCE"); then
+      HERMES_VERIFIED=1
+      break
+    fi
+  done
+  if ((HERMES_VERIFIED)); then
+    log "  기동 검증 통과: $VERIFY_JSON — Hermes 요약 런타임을 끕니다"
+    TYBOT_HERMES_CUTOVER_VERIFIED=1 bash "$APP/deploy/retire-hermes-summary.sh"
+  else
+    HERMES_CUTOVER_FAILED="기동 검증 실패"
+    log "  기동 검증 실패 — Hermes RPC 를 끄지 않습니다: ${VERIFY_JSON:-(출력 없음)}"
+  fi
+fi
 
 # B-99 2단계: Archiver 유닛을 `tybot-archiving-shadow@` 에서 `tybot-archiver@` 로 옮긴다.
 # 서버에 들어가 명령을 치지 않아도 콘솔 배포 한 번으로 끝나게 한다(운영 기능은 콘솔에).
@@ -298,6 +333,11 @@ fi
 
 # 서비스가 다 뜬 뒤에 미뤄 둔 실패를 알린다. **여기서 실패로 끝내는 이유**는
 # 0 으로 끝내면 콘솔 배포 화면이 성공으로 표시하고, 그러면 아무도 안 고치기 때문이다.
+if [[ -n "$HERMES_CUTOVER_FAILED" ]]; then
+  log "Hermes 요약 절체 보류: $HERMES_CUTOVER_FAILED — Hermes RPC 는 그대로 돕니다."
+  log "python -m tybot.bot_profile_store --migrate-internal(dry-run)·journalctl -u tybot 로 원인을 고친 뒤 다시 배포하세요."
+  exit 6
+fi
 if ((${#ARCHIVER_SWITCH_FAILED[@]})); then
   log "Archiver 전환 실패: ${ARCHIVER_SWITCH_FAILED[*]} — 옛 유닛으로 수집은 계속합니다."
   log "journalctl -u tybot-archiver@<워크스페이스> 로 원인을 고친 뒤 다시 배포하세요."

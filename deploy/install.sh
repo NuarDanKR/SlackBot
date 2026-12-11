@@ -558,7 +558,7 @@ install -o root -g root -m 0755 "$APP_DIR/deploy/hermes-archiver-run" /usr/local
 install -o root -g root -m 0644 "$APP_DIR/deploy/hermes-bot-locks.conf" /etc/tmpfiles.d/hermes-bot-locks.conf
 # B-106 P0-1(2026-12-10): Hermes 요약 런타임 폐지. 공통 설치는 Hermes RPC unit
 # (hermes-rpc@·hermes-rpc-shared)을 더 깔지 않는다 — 요약은 TYBot 이 직접 한다.
-# 돌고 있으면 아래 retire_hermes_summary_runtime 이 멈추고 끈다. 파일·helper
+# 돌고 있으면 배포 마지막 단계(deploy/retire-hermes-summary.sh)가 멈추고 끈다. 파일·helper
 # (subbots/hermes/deploy/install-rpc*.sh)는 롤백용으로 저장소에 남는다 — 다시 켜려면
 # 오너 결정과 BACKLOG 번호가 필요하다(tests/test_shared_runtime_contract.py).
 if [[ "${WITH_CONSOLE:-0}" == "1" ]]; then
@@ -628,39 +628,10 @@ retire_independent_runtime() {
 }
 retire_independent_runtime
 
-# B-106 P0-1(2026-12-10): Hermes 요약 런타임 폐지. 요약은 TYBot 이 직접 한다
-# (bot profile summary_engine=internal). 돌고 있는 Hermes RPC worker·독립 Hermes 봇·
-# Hermes 자료 동기화 타이머를 멈추고 끈다. 멱등이고, unit 이 없거나 이미 꺼져 있으면
-# 아무것도 하지 않는다. PF 직접 Hermes(hermes-archiver@·hermes-privacy-manifest@·
-# pf-hermes-console)는 범위 밖이라 건드리지 않는다.
-RETIRED_HERMES_UNITS=(hermes-rpc-shared.service hermes.service hermes-archive-pull.timer hermes-archive-pull.service)
-retire_hermes_summary_runtime() {
-  local unit link
-  local -a instances=()
-  for unit in "${RETIRED_HERMES_UNITS[@]}"; do
-    if systemctl is-enabled --quiet "$unit" 2>/dev/null        || systemctl is-active --quiet "$unit" 2>/dev/null; then
-      systemctl disable --now "$unit" || true
-      echo "B-106: $unit 를 멈추고 껐습니다(Hermes 요약 런타임 폐지)."
-    fi
-  done
-  # 템플릿 인스턴스는 이름을 모른다. 떠 있는 것과 enable 링크가 걸린 것을 모두 모은다.
-  while read -r unit _; do
-    [[ "$unit" == hermes-rpc@?*.service ]] && instances+=("$unit")
-  done < <(systemctl list-units --all --plain --no-legend 'hermes-rpc@*.service' 2>/dev/null || true)
-  for link in "${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"/*.wants/hermes-rpc@?*.service; do
-    [[ -e "$link" || -L "$link" ]] || continue
-    instances+=("$(basename "$link")")
-  done
-  if ((${#instances[@]})); then
-    while read -r unit; do
-      [[ -n "$unit" ]] || continue
-      systemctl disable --now "$unit" || true
-      echo "B-106: $unit 를 멈추고 껐습니다(Hermes 요약 런타임 폐지)."
-    done < <(printf '%s
-' "${instances[@]}" | sort -u)
-  fi
-}
-retire_hermes_summary_runtime
+# B-106 P0-1: Hermes 요약 런타임(hermes-rpc-shared·hermes-rpc@·hermes·hermes-archive-pull)은
+# **여기서 끄지 않는다.** profile 을 내부 요약으로 옮기고 TYBot 이 그 판으로 뜬 것을 확인한 뒤
+# update.sh 가 deploy/retire-hermes-summary.sh 로 끈다. 여기서 먼저 끄면 이전이 실패한 서버의
+# 요약이 멈춘다(tests/test_deploy_hermes_cutover.py).
 
 # 콘솔의 배포 버튼은 root 권한을 받지 않고 요청 파일만 만든다. 이 path 유닛은 파일
 # 존재만 감시하며, 실제 배포는 고정된 deploy-runner.sh -> update.sh 경로로 실행한다.
