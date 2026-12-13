@@ -14,6 +14,8 @@
 | 출처 | 실시간은 **Slack 메시지 링크**(`🔴실시간`) — 아카이브 문서로 붙이지 않는다(원칙 2) | `LiveHit.citation` |
 | 수집 | 실시간으로 읽은 것을 아카이브에 **쓰지 않는다**(재수집 금지) | 이 모듈은 아카이브에 쓰지 않는다 |
 | 애매한 지칭 | 「그거」「아까 그 파일」 이 풀리지 않으면 **추측하지 않고 되묻는다** | `reason="clarify"` |
+| 채널 root 질문의 분해기 문맥 | 같은 채널 최근 24시간 QA(질문·결말·좌표, 봇 답변 문장 없음) + 같은 1회 조회의 사람 메시지 | `channel_context` (QA 20건 · 메시지 `LIVE_FETCH_LIMIT`) |
+| 한 요청의 Slack 조회 | 분해기 문맥·근거 후보·요약이 **한 번 읽은 결과를 공유** | `AnswerEngine.read_live` |
 
 실시간 조회마다 숫자만(본문 없이) QA 기록 `live_stats` 에 남긴다 — `live_stats()` 참고.
 """
@@ -45,6 +47,7 @@ from .archive.store import (
 )
 from .attachment_review import find_sendable, status_line
 from .audit import CONFIRM_MARK as _AUDIT_CONFIRM_MARK
+from .channel_context import CHANNEL_LIVE_MESSAGES
 from .channels import source_label
 from .evidence_refs import MAX_REFS, live_ref, ref_from_hit, refs_from_hits
 from .gateway.base import Message, Sensitivity
@@ -1546,7 +1549,9 @@ def _attachment_status_block(attachments, *, asked: bool = False) -> str:
 #: 채널 질문에서 근거 후보로 더하는 실시간 대화 상한과, 그 후보를 고르려고 읽는 최근 메시지 수.
 #: 계약값이다(모듈 docstring 「채널 문맥 계약」) — 바꾸면 시험과 설계 문서를 같이 고친다.
 LIVE_CANDIDATES_MAX = 8
-LIVE_FETCH_LIMIT = 50
+#: 값은 채널 문맥과 한곳(`channel_context.CHANNEL_LIVE_MESSAGES`)에서 관리한다 — 채널 root 질문의
+#: 분해기 문맥과 근거 후보가 **같은 수로 한 번** 읽어야 한 요청 안에서 Slack 을 두 번 부르지 않는다.
+LIVE_FETCH_LIMIT = CHANNEL_LIVE_MESSAGES
 LIVE_MARK = "[실시간]"
 
 # --- 실시간 조회 숫자 (B-108 P1-4: QA 기록 `live_stats`) ------------------------------
@@ -1570,9 +1575,37 @@ _LIVE_TRAIL_MAX = 8
 _live_trail: ContextVar[list[dict] | None] = ContextVar("tybot_live_trail", default=None)
 
 
+# 한 요청 안에서 읽은 실시간 결과(운영 사례 A). 채널 root 질문은 분해기 문맥으로 한 번,
+# 하위질문마다 근거 후보로 또, 요약이면 또 읽었다 — 같은 채널·같은 수라 결과도 같다.
+# 같은 수명(`begin_live_trail`)의 메모장에 두고 공유한다. 열지 않은 호출(콘솔·배치·시험)은
+# 기억하지 않는다. 키에 요청자와 근거 범위를 넣는다 — 권한이 다른 결과를 돌려쓰지 않는다.
+_live_memo: ContextVar[dict | None] = ContextVar("tybot_live_memo", default=None)
+
+
 def begin_live_trail() -> None:
     """지금 실행 중인 질문의 실시간 조회 메모장을 새로 연다(이전 값은 버린다)."""
     _live_trail.set([])
+    _live_memo.set({})
+
+
+def end_live_memo() -> None:
+    """요청이 끝나면 실시간 결과 메모를 닫는다. 같은 작업 줄의 다음 일이 옛 결과를 보지 않게."""
+    _live_memo.set(None)
+
+
+def _live_memo_key(reader, ctx, limit: int) -> tuple:
+    # 조회기 객체 자체를 키에 넣는다(메모가 강한 참조를 쥐므로 id 재사용이 없다) — 다른 봇·
+    # 다른 엔진의 조회 결과를 돌려쓰지 않는다.
+    sources = getattr(ctx, "evidence_sources", None)
+    return (
+        reader,
+        str(getattr(ctx, "workspace", "") or ""),
+        str(getattr(ctx, "channel_id", "") or ""),
+        str(getattr(ctx, "channel", "") or ""),
+        str(getattr(ctx, "user_id", "") or ""),
+        None if sources is None else tuple(sorted(sources)),
+        int(limit),
+    )
 
 
 def live_stats() -> list[dict]:
@@ -2173,6 +2206,34 @@ class AnswerEngine:
             return _Outcome("unavailable", error_code="hook-error")
         return _Outcome.read(raw)
 
+    def read_live(self, ctx):
+        """이 채널의 최근 사람 발언 `(채널 문서, 목록)`. 못 읽으면 `None`.
+
+        **실시간 조회의 단일 입구다.** 근거 후보(`_with_live`)·요약(`_summary_live`)·채널 root
+        질문의 분해기 문맥(`WorkspaceBot`)이 모두 여기를 지난다 — 권한·봇 발언 제외는
+        `live_reader`(→ `specialist_tools.live_channel_messages`)가 하고, 한 요청 안에서는
+        처음 읽은 결과(실패 포함)를 다시 쓴다. Slack 을 같은 요청에서 두 번 부르지 않는다.
+        DM 질문·실시간이 꺼진 봇(`live_reader` 없음)은 읽지 않는다.
+        """
+        if self._live_reader is None or not getattr(ctx, "in_channel", False):
+            return None
+        memo = _live_memo.get()
+        key = _live_memo_key(self._live_reader, ctx, LIVE_FETCH_LIMIT)
+        if memo is not None and key in memo:
+            return memo[key]
+        try:
+            got = self._live_reader(ctx, LIVE_FETCH_LIMIT)
+            doc, messages = got
+            result = (doc, list(messages or ()))
+        except Exception:
+            logger.warning(
+                "실시간 조회 실패 ws=%s", getattr(ctx, "workspace", ""), exc_info=True
+            )
+            result = None
+        if memo is not None:
+            memo[key] = result
+        return result
+
     def _with_live(self, query: str, hits: list, ctx) -> list:
         """채널 질문이면 아직 아카이브에 없는 그 채널 대화를 근거 후보로 더한다(B-108).
 
@@ -2182,13 +2243,10 @@ class AnswerEngine:
         if self._live_reader is None or not getattr(ctx, "in_channel", False):
             return hits
         started = time.perf_counter()
-        try:
-            doc, messages = self._live_reader(ctx, LIVE_FETCH_LIMIT)
-        except Exception:
-            logger.warning(
-                "실시간 후보 조회 실패 ws=%s", getattr(ctx, "workspace", ""), exc_info=True
-            )
+        got = self.read_live(ctx)
+        if got is None:
             return hits
+        doc, messages = got
         live = _live_candidates(doc, messages, query)
         _note_live(
             "question",
@@ -2213,13 +2271,10 @@ class AnswerEngine:
         if workspace_filter and ctx.workspace not in workspace_filter:
             return []
         started = time.perf_counter()
-        try:
-            doc, messages = self._live_reader(ctx, LIVE_FETCH_LIMIT)
-        except Exception:
-            logger.warning(
-                "요약 실시간 조회 실패 ws=%s", getattr(ctx, "workspace", ""), exc_info=True
-            )
+        got = self.read_live(ctx)
+        if got is None:
             return []
+        doc, messages = got
         live = _live_period_hits(doc, messages, cutoff=cutoff, terms=terms)
         _note_live(
             "summary",

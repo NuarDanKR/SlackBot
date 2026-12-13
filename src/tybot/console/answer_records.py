@@ -208,6 +208,36 @@ _LANE_WORDS = frozenset(
 )
 
 
+#: 분해기 문맥 종류(운영 사례 A). 이 밖의 값은 버린다.
+_CONTEXT_SCOPES = frozenset({"thread", "dm", "channel"})
+_PRIOR_OUTCOMES = frozenset({"answered", "answered_partial", "clarify", "no_hits", "error"})
+
+
+def _count(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def context_fields(row: dict) -> dict:
+    """분해기에 준 문맥의 종류·크기(운영 사례 A). 고정 낱말과 정수뿐 — 질문 본문은 없다."""
+    scope = str(row.get("context_scope") or "")
+    raw = row.get("prior_outcome_counts")
+    counts = (
+        {
+            key: _count(value)
+            for key, value in raw.items()
+            if key in _PRIOR_OUTCOMES and _count(value)
+        }
+        if isinstance(raw, dict)
+        else {}
+    )
+    return {
+        "contextScope": scope if scope in _CONTEXT_SCOPES else "",
+        "channelContextTurns": _count(row.get("channel_context_turns")),
+        "retriedPriorQuestions": _count(row.get("retried_prior_questions")),
+        "priorOutcomeCounts": counts,
+    }
+
+
 def lane_stats(row: dict) -> list[dict]:
     """근거 lane 숫자(B-111) — 후보·선택·색인 누락 보완·구조 구간·거른 이유·ms.
 
@@ -470,6 +500,7 @@ def detail(row: dict, feedback: list[dict], *, show_body: bool = True) -> dict:
         "searchStats": search_stats(row),
         "summaryStats": summary_stats(row),
         "laneStats": lane_stats(row),
+        **context_fields(row),
         "citations": list(row.get("citations") or []),
         "model": str(row.get("model") or "-"),
         "costUsd": float(row.get("cost_usd") or 0),

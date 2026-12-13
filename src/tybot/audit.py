@@ -346,6 +346,15 @@ class QARecord:
     # 선택, 색인 누락 보완 수, 구조 구간으로 더한 줄, 거른 이유별 수, 단계별 ms, 모델 입력의
     # 첨부/채팅 근거 수. 숫자와 고정 낱말뿐이다(본문·파일명·질문 없음). 옛 기록에는 칸이 없다.
     lane_stats: list[dict] = field(default_factory=list)
+    # 분해기에 준 문맥의 종류와 크기(운영 사례 A). **고정값과 숫자뿐** — 질문 본문을 여기
+    # 복제하지 않는다. `context_scope`: thread · dm · channel · 빈 값(문맥 없음·명령).
+    # `channel_context_turns`: 채널 문맥으로 실은 QA 문답 수. `retried_prior_questions`:
+    # 원래 질문으로 되돌려 다시 찾은 이전 질문 수. `prior_outcome_counts`: 실은 문답의
+    # 결말별 수(answered · answered_partial · clarify · no_hits · error). 옛 기록에는 칸이 없다.
+    context_scope: str = ""
+    channel_context_turns: int = 0
+    retried_prior_questions: int = 0
+    prior_outcome_counts: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def build(cls, **kw) -> QARecord:
@@ -619,6 +628,94 @@ class QALog:
             if not refs and not attachments and row.get("intent_kind") != "feedback":
                 turn["legacy_answer"] = _clip(str(row.get("answer") or ""))[:LEGACY_ANSWER_CHARS]
             out.append(turn)
+        return out
+
+    def context_for_channel(
+        self,
+        workspace: str,
+        channel_id: str,
+        *,
+        user: str = "",
+        own_only: bool = False,
+        limit: int | None = None,
+        minutes: int | None = None,
+    ) -> list[dict]:
+        """일반 채널 root 질문에 줄 **같은 채널의 최근 문답**(운영 사례 A).
+
+        설계: `docs/design/thread-follow-up-evidence.md` 「채널 문맥」
+
+        - 같은 workspace · 같은 channel 만. DM 기록(`D…`·`im`)은 섞지 않는다
+        - 최근 `CHANNEL_CONTEXT_MINUTES` 안, 대답 못한 것 먼저 최대 `CHANNEL_QA_TURNS` 건
+        - 싣는 것은 사용자 질문·결말·주제어·원문/첨부 좌표다. **봇 답변 문장은 없다** —
+          `editing_text`·`legacy_answer`·되물음 문장 모두 싣지 않는다. 그래서 2026-11-20
+          「지칭 해석용 직전 답변」 도 이 문맥에서는 넘어가지 않는다
+        - `own_only` 면 요청자 본인 기록만(상세 답변을 DM 으로 보내는 봇 — 남의 결말도 남의 것이다)
+        """
+        from .channel_context import (
+            CHANNEL_CONTEXT_MINUTES,
+            CHANNEL_QA_TURNS,
+            is_channel_row,
+            outcome_of,
+            pick_rows,
+        )
+        from .evidence_refs import attachment_refs_from_json, refs_from_json
+
+        limit = CHANNEL_QA_TURNS if limit is None else limit
+        minutes = CHANNEL_CONTEXT_MINUTES if minutes is None else minutes
+        if not workspace or not channel_id or channel_id.startswith("D") or limit < 1:
+            return []
+        if own_only and not user:
+            return []
+        cutoff = datetime.now(KST) - timedelta(minutes=max(1, minutes))
+        rows: list[dict] = []
+        try:
+            for path in sorted(self.root.glob("qa-*.jsonl"), reverse=True)[:2]:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if (
+                        row.get("workspace") != workspace
+                        or row.get("channel_id") != channel_id
+                        or not is_channel_row(row)
+                    ):
+                        continue
+                    if own_only and row.get("user") != user:
+                        continue
+                    try:
+                        recorded = datetime.fromisoformat(str(row.get("ts") or ""))
+                        if recorded.tzinfo is None:
+                            recorded = recorded.replace(tzinfo=KST)
+                    except ValueError:
+                        continue
+                    if recorded >= cutoff:
+                        rows.append(row)
+        except OSError as exc:
+            logger.warning("채널 문답 맥락 조회 실패: %s", exc)
+            return []
+        out: list[dict] = []
+        for row in pick_rows(rows, limit=limit):
+            out.append(
+                {
+                    "record_id": str(row.get("record_id") or ""),
+                    "ts": str(row.get("ts") or ""),
+                    "request_ts": str(row.get("request_ts") or ""),
+                    "question": _clip(str(row.get("question") or "")),
+                    "intent_kind": str(row.get("intent_kind") or ""),
+                    "outcome": outcome_of(row),
+                    "own": bool(user) and row.get("user") == user,
+                    # 되물음 **표지만**(B-108 재개). 되물음 문장은 봇 출력이라 싣지 않는다.
+                    "awaiting_clarification": bool(row.get("awaiting_clarification"))
+                    or outcome_of(row) == "clarify",
+                    "subject_terms": [
+                        str(t) for t in (row.get("subject_terms") or []) if str(t).strip()
+                    ][:12],
+                    "evidence_refs": refs_from_json(row.get("evidence_refs")),
+                    "attachment_refs": attachment_refs_from_json(row.get("attachment_refs")),
+                    "context_parent_ids": [],
+                }
+            )
         return out
 
     def find_answer(

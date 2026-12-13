@@ -78,6 +78,10 @@ class WeekRow:
     # 근거 lane(B-111) — lane 숫자가 남은 질문 수와 합계. 옛 기록은 0 이다.
     lane_questions: int = 0
     lane_totals: Counter = field(default_factory=Counter)
+    # 채널 root 문맥(운영 사례 A) — 채널 문맥을 받은 질문 수, 실은 문답 합계, 다시 찾은 질문 합계.
+    channel_context_questions: int = 0
+    channel_context_turns: int = 0
+    retried_prior_questions: int = 0
     cost_usd: float = 0.0
     elapsed: list = field(default_factory=list)
     reasons: Counter = field(default_factory=Counter)
@@ -91,6 +95,7 @@ class WeekRow:
         self.reasons[reason] += 1
         self._add_live(row)
         self._add_lanes(row)
+        self._add_channel_context(row)
         if outcome == OUTCOME_NO_HITS and reason in ANSWERED:
             # 근거 답변 모양이지만 문장이 「근거를 찾지 못했습니다」 뿐이었다.
             self.no_evidence += 1
@@ -154,6 +159,18 @@ class WeekRow:
         self.live_used += used
         if used or row.get("live_hit"):
             self.live_hits += 1
+
+    def _add_channel_context(self, row: dict) -> None:
+        if row.get("context_scope") != "channel":
+            return
+        self.channel_context_questions += 1
+        for attr, key in (
+            ("channel_context_turns", "channel_context_turns"),
+            ("retried_prior_questions", "retried_prior_questions"),
+        ):
+            value = row.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                setattr(self, attr, getattr(self, attr) + value)
 
     #: 주간 합계로 보는 lane 숫자(QA 기록 `lane_stats` 의 키).
     LANE_KEYS = (
@@ -223,6 +240,12 @@ class WeekRow:
                     self.lane_totals.get("inputAttachmentLines", 0)
                     + self.lane_totals.get("inputChatLines", 0),
                 ),
+            },
+            # 채널 root 문맥(운영 사례 A). 옛 기록은 0 이다.
+            "channelContext": {
+                "questions": self.channel_context_questions,
+                "turns": self.channel_context_turns,
+                "retried": self.retried_prior_questions,
             },
             "live": {
                 "lookups": self.live_lookups,

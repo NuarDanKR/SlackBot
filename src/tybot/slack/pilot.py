@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from .. import (
     canvas_harness,
     channel_apps,
+    channel_context,
     channel_lifecycle,
     daily_review,
     evidence_view,
@@ -48,6 +49,7 @@ from ..answer import (
     Answer,
     AnswerEngine,
     begin_live_trail,
+    end_live_memo,
     exhaustive_max_lines,
     live_stats,
     live_used,
@@ -910,16 +912,112 @@ class WorkspaceBot:
         return got
 
     def _thread_turns(self, event: dict) -> list[dict]:
-        """같은 스레드 또는 명시적인 DM 후속 질문의 이전 TYBot 문답."""
+        """분해기에 줄 이전 문답 — 같은 스레드, 본인 DM, 또는 일반 채널의 최근 문답."""
+        return self._context_turns(event)[0]
+
+    def _context_turns(self, event: dict) -> tuple[list[dict], str]:
+        """이전 문답과 그 문맥 종류(`channel_context.SCOPE_*`). 문맥이 없으면 `([], "")`.
+
+        - 스레드 안: 같은 스레드의 문답(`thread`)
+        - DM: 본인 DM 창의 문답(`dm`) — 채널 기록을 섞지 않는다
+        - 일반 채널의 새 root 메시지: **같은 workspace·같은 채널**의 최근 문답(`channel`,
+          운영 사례 A). 예전에는 여기서 무조건 빈 문맥이라 「방금 전 대답 못했던 건들 다시
+          찾아줘」 가 무엇을 가리키는지 분해기가 알 수 없었다. DM 기록은 섞지 않는다
+        """
         thread_ts = str(event.get("thread_ts") or "")
         channel_id = str(event.get("channel") or "")
         reader = getattr(self.qa_log, "context_for_thread", None)
         if thread_ts and channel_id and callable(reader):
             try:
-                return list(reader(self.workspace, channel_id, thread_ts) or [])
+                return (
+                    list(reader(self.workspace, channel_id, thread_ts) or []),
+                    channel_context.SCOPE_THREAD,
+                )
             except Exception as exc:
                 log.warning("[%s] 스레드 문맥 조회 실패: %s", self.workspace, exc)
-                return []
+                return [], channel_context.SCOPE_THREAD
+        if not channel_id:
+            return [], ""
+        if not channel_id.startswith("D"):
+            if str(event.get("channel_type") or "") in ("im", "mpim"):
+                return [], ""
+            return self._channel_turns(event), channel_context.SCOPE_CHANNEL
+        return self._dm_turns(event), channel_context.SCOPE_DM
+
+    def _channel_turns(self, event: dict) -> list[dict]:
+        """일반 채널 root 질문의 같은 채널 최근 문답(질문·결말·좌표뿐, 봇 답변 문장 없음).
+
+        상세 답변을 요청자 DM 으로만 보내는 봇(`private_answers`)은 **본인 기록만** 싣는다 —
+        남의 질문이 어떤 결말로 끝났는지도 그 사람의 비공개 답변에 속한다.
+        """
+        reader = getattr(self.qa_log, "context_for_channel", None)
+        if not callable(reader):
+            return []
+        try:
+            return list(
+                reader(
+                    self.workspace,
+                    str(event.get("channel") or ""),
+                    user=str(event.get("user") or ""),
+                    own_only=bool(getattr(self, "private_answers", False)),
+                )
+                or []
+            )
+        except Exception as exc:
+            log.warning("[%s] 채널 문맥 조회 실패: %s", self.workspace, exc)
+            return []
+
+    def _channel_live_lines(self, ctx, event: dict, turns: list[dict]) -> list[str]:
+        """채널 문맥의 둘째 층 — 최근 사람 메시지. 실시간 조회기를 **그대로** 쓴다.
+
+        `AnswerEngine.read_live` 가 이 요청에서 처음 읽은 결과를 메모해 두므로, 뒤이은 근거
+        후보·요약 조회가 Slack 을 다시 부르지 않는다. 권한(요청자가 볼 수 있는 채널만)과 봇
+        발언 제외는 그 아래 `live_channel_messages` 가 한다. 실시간이 꺼진 봇은 빈 목록이다.
+        """
+        reader = getattr(getattr(self, "engine", None), "read_live", None)
+        if ctx is None or not callable(reader):
+            return []
+        got = reader(ctx)
+        if not got:
+            return []
+        _doc, messages = got
+        exclude = {str(event.get("ts") or "")}
+        exclude.update(str(turn.get("request_ts") or "") for turn in turns)
+        return channel_context.live_lines(messages, exclude_ts=exclude)
+
+    def _channel_planner_context(
+        self, event: dict, client, turns: list[dict], *, user_id: str, in_channel: bool
+    ) -> str:
+        """일반 채널 root 질문의 분해기 문맥 — QA 문답 층 + 최근 사람 메시지 층.
+
+        사람 메시지 층은 요청자 권한 컨텍스트가 있어야 읽는다. 여기서 만든 컨텍스트는
+        이 요청의 답변 단계가 그대로 다시 쓴다(`_tybot_request_context`) — 권한 조회를 두 번
+        하지 않는다. 실시간이 꺼진 봇은 컨텍스트를 미리 만들지 않는다(QA 층만).
+        """
+        lines: list[str] = []
+        reader = getattr(getattr(self, "engine", None), "read_live", None)
+        if in_channel and callable(reader):
+            try:
+                ctx = event.get("_tybot_request_context") or self._request_context(
+                    client,
+                    user_id,
+                    channel_id=str(event.get("channel") or ""),
+                    in_channel=in_channel,
+                )
+                event["_tybot_request_context"] = ctx
+                lines = self._channel_live_lines(ctx, event, turns)
+            except RequestAuthorizationDenied:
+                raise
+            except Exception as exc:
+                log.warning(
+                    "[%s] 채널 문맥 실시간 층 생략: %s", self.workspace, type(exc).__name__
+                )
+                lines = []
+        return channel_context.planner_block(turns, lines)
+
+    def _dm_turns(self, event: dict) -> list[dict]:
+        """본인 DM 창의 최근 문답."""
+        channel_id = str(event.get("channel") or "")
         # Slack DM 의 일반 메시지는 매번 새 root 라 thread_ts 가 없다.
         #
         # 예전에는 여기서 지칭어 정규식(`방금|아까|이전…`)에 걸릴 때만 이전 문답을
@@ -929,8 +1027,6 @@ class WorkspaceBot:
         # 기본이므로, **항상 싣고 이어진 질문인지는 분해기(LLM)가 판단한다**(B-57).
         #
         # 여기서 싣는 것은 질문과 좌표뿐이다. 봇 답변 전문이 아니다(원칙 1).
-        if not channel_id.startswith("D"):
-            return []
         dm_reader = getattr(self.qa_log, "context_for_dm", None)
         if not callable(dm_reader):
             return []
@@ -3560,6 +3656,8 @@ class WorkspaceBot:
             )
             self.qa_log.write(rec)
         finally:
+            # 이 요청에서 읽은 실시간 결과는 이 요청만 쓴다(운영 사례 A).
+            end_live_memo()
             event.pop("_tybot_cache_before", None)
             if quota is not None and reservation_id:
                 if event.pop("_tybot_quota_success", False):
@@ -3674,6 +3772,11 @@ class WorkspaceBot:
         decision_id = master_planner.new_decision_id()
         planner_model = ""
         task_traces: list[dict] = []
+        # 분해기에 준 문맥(운영 사례 A). QA 기록에는 고정값과 숫자만 남긴다.
+        context_scope = ""
+        channel_turn_count = 0
+        retried_prior = 0
+        prior_outcomes: dict[str, int] = {}
 
         # 👀 표시는 부가 기능이다. 실패해도 답변은 계속한다.
         with contextlib.suppress(Exception):
@@ -3918,6 +4021,10 @@ class WorkspaceBot:
                 lane_stats=lane_trail(),
                 live_used=live_used(ans.citations if ans else ()),
                 live_hit=bool(ans and live_used(ans.citations)),
+                context_scope=context_scope,
+                channel_context_turns=channel_turn_count,
+                retried_prior_questions=retried_prior,
+                prior_outcome_counts=dict(prior_outcomes),
             )
             log.info("%s", rec.log_line())
             self.qa_log.write(rec)
@@ -3935,9 +4042,17 @@ class WorkspaceBot:
         elif not master_v2 and INGEST_RE.search(text):
             tasks = [Intent("ingest", source="cmd", question=text)]
         else:
-            turns = self._thread_turns(event)
+            turns, context_scope = self._context_turns(event)
+            if context_scope == channel_context.SCOPE_CHANNEL:
+                conversation_context = self._channel_planner_context(
+                    event, client, turns, user_id=user_id, in_channel=in_channel
+                )
+                channel_turn_count = len(turns)
+                prior_outcomes = channel_context.outcome_counts(turns)
+            else:
+                conversation_context = self._thread_conversation_context(turns)
             plan_kwargs = {
-                "conversation_context": self._thread_conversation_context(turns),
+                "conversation_context": conversation_context,
                 # 좌표가 있으면 옛 답변 문구를 정규식으로 다시 파싱하지 않는다.
                 "thread_has_refs": any(
                     turn.get("evidence_refs") or turn.get("attachment_refs")
@@ -3962,9 +4077,33 @@ class WorkspaceBot:
             raise PlanningUnavailable("LLM planner returned no tasks")
         if not tasks:
             tasks = [Intent("search", source="regex", question=text)]
+        if context_scope == channel_context.SCOPE_CHANNEL and turns:
+            # 채널 문맥을 가리키는 하위질문은 **코드가** 확정한다 — 다시 찾을 질문은 QA 기록의
+            # 원래 사용자 질문으로 되돌리고, 대상이 여럿인데 지목이 없으면 고르지 않고 되묻는다.
+            channel_plan = channel_context.resolve_tasks(tasks, turns)
+            if channel_plan.needs_clarification:
+                finish(
+                    channel_context.clarify_text(channel_plan.choices),
+                    intent=tasks[0],
+                    ans=Answer(
+                        channel_context.clarify_text(channel_plan.choices),
+                        [],
+                        None,
+                        0.0,
+                        0,
+                        "clarify",
+                        context_resolution=channel_context.AMBIGUOUS_RESOLUTION,
+                    ),
+                    ctx=None,
+                )
+                return
+            tasks = channel_plan.tasks
 
         dropped = len(tasks) - MAX_TASKS if len(tasks) > MAX_TASKS else 0
         tasks = tasks[:MAX_TASKS]
+        if context_scope == channel_context.SCOPE_CHANNEL:
+            # 실제로 다시 찾은 수 — 상한에 잘린 것은 세지 않는다(안내 문구가 따로 말한다).
+            retried_prior = sum(1 for t in tasks if getattr(t, "retry_turn", 0))
         first = tasks[0]
 
         # 자연어 피드백도 `/피드백`과 같은 append-only 원장으로 보낸다. 사용자가
@@ -4000,7 +4139,16 @@ class WorkspaceBot:
         # 분해 결과를 오케스트레이션 판정으로 옮긴다. **여기서 LLM 을 다시 부르지
         # 않는다** — 남은 것은 검증과 매핑뿐이다(설계 §4).
         decision = master_planner.from_intents(
-            tasks, text=text, turns=turns, decision_id=decision_id,
+            tasks, text=text,
+            # 채널 문맥은 여러 사람의 질문이다. 지칭이 남은 문장 앞에 「직전 질문」 을 붙이는
+            # 폴백(`_standalone`)이 남의 질문을 임의로 고르지 않게 기록 ID 만 넘긴다 — 채널
+            # 문맥의 지칭은 위 `resolve_tasks` 가 이미 확정했다.
+            turns=(
+                [{"record_id": t.get("record_id")} for t in turns]
+                if context_scope == channel_context.SCOPE_CHANNEL
+                else turns
+            ),
+            decision_id=decision_id,
             # 「캔버스로 답변해줘」 라는 **명시 요청**은 LLM 판정보다 세다.
             # 분류기가 죽어도 사용자가 말한 것은 살아 있어야 한다(설계 §3.1 B).
             canvas_requested=canvas_requested,

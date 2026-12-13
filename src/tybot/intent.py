@@ -373,6 +373,18 @@ REFERENCE_MODES = ("none", "prior_turn", "prior_topic", "prior_attachments")
 MAX_REFERENCE_TURN = 50
 
 
+def _retry_turn(item: dict) -> int:
+    """분해기가 다시 찾으라고 지목한 채널 문답 번호. 모양이 틀리면 0(재요청 아님)."""
+    raw = item.get("retry_turn")
+    if isinstance(raw, bool):
+        return 0
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if 1 <= value <= MAX_REFERENCE_TURN else 0
+
+
 def _reference_turn(item: dict, reference_mode: str) -> int:
     """LLM 이 지목한 문답 번호. 이어 가지 않거나 모양이 틀리면 0(코드가 고른다)."""
     if reference_mode == "none":
@@ -410,6 +422,10 @@ class Intent:
     # 이어 가는 문답 번호(맥락의 `[문답 N]`, 1부터). 0 은 코드가 고른다(직전·주제 일치).
     # **범위를 넓히지 않는다** — 같은 스레드·DM 창 안의 번호만 통과한다(`thread_followup`).
     reference_turn: int = 0
+    # 채널 문맥의 `[문답 N]` 을 **다시 찾아 달라**는 하위질문이면 그 번호(운영 사례 A).
+    # 분해기의 제안일 뿐이다 — 질문 문장은 코드가 QA 기록의 원래 사용자 질문으로 되돌리고
+    # 새로 검색한다(`channel_context.resolve_tasks`). 0 은 재요청이 아니다.
+    retry_turn: int = 0
     format_only: bool = False
     topic_terms: list[str] = field(default_factory=list)
     include_attachment_status: bool = False
@@ -691,6 +707,16 @@ PLANNER_PROMPT = CLASSIFIER_PROMPT.replace(
   만든다(되물음이 「그거」 같은 지칭을 물은 것이면 지칭을 이번 답의 대상으로 바꾼다).
   이전 문답은 근거를 못 찾았거나 범위가 정해지지 않았으므로 `reference_mode`는 `none`이다
   — 보충된 범위로 새로 찾는다. 현재 메시지가 다른 주제를 새로 묻는 것이면 이어 붙이지 않는다.
+- `<이전_스레드>`가 `채널 문맥:`으로 시작하면 같은 채널의 최근 문답(여러 사람)과 최근
+  사람 메시지다. 이것도 지칭 해석용이고 사실 근거가 아니다. 봇 답변 문장은 들어 있지 않다.
+  「방금 전/아까 대답 못했던 것들 다시 찾아 답해줘」처럼 **이전 질문을 다시 찾아 달라는**
+  요청이면, 다시 물을 문답마다 task 를 하나씩 만들고 `retry_turn`에 그 `[문답 N]` 번호를
+  넣는다. 결말이 근거 못 찾음·부분 답변·봇이 되물음·오류인 문답을 먼저 고르고, 성공한
+  문답은 사용자가 그것을 가리킬 때만 고른다. 각 task 의 `question`은 그 문답의 사용자 질문,
+  `terms`는 그 질문에서 새로 뽑는다(이전에 못 찾은 낱말을 그대로 되풀이하지 않아도 된다).
+  「그거」「그 질문」처럼 **하나**를 가리키는데 어느 문답인지 분명하지 않으면 추측해 고르지
+  않는다 — `retry_turn`을 쓰지 말고 `reference_mode`만 `prior_turn`으로 둔다(시스템이 되묻는다).
+  현재 질문이 새 주제면 채널 문맥을 잇지 않는다(`reference_mode`=`none`, `retry_turn` 생략).
 - 후속 질문의 task.question과 terms는 지칭 대상을 정확히 넣어 독립적으로 이해되게
   만든다. 하나를 가리키면 이전 답변의 전체 목록으로 넓히지 않는다.
 - "방금 그거 다시 정리해줘"처럼 **실행 동사가 있는** 후속 질문은 memory 가 아니다.
@@ -769,6 +795,7 @@ PLANNER_PROMPT = CLASSIFIER_PROMPT.replace(
 - `research_question`: 뺄 산출물 지시가 **있을 때만.** 없으면 생략한다.
 - `reference_mode`: `none` 이 아닐 때만.
 - `reference_turn`: 직전이 아닌 문답을 이을 때만.
+- `retry_turn`: 채널 문맥의 이전 질문을 다시 찾을 때만.
 - `asks_about_our_sources`: `true` 일 때만.
 - `artifact_delivery`·`artifact_operation`·`artifact_layout`·`artifact_title`:
   산출물 요청이 있을 때만.
@@ -811,7 +838,16 @@ def _dedupe(tasks: list[Intent]) -> list[Intent]:
     """
     out: list[Intent] = []
     for task in tasks:
-        same = next((x for x in out if x.kind == task.kind), None)
+        # 다시 찾는 이전 질문(`retry_turn`)은 문답마다 **독립 하위질문**이다. 합치면 두 질문의
+        # 낱말이 한 검색에 섞이고, 하나가 근거를 찾으면 다른 하나의 실패가 가려진다.
+        same = next(
+            (
+                x
+                for x in out
+                if x.kind == task.kind and not x.retry_turn and not task.retry_turn
+            ),
+            None,
+        )
         if same is None:
             out.append(task)
             continue
@@ -1331,6 +1367,7 @@ def plan(
                     planner_model=str(getattr(resp, "model", "") or ""),
                     reference_mode=reference_mode,
                     reference_turn=_reference_turn(item, reference_mode),
+                    retry_turn=(_retry_turn(item) if conversation_context.strip() else 0),
                     topic_terms=(terms[:8] if reference_mode == "prior_topic" else []),
                     # **가리킴과 물음은 다르다.** `prior_attachments` 는 「이전 턴의
                     # 그 첨부들을 대상으로」 라는 **범위**일 뿐, 「첨부 상태를
