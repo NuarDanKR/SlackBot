@@ -768,6 +768,11 @@ class SearchLanes:
         )
 
 
+#: 내용 정리·요약 요청에서 지목 문서가 여는 첫머리 줄 수(`named_attachment_hits`). 구조 구간
+#: 상한(`evidence_lanes.DOC_EXPAND_MAX`)과 같다 — 근거 자리를 문서 하나가 다 먹지 않게.
+NAMED_DIGEST_OPENING_LINES = 24
+
+
 @dataclass
 class NamedAttachments:
     """질문이 이름으로 지목한 첨부의 본문 줄과, 본문을 못 쓴 지목 파일(B-111)."""
@@ -1750,6 +1755,8 @@ class ArchiveStore:
         *,
         per_document: int = 8,
         opening_lines: int = 6,
+        include_opening: bool = False,
+        digest_opening_lines: int = NAMED_DIGEST_OPENING_LINES,
     ) -> NamedAttachments:
         """질문이 이름으로 지목한 첨부의 본문(B-111). **보이는 첨부만** 연다.
 
@@ -1763,6 +1770,10 @@ class ArchiveStore:
 
         「보고서.hwp」 처럼 HWP/HWPX 이름이면, 승인된 rhwp 앱이 올린 `보고서.pdf` 정본과의
         관계가 **확정된 경우에만** 그 PDF 를 고른다(`archive.rhwp_link`). 근거·출처는 PDF 다.
+
+        `include_opening` 은 내용 정리·요약 요청이다(운영 사례 B) — 일치 줄과 함께 문서 첫머리
+        `digest_opening_lines` 줄을 연다. 업무보고 본문 줄은 대개 질문 낱말을 하나도 갖지 않아,
+        일치 줄만 열면 제목 한두 줄만 모델에 간다.
         """
         from .. import search_index
         from ..evidence_lanes import (
@@ -1823,6 +1834,11 @@ class ArchiveStore:
             picked = sorted(
                 ((s, ln) for s, ln in scored if s), key=lambda item: (-item[0], item[1].lineno)
             )[:per_document]
+            if include_opening:
+                have = {ln.lineno for _s, ln in picked}
+                picked += [
+                    (1, ln) for ln in doc.raw_lines[:digest_opening_lines] if ln.lineno not in have
+                ]
             if not picked:
                 picked = [(1, ln) for ln in doc.raw_lines[:opening_lines]]
             out.hits.extend(SearchHit(doc=doc, line=ln, score=s) for s, ln in picked)

@@ -3423,19 +3423,40 @@ class AnswerEngine:
                 rows.append(hit)
         return rows
 
-    def _named_lane(self, plan, query: str, ctx):
-        """질문이 이름으로 지목한 파일의 본문(B-111). 저장소가 못 하면 빈 결과다."""
+    def _named_lane(self, plan, query: str, ctx, *, question: str = "", lanes=None, terms=None):
+        """질문이 이름으로 지목한 파일의 본문(B-111). `(lane 판정, 지목 본문)`.
+
+        확장자 없이 **이름 줄기**로 가리킨 파일(「안산장상 현장의 11월 업무보고」 → `안산장상.pdf`)도
+        지목으로 본다(운영 사례 B) — 그 파일은 요청자의 현재 권한으로 이미 거른 첨부 lane
+        후보(`lanes.attachments`)에서만 고른다(`evidence_lanes.implied_files`). 그러면 우선 lane 은
+        첨부다. 정리·요약 요청이면 일치 줄과 함께 문서 첫머리를 연다. 저장소가 못 하면 빈 결과다.
+        """
         from .archive.store import NamedAttachments
 
         finder = getattr(self._store, "named_attachment_hits", None)
-        if not plan.named or finder is None:
-            return NamedAttachments()
+        if finder is None:
+            return plan, NamedAttachments()
+        if not plan.named:
+            implied = evidence_lanes.implied_files(
+                question, getattr(lanes, "attachments", ()) or (), terms
+            )
+            if not implied:
+                return plan, NamedAttachments()
+            plan = replace(
+                plan,
+                named=implied,
+                implied=True,
+                priority=evidence_lanes.PRIORITY_ATTACHMENT,
+            )
+        options = {"per_document": max(4, self._per_document_hits * 2)}
+        if plan.digest:
+            options["include_opening"] = True
         try:
-            return finder(plan.named, query, ctx, per_document=max(4, self._per_document_hits * 2))
+            return plan, finder(plan.named, query, ctx, **options)
         except Exception:
             # 지목 파일을 못 열어도 일반 검색 근거로는 답한다.
             logger.warning("지목 파일 본문을 열지 못했습니다", exc_info=True)
-            return NamedAttachments()
+            return plan, NamedAttachments()
 
     def _with_approved_guide(self, query: str, hits, ctx) -> list[SearchHit]:
         """승인 요약이 가리키는 원문 좌표를 **검색 후보에만** 더한다(B-56).
@@ -3773,7 +3794,7 @@ class AnswerEngine:
         hits = self._with_image_guide(query, hits, ctx)
         hits = self._with_pdf_vision_guide(query, hits, ctx)
         guide_extra = max(0, len(hits) - searched)
-        named = self._named_lane(plan, query, ctx)
+        plan, named = self._named_lane(plan, query, ctx, question=q, lanes=lanes, terms=terms)
         # 방금 올린 첨부는 **검색 앞에** 둔다. 검색어가 파일 내용과 어긋나도
         # 빠지면 안 되는 근거다 — 사람은 그 파일을 보고 물었다(B-57 §4).
         # 검색을 끄지는 않는다. 「이 목록이 슬랙 어디 있나」 같은 질문은

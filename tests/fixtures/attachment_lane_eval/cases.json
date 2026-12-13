@@ -419,6 +419,479 @@
         }
       ],
       "gold": ["| 가상현장L | 88.0% | 90.5% |", "| 합계 | 88.0% | 90.5% |"]
+    },
+    {
+      "id": "rhwp-bare-site-report",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님)",
+      "question": "합성장상R 현장의 2026년 11월 기준 업무보고 내용을 정리해",
+      "terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "staging": [
+        {
+          "file_id": "F0BAREH001",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001000.000000"
+        },
+        {
+          "file_id": "F0BAREP001",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001060.000000",
+          "converter_app_id": "A0EVALRHWP1"
+        }
+      ],
+      "attachments": [
+        {
+          "file_id": "F0BAREP001",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001060.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ]
+        }
+      ],
+      "expect_unresolved": [],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
+    },
+    {
+      "id": "rhwp-bare-legacy-no-provenance",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님) · 12-11 이전 PDF 라 provenance 없음 — 파일명 없는 질문은 일반 첨부로 찾는다",
+      "question": "합성장상R 현장의 2026년 11월 기준 업무보고 내용을 정리해",
+      "terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "staging": [
+        {
+          "file_id": "F0BAREH002",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001100.000000"
+        },
+        {
+          "file_id": "F0BAREP002",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001160.000000"
+        }
+      ],
+      "attachments": [
+        {
+          "file_id": "F0BAREP002",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001160.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ]
+        }
+      ],
+      "expect_unresolved": [],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
+    },
+    {
+      "id": "rhwp-bare-stale-and-deleted",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님) · 같은 PDF 의 옛 revision + 같은 이름으로 올렸다 지운 PDF — 최신 판만",
+      "question": "합성장상R 현장의 2026년 11월 기준 업무보고 내용을 정리해",
+      "terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "staging": [
+        {
+          "file_id": "F0BAREH003",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001200.000000"
+        },
+        {
+          "file_id": "F0BAREP003",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001260.000000",
+          "converter_app_id": "A0EVALRHWP1"
+        }
+      ],
+      "deleted": ["1792001230.000000"],
+      "attachments": [
+        {
+          "file_id": "F0BAREDEL3",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001230.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "가. 철거 완료 삭제된판본문"
+          ]
+        },
+        {
+          "file_id": "F0BAREP003",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001260.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 10월",
+            "가. 기초 파일 항타 옛판본문"
+          ],
+          "revision": "r01",
+          "converted_at": "2026-11-01T00:10:00+00:00"
+        },
+        {
+          "file_id": "F0BAREP003",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001260.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ],
+          "revision": "r02",
+          "converted_at": "2026-11-03T00:10:00+00:00"
+        }
+      ],
+      "expect_unresolved": [],
+      "stale": ["옛판본문", "삭제된판본문"],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
+    },
+    {
+      "id": "rhwp-bare-other-channel-same-name",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님) · 권한 밖 채널의 같은 이름 PDF 는 본문도 존재도 비노출",
+      "question": "합성장상R 현장의 2026년 11월 기준 업무보고 내용을 정리해",
+      "terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "staging": [
+        {
+          "file_id": "F0BAREH004",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001300.000000"
+        },
+        {
+          "file_id": "F0BAREP004",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001360.000000",
+          "converter_app_id": "A0EVALRHWP1"
+        },
+        {
+          "file_id": "F0BARESH04",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001400.000000",
+          "channel_id": "C0SECRET02"
+        },
+        {
+          "file_id": "F0BARESP04",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001460.000000",
+          "converter_app_id": "A0EVALRHWP1",
+          "channel_id": "C0SECRET02"
+        }
+      ],
+      "attachments": [
+        {
+          "file_id": "F0BAREP004",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001360.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ]
+        },
+        {
+          "file_id": "F0BARESP04",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001460.000000",
+          "body": [
+            "합성장상R 비밀현장 업무보고",
+            "가. 비밀채널본문 공정 지연"
+          ],
+          "channel": "#팀-비밀_zzz902-금지",
+          "channel_id": "C0SECRET02"
+        }
+      ],
+      "expect_unresolved": [],
+      "forbidden": ["비밀채널본문"],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
+    },
+    {
+      "id": "rhwp-bare-summarize",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님) · summarize 경로도 같은 결과",
+      "question": "합성장상R 현장의 2026년 11월 기준 업무보고 내용을 정리해",
+      "terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "path": "summarize",
+      "staging": [
+        {
+          "file_id": "F0BAREH05",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001550.000000"
+        },
+        {
+          "file_id": "F0BAREP05",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001559.000000",
+          "converter_app_id": "A0EVALRHWP1"
+        }
+      ],
+      "attachments": [
+        {
+          "file_id": "F0BAREP05",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001559.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ]
+        }
+      ],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
+    },
+    {
+      "id": "rhwp-bare-advise",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님) · advise 경로도 같은 결과",
+      "question": "합성장상R 현장 2026년 11월 업무보고 내용을 보면 차월 계획에 위험이 있는지 판단해줘",
+      "terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "path": "advise",
+      "staging": [
+        {
+          "file_id": "F0BAREH06",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001560.000000"
+        },
+        {
+          "file_id": "F0BAREP06",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001569.000000",
+          "converter_app_id": "A0EVALRHWP1"
+        }
+      ],
+      "attachments": [
+        {
+          "file_id": "F0BAREP06",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001569.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ]
+        }
+      ],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
+    },
+    {
+      "id": "rhwp-bare-scoped",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님) · scoped 경로도 같은 결과",
+      "question": "방금 그 업무보고 내용을 항목별로 다시 정리해",
+      "terms": ["업무보고", "내용"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "path": "scoped",
+      "prior_question": "합성장상R 현장의 2026년 11월 기준 업무보고 내용을 정리해",
+      "prior_terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "staging": [
+        {
+          "file_id": "F0BAREH07",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001570.000000"
+        },
+        {
+          "file_id": "F0BAREP07",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001579.000000",
+          "converter_app_id": "A0EVALRHWP1"
+        }
+      ],
+      "attachments": [
+        {
+          "file_id": "F0BAREP07",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001579.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ]
+        }
+      ],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
+    },
+    {
+      "id": "rhwp-bare-followup",
+      "shape": "운영 사례 B(2026-12-14) — 파일명 없는 현장 업무보고 질문. 정답은 rhwp PDF 본문(질문 낱말 없음), 같은 낱말 채팅 다수, HWP 원본은 위임(근거 아님) · followup 경로도 같은 결과",
+      "question": "방금 그 업무보고 내용에서 안전 항목도 같이 정리해",
+      "terms": ["업무보고", "내용"],
+      "priority": "attachment",
+      "chat": {
+        "count": 30,
+        "template": "합성장상R 현장 2026년 11월 업무보고 확인 부탁드립니다 {i}"
+      },
+      "path": "followup",
+      "prior_question": "합성장상R 현장의 2026년 11월 기준 업무보고 내용을 정리해",
+      "prior_terms": ["합성장상R", "2026년", "11월", "업무보고"],
+      "staging": [
+        {
+          "file_id": "F0BAREH08",
+          "name": "합성장상R.hwp",
+          "status": "unsupported",
+          "conversion_state": "unsupported",
+          "error_code": "delegated_to_converter_app",
+          "message_ts": "1792001580.000000"
+        },
+        {
+          "file_id": "F0BAREP08",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001589.000000",
+          "converter_app_id": "A0EVALRHWP1"
+        }
+      ],
+      "attachments": [
+        {
+          "file_id": "F0BAREP08",
+          "name": "합성장상R.pdf",
+          "message_ts": "1792001589.000000",
+          "body": [
+            "합성장상R 공공주택 신축공사 월간 업무보고",
+            "보고기준: 2026년 11월",
+            "1. 금월 실적",
+            "가. 지하 2층 골조 타설 완료",
+            "나. 타워크레인 2호기 설치",
+            "2. 차월 계획",
+            "가. 지상 1층 슬래브 거푸집 설치",
+            "3. 안전",
+            "가. 무재해 210일 달성"
+          ]
+        }
+      ],
+      "gold": [
+        "가. 지하 2층 골조 타설 완료",
+        "나. 타워크레인 2호기 설치",
+        "가. 지상 1층 슬래브 거푸집 설치",
+        "가. 무재해 210일 달성"
+      ]
     }
   ]
 }

@@ -87,6 +87,12 @@ _NAMED_FILE = re.compile(
 _QUOTED = re.compile(r"[「『“\"]([^」』”\"]{2,80})[」』”\"]")
 
 
+#: 문서 **내용**을 정리·요약하라는 요청. 지목한 문서면 일치 줄만이 아니라 첫머리(제목·개요·
+#: 본문 앞부분)를 함께 연다 — 「안산장상 업무보고 내용을 정리해」 의 본문 줄은 대개 질문 낱말을
+#: 하나도 갖지 않는다(운영 사례 B, 2026-12-14).
+_DIGEST = re.compile(r"정리|요약|개요|내용|브리핑|간추|훑어")
+
+
 @dataclass(frozen=True)
 class LanePlan:
     """질문 하나의 lane 판정. 코드가 정한다(모델에게 묻지 않는다)."""
@@ -94,6 +100,10 @@ class LanePlan:
     priority: str = PRIORITY_BALANCED
     whole: bool = False
     named: tuple[str, ...] = ()
+    #: `named` 가 확장자·따옴표 없이 **파일 이름 줄기**로 가리킨 것인가(`implied_files`).
+    implied: bool = False
+    #: 내용 정리·요약 요청인가(`_DIGEST`). 지목 문서의 첫머리를 함께 연다.
+    digest: bool = False
 
 
 def plan_for(question: str, terms=None) -> LanePlan:
@@ -108,7 +118,59 @@ def plan_for(question: str, terms=None) -> LanePlan:
         priority = PRIORITY_ATTACHMENT
     else:
         priority = PRIORITY_BALANCED
-    return LanePlan(priority=priority, whole=bool(_WHOLE.search(text)), named=named)
+    return LanePlan(
+        priority=priority,
+        whole=bool(_WHOLE.search(text)),
+        named=named,
+        digest=bool(_DIGEST.search(text)),
+    )
+
+
+#: 이름 줄기로 지목했다고 볼 최소 길이(공백 제거 뒤 글자 수). 「보고」 같은 두 글자는 아무
+#: 문서에나 맞는다.
+IMPLIED_MIN_STEM = 3
+#: 이름 줄기로 지목한 파일이 이보다 많으면 지목으로 보지 않는다 — 어느 문서인지 모르는 것이다.
+IMPLIED_MAX_FILES = 3
+
+
+def _stem_key(name: str) -> str:
+    import unicodedata
+
+    return unicodedata.normalize("NFC", _norm(Path(str(name or "")).stem))
+
+
+def implied_files(question: str, hits, terms=None) -> tuple[str, ...]:
+    """확장자 없이 **파일 이름 줄기**로 가리킨 첨부(운영 사례 B).
+
+    「안산장상 현장의 11월 업무보고 내용을 정리해」 는 `안산장상.pdf` 를 가리킨다. 이름에
+    확장자가 없어 `named_files` 는 못 잡고, 본문 줄은 질문 낱말을 거의 갖지 않으므로
+    파일 이름만 맞은 줄은 `_drop_filename_only` 가 첫머리 세 줄만 남긴다 — 모델은 제목만
+    받고 「내용을 확인할 수 없다」 고 답한다.
+
+    `hits` 는 요청자의 현재 권한으로 이미 거른 후보(`SearchLanes.attachments`)다. 여기서
+    새 문서를 열지 않는다 — 그 후보의 파일 칸 이름만 본다. 줄기(공백 제거·소문자·NFC)가
+    `IMPLIED_MIN_STEM` 자 이상이고 숫자만이 아니며 질문(공백 제거)에 통째로 들어 있을 때만
+    지목이다. 그런 파일이 `IMPLIED_MAX_FILES` 를 넘으면 지목으로 보지 않는다(임의로 고르지
+    않는다). 결정적 규칙이다 — 모델에게 묻지 않는다.
+    """
+    import unicodedata
+
+    text = " ".join([str(question or ""), *[str(t) for t in terms or () if t]])
+    compact = unicodedata.normalize("NFC", _norm(text))
+    if not compact:
+        return ()
+    found: dict[str, None] = {}
+    for hit in hits or ():
+        if hit_kind(hit) != "attachment":
+            continue
+        name = file_name(hit)
+        stem = _stem_key(name)
+        if len(stem) < IMPLIED_MIN_STEM or stem.isdigit() or stem not in compact:
+            continue
+        found.setdefault(name, None)
+    if not found or len(found) > IMPLIED_MAX_FILES:
+        return ()
+    return tuple(found)
 
 
 def _norm(name: str) -> str:
@@ -678,7 +740,17 @@ def arrange(
     else:
         body = _body_scores([*attachments, *named], query or question)
         attachments = _ranked(_drop_filename_only(attachments, body, rejected), body)
-        named = _ranked(_drop_filename_only(named, body, rejected), body)
+        # 저장소가 이름으로 골라 연 줄(`named_hits` — 일치 줄과, 정리 요청이면 첫머리)은 덜지
+        # 않는다. 그 문서를 보라는 것이 질문이고, 첫머리는 본문이 질문 낱말을 안 가져도
+        # 내용을 정리할 수 있게 일부러 연 것이다. 그 밖의 줄(이름만 맞은 일반 후보)만 던다.
+        chosen = [h for h in named if _key(h) in named_keys]
+        named = [
+            *_ranked(chosen, body),
+            *_ranked(
+                _drop_filename_only([h for h in named if _key(h) not in named_keys], body, rejected),
+                body,
+            ),
+        ]
     if plan.priority != PRIORITY_CHAT:
         # 파일 질문에서 업로드 안내 줄은 맨 뒤 — 파일명만 맞힌 줄이 본문 자리를 먹지 않게.
         chat.sort(key=is_file_notice)
@@ -729,6 +801,8 @@ def arrange(
         "priority": plan.priority,
         "whole": int(plan.whole),
         "named": len(plan.named),
+        # 확장자 없이 이름 줄기로 가리킨 파일 수(운영 사례 B). `named` 에 포함된다.
+        "namedImplied": len(plan.named) if plan.implied else 0,
         "attachmentCandidates": len(attachments) + len(named),
         "chatCandidates": len(chat) + len(digest),
         "liveCandidates": len(live),
