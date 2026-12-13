@@ -3,7 +3,8 @@
 > 작성: 2026-09-11  
 > 구현 담당: Claude  
 > 검증 담당: Codex  
-> 상태: 근거 복원 구현 완료 (2026-09-11) · B-44 전문 봇 전달 통합 필요
+> 상태: 근거 복원 구현 완료 (2026-09-11) · B-44 전문 봇 전달 통합 필요 ·
+> 채널 root 문맥 구현 (2026-12-14, 맨 아래 「채널 root 문맥」)
 
 > **2026-11-12 (오너 결정) — 「후속 질문은 이전 범위를 벗어나지 않는다」 폐기.**
 > 이어 묻는 사람은 맥락과 다른 제3의 질문을 할 수 있다. 실측: 「재무목표 Top5」 다음
@@ -568,3 +569,61 @@ cat /opt/tybot/qa/qa-*.jsonl | python3 -c \
 - 분해기는 `reference_turn` 으로 직전이 아닌 문답을 지목할 수 있다. 번호는 이 스레드·DM 창
   목록 안에서만 뜻이 있고, 좌표를 남긴 문답일 때만 따른다. 그 문답의 원문 좌표를 다시 열고,
   전부 열리면 그 문답의 답변을 지칭 해석용으로 넘긴다(2026-11-20 결정과 같은 관문)
+
+## 채널 root 문맥 (2026-12-14, 운영 사례 A)
+
+**무엇이 맞지 않았나.** 이 문서의 문맥 모델(§7)과 그 뒤 결정(2026-11-20·11-26)은 **같은
+스레드와 본인 DM 창**만 다룬다. 그런데 B-108(shared-runtime §G·H)의 「채널 문맥 계약」 표와
+BACKLOG 의 「채널 전체 문맥 … 3a·3b·3c 완료」 는 채널 질문의 문맥까지 갖춰진 것처럼 읽혔다.
+실제 구현은 둘이었다 — (1) `WorkspaceBot._thread_turns` 는 일반 채널의 새 root 메시지에
+**무조건 빈 문맥**을 돌려줬고(`if not channel_id.startswith("D"): return []`), (2) 3b 의 실시간
+채널 대화는 **질문 낱말이 겹치는 문장만** 근거 후보로 붙였다(`answer._live_candidates`). 그래서
+「방금 전 대답 못했던 건들을 다시 찾아 대답해줘」 는 분해기가 이전 질문을 하나도 못 보고, 실시간
+후보도 주제어가 없어 0건이었다(운영 답: 「이전 대답 내용을 확인할 수 없어요」). B-108 2단계의
+「되물음 → 짧은 답으로 재개」 도 같은 이유로 **답을 채널 root 에 다는 봇**(`reply_in_thread`
+꺼짐)에서는 이어지지 않았다.
+
+**고친 것.** 채널의 새 root 질문에도 분해기 문맥을 준다. 두 층이고, 상한은 모두
+`tybot/channel_context.py` 한곳이다.
+
+| 층 | 무엇 | 범위·상한 | 싣지 않는 것 |
+|---|---|---|---|
+| QA 기록 | 사용자 질문 · 결말(`answered`·`answered_partial`·`clarify`·`no_hits`·`error`) · 주제어 · 원문/첨부 좌표 개수 · 본인/다른 구성원 | 같은 workspace·channel, 최근 24시간(`CHANNEL_CONTEXT_MINUTES`), 대답 못한 것 먼저 최대 20건(`CHANNEL_QA_TURNS`), 질문 200자·층 6,000자 | 봇 답변 문장 · 되물음 문장 · 구형 답변 조각(`legacy_answer`) · `editing_text` · DM 기록 · 비업무 의도 · 「다시 찾아줘」 요청 자신 · 대상을 못 정해 되물은 기록 |
+| 사람 메시지 | 최근 사람 Slack 메시지(마스킹·줄당 160자) | 같은 채널, 요청자가 볼 수 있을 때만, 24시간 안, 최대 50건(`CHANNEL_LIVE_MESSAGES` = `answer.LIVE_FETCH_LIMIT`)·4,000자 | 봇·앱 메시지 · 채널 Canvas · 현재 요청 메시지 · QA 층에 이미 있는 질문 |
+
+- 사람 메시지 층은 **기존 실시간 조회기**를 그대로 쓴다 — `AnswerEngine.read_live` →
+  `live_reader` → `specialist_tools.live_channel_messages`. 한 요청 안에서 처음 읽은 결과(실패
+  포함)를 메모해 근거 후보(`_with_live`, 하위질문마다)·요약(`_summary_live`)과 공유한다. 전에는
+  하위질문마다 Slack 을 다시 불렀다. 메모는 요청 끝에 닫는다(`end_live_memo`)
+- 상세 답변을 DM 으로만 보내는 봇(`private_answers`, VIPBot)은 QA 층에 **본인 기록만** 싣는다.
+  VIPBot 엔진에는 실시간 조회기가 없어 사람 메시지 층은 비어 있다(B-106 과 함께)
+- DM 은 그대로 본인 DM 창 문맥(`context_for_dm`)이고, 채널 기록과 섞지 않는다. 스레드 안의
+  질문도 그대로 같은 스레드 문맥이다
+
+**다시 찾기.** 분해기는 다시 물을 문답마다 task 하나에 `retry_turn`(문답 번호)만 **제안**한다.
+코드(`channel_context.resolve_tasks`)가 그 task 의 질문을 QA 기록의 **원래 사용자 질문**으로
+바꿔 새로 검색한다(`reference_mode=none`) — 모델이 옮겨 적은 문장도, 이전 봇 답변도 검색
+입력이 아니다. 대답 못한 것(`no_hits`·`answered_partial`·`clarify`·`error`)이 앞에 서므로
+`MAX_TASKS`(3)로 잘려도 실패한 질문이 남는다. `retry_turn` task 는 `_dedupe` 로 합치지 않는다.
+원래 질문에는 주제어가 있으니 실시간 후보(`_live_candidates`)도 그 낱말로 다시 고른다.
+
+**이어 묻기와 되묻기.** 채널 문맥을 가리키는 후속(`reference_mode≠none`)은 문답 번호가 있거나,
+업무 문답이 하나뿐이거나, 주제어(`prior_topic`)에 맞는 문답이 정확히 하나일 때만 대상이 정해진다. 대상에 좌표가 있으면 그 좌표만 `ThreadFollowupResolver`
+가 현재 ACL·최신 판으로 다시 연다(해시가 달라진 줄·지워진 파일·권한 잃은 채널은 빠진다). 좌표가
+없으면(근거 못 찾음) 그 원래 질문으로 새로 찾는다. 대상이 여럿인데 지목이 없으면 **고르지 않고**
+후보 주제(대답 못한 것 먼저, 5개)를 보여 `확인 질문:` 으로 되묻는다(`reason=clarify`,
+`context_resolution=channel_ambiguous`). **2026-11-20 「지칭 해석용 직전 답변」 은 이 문맥에
+적용하지 않는다** — 채널 문맥 turn 에는 `editing_text` 가 없어 좌표를 전부 다시 열어도
+`prior_answer` 가 생기지 않는다. 그 예외는 같은 스레드(또는 본인 DM 창)의 직전 답변 한정이다.
+`master_planner._standalone` 의 「직전 질문 앞에 붙이기」 폴백도 채널 문맥에서는 쓰지 않는다
+(여러 사람의 질문 중 하나를 임의로 고르게 된다).
+
+**관측.** QA 기록 `context_scope`(thread·dm·channel) · `channel_context_turns` ·
+`retried_prior_questions` · `prior_outcome_counts`(결말별 정수). 질문 본문은 복제하지 않는다.
+콘솔 답변 상세는 `contextScope` · `channelContextTurns` · `retriedPriorQuestions` ·
+`priorOutcomeCounts`, 주간 지표(`answer_quality.weekly`)는 `channelContext`
+(`questions`·`turns`·`retried`). 시험: `tests/test_channel_root_context.py`.
+
+**남은 한계.** 분해기가 어느 문답을 다시 찾을지 고르는 것은 LLM 판단이다(B-47) — 엉뚱한 번호를
+고르면 그 질문을 다시 찾는다(질문 문장은 기록 그대로라 지어낸 질문은 생기지 않는다). 채널 root
+질문마다 분해기 입력이 늘고(최악 약 1만 자), 실시간 층 때문에 권한 컨텍스트를 분해 전에 만든다.

@@ -176,6 +176,14 @@ digest 전용 파일(`channel-digest-cost.json`)은 이행 기간 동안 함께 
 여러 하위질문 중 일부만 0건이면 그 섹션 대신 맨 끝 `미확인 항목: 「하위질문」` 한 줄.
 `pending_clarification` 표는 만들지 않았다 — 스레드·DM 문답 기록이 재개 저장소다.
 
+> **정정(2026-12-14, 운영 사례 A).** 아래 「채널 문맥 계약」 은 **채널 질문의 근거 후보**
+> (실시간 대화를 질문 낱말로 골라 붙이는 것)까지만이었다. 채널의 새 root 질문은 분해기에
+> 이전 문답을 **하나도** 받지 못했고(`WorkspaceBot._thread_turns` 가 스레드·DM 밖에서 빈 문맥),
+> 낱말 없는 「방금 대답 못한 것들 다시」 는 실시간 후보도 0건이었다. 「채널 맥락 구현 완료」 로
+> 읽히던 기록은 틀렸다. 채널 root 문맥(같은 채널 최근 QA + 같은 1회 조회의 사람 메시지,
+> 원래 질문으로 되돌린 재검색, 모호하면 되물음)은 `thread-follow-up-evidence.md`
+> 「채널 root 문맥」 에 적었다.
+
 **채널 문맥 계약(2026-12-10, P1-4).** `answer.py` 모듈 docstring 이 정본이고
 `tests/test_channel_context_contract.py` 가 고정한다.
 
@@ -187,7 +195,9 @@ digest 전용 파일(`channel-digest-cost.json`)은 이행 기간 동안 함께 
 | 봇 발언 | 제외(`live_channel_messages`) |
 | 출처 | 실시간은 Slack 메시지 링크 — 아카이브 근거와 **따로** 세어(최대 3) 답에 쓰인 것만 단다 |
 | 수집 | 실시간으로 읽은 것을 아카이브에 쓰지 않는다 |
-| 애매한 지칭 | 풀 근거가 없으면 추측 없이 되묻는다(`clarify`) |
+| 애매한 지칭 | 풀 근거가 없으면 추측 없이 되묻는다(`clarify`) — 2026-12-10 에는 스레드·DM 후속만, 채널 root 는 2026-12-14 부터 |
+| 채널 root 분해기 문맥 | 같은 채널 최근 24시간 QA 20건(질문·결말·좌표, 봇 답변 문장 없음) + 같은 1회 조회의 사람 메시지 50건 — `channel_context` (2026-12-14) |
+| 한 요청의 Slack 조회 | 분해기 문맥·근거 후보·요약이 한 번 읽은 결과를 공유(`AnswerEngine.read_live`, 2026-12-14) |
 
 감사: QA 기록 `live_stats`(조회마다 `read`·`eligible`·`candidates`·`chars`·`est_tokens`·`ms`,
 본문 없음)·`live_used`·`live_hit`. `answer_quality.weekly` 가 `live` 합계와 `rates.liveHit` 을 낸다.
