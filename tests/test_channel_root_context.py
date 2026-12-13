@@ -677,3 +677,15 @@ def test_the_qa_layer_is_bounded_and_keeps_its_numbers():
     many = turns * 3
     block = channel_context.planner_block(many, [])
     assert "[문답 60]" in block and "[문답 1] " not in block
+
+
+def test_a_topic_that_matches_exactly_one_prior_question_needs_no_pointer():
+    turns = [
+        {"question": "그룹웨어 비밀번호 초기화", "outcome": "no_hits"},
+        {"question": "노트북 반납 일정", "outcome": "no_hits"},
+    ]
+    task = Intent("search", reference_mode="prior_topic", topic_terms=["노트북"])
+    plan = channel_context.resolve_tasks([task], turns)
+    assert [t.question for t in plan.tasks] == ["노트북 반납 일정"]
+    both = Intent("search", reference_mode="prior_topic", topic_terms=["일정", "초기화"])
+    assert channel_context.resolve_tasks([both], turns).needs_clarification

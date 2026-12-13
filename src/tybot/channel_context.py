@@ -328,6 +328,25 @@ def clarify_text(choices: list[str]) -> str:
     )
 
 
+def _topic_match(turns: list[dict], topics) -> int:
+    """주제어(`prior_topic`)에 맞는 문답이 **정확히 하나**면 그 번호, 아니면 0(되묻는다)."""
+    wanted = [str(t).casefold() for t in (topics or []) if str(t).strip()]
+    if not wanted:
+        return 0
+    hits = [
+        n
+        for n, turn in enumerate(turns, start=1)
+        if any(
+            w in " ".join(
+                [str(turn.get("question") or "")]
+                + [str(t) for t in (turn.get("subject_terms") or [])]
+            ).casefold()
+            for w in wanted
+        )
+    ]
+    return hits[0] if len(hits) == 1 else 0
+
+
 class ChannelPlan:
     """`resolve_tasks` 의 결과. `choices` 가 있으면 대상을 확정하지 못해 되물어야 한다."""
 
@@ -373,7 +392,7 @@ def resolve_tasks(tasks: list, turns: list[dict]) -> ChannelPlan:
             continue
         pointed = int(task.reference_turn or 0)
         if not 1 <= pointed <= len(turns):
-            pointed = 1 if len(turns) == 1 else 0
+            pointed = 1 if len(turns) == 1 else _topic_match(turns, task.topic_terms)
         if not pointed:
             ordered = sorted(
                 range(1, len(turns) + 1),
