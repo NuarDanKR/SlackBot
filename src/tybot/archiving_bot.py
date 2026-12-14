@@ -436,6 +436,10 @@ class ArchiveCollector:
             ),
             separate_attachments=self.cfg.separate_attachments,
         )
+        # 수집하지 않는 첨부(HWP/HWPX, B-113)는 참조 줄만 원문에 들어가고 결말 계산에서 빠진다.
+        # 일부러 받지 않은 파일을 「원본 없음」 으로 세면 메시지가 영원히 partial 로 남는다.
+        linked = staged
+        staged = [item for item in staged if not getattr(item, "collection_excluded", False)]
         if not messages:
             self._ack(channel_id, message_ts, IngestState.FAILED,
                       written_to=written_to, error_code="no-message")
@@ -472,12 +476,12 @@ class ArchiveCollector:
                 written_to=written_to,
             )
         canonical_docs = []
-        if staged and raw_confirmed:
+        if linked and raw_confirmed:
             # A canonical attachment without its raw Slack reference has no
             # verifiable provenance. Publish it only after raw is confirmed.
             canonical_docs = write_attachment_docs(
                 root,
-                staged,
+                linked,
                 workspace=self.cfg.key,
                 channel_id=channel_id,
                 channel=channel,
@@ -501,7 +505,7 @@ class ArchiveCollector:
             try:
                 archive_states = confirm_archived(
                     archive_store,
-                    staged,
+                    linked,
                     workspace=self.cfg.key,
                     channel_id=channel_id,
                     hash_selector=lambda item: [

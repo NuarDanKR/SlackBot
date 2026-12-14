@@ -25,7 +25,7 @@ from tests.test_rhwp_converter_flow import (  # noqa: F401 - autouse 격리 fixt
     _slack_file,
 )
 from tybot import attachment_lane_eval as lane_eval
-from tybot import evidence_lanes
+from tybot import evidence_lanes, file_cues
 from tybot.archive import files
 from tybot.archive.store import ArchiveStore
 
@@ -153,6 +153,8 @@ def test_without_the_stem_rule_the_report_body_was_dropped(tmp_path, monkeypatch
     """재현: 이름 줄기 지목이 없으면(수정 전) 본문 줄은 「파일 이름만 맞음」 으로 빠졌다."""
     archive = _live(tmp_path, [_hwp(), _pdf(), *_chats()])
     monkeypatch.setattr(evidence_lanes, "implied_files", lambda *_a, **_k: ())
+    # 파일 단서 지목(B-113)도 끈다 — 이 시험은 「지목이 없으면」 의 재현이다.
+    monkeypatch.setattr(file_cues, "match", lambda *_a, **_k: file_cues.CueMatch())
 
     _answer, lines, stats = _evidence(archive)
 

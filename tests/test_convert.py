@@ -151,7 +151,11 @@ def test_hwpx_text_extraction():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("Contents/section0.xml", xml)
-    lines = convert("hwpx", buf.getvalue())
+    # HWP/HWPX 는 수집 경로에서 변환하지 않는다(오너 결정 2026-12-14, B-113) — 입구가 막는다.
+    with pytest.raises(ConvertError):
+        convert("hwpx", buf.getvalue())
+    # 형식 처리기 자체는 남아 있다(격리 워커·과거 정본 재검증용).
+    lines = cv.convert_local("hwpx", buf.getvalue())
     assert any("착공 지연 사유" in ln for ln in lines)
     assert any("자재 수급 문제" in ln for ln in lines)
 
@@ -176,8 +180,11 @@ def test_old_hwp_binary_is_routed_to_the_external_converter(monkeypatch):
 
     monkeypatch.setattr(cv, "kordoc_lines", lambda data, suffix: [f"{suffix}:{len(data)}"])
 
-    assert can_convert("hwp")
-    assert convert("hwp", b"\xd0\xcf\x11\xe0binary") == ["hwp:10"]
+    # 수집 경로에서는 변환하지 않는다(B-113). 처리기는 격리 워커 입구(`convert_local`)에 남는다.
+    assert not can_convert("hwp")
+    with pytest.raises(ConvertError):
+        convert("hwp", b"\xd0\xcf\x11\xe0binary")
+    assert cv.convert_local("hwp", b"\xd0\xcf\x11\xe0binary") == ["hwp:10"]
 
 
 def test_empty_file_refused():
@@ -187,12 +194,13 @@ def test_empty_file_refused():
 
 def test_convertible_set():
     for ext in (
-        "xlsx", "xlsm", "xls", "xlsb", "docx", "doc", "pptx", "ppt", "pdf", "hwpx", "hwp",
+        "xlsx", "xlsm", "xls", "xlsb", "docx", "doc", "pptx", "ppt", "pdf",
         "png", "jpg", "jpeg", "webp",
     ):
         assert can_convert(ext)
     # xls·xlsb 는 2026-11-09 부터 LibreOffice → xlsx 경로로 변환한다.
-    for ext in ("gif", "dwg", "zip"):
+    # HWP/HWPX 는 수집하지 않는다(B-113) — 근거는 rhwp PDF 다.
+    for ext in ("gif", "dwg", "zip", "hwp", "hwpx"):
         assert not can_convert(ext)
 
 

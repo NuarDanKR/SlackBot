@@ -81,8 +81,6 @@ _ARCHIVE_KINDS = ("summary", "search", "advice")
 #: 대상을 확정하지 못해 되물은 기록의 `context_resolution`. 그 질문(「그거 다시」)은 다시 찾을
 #: 질문이 아니므로 다음 채널 문맥에서 뺀다.
 AMBIGUOUS_RESOLUTION = "channel_ambiguous"
-#: 되물음 끝 줄. `audit.CONFIRM_MARK` 와 같은 표시라 다음 턴이 범위 보충으로 읽는다.
-_CONFIRM_MARK = "확인 질문:"
 _MENTION_RE = re.compile(r"<[@!#][^>]*>")
 
 
@@ -154,10 +152,39 @@ def _age(stamp: str, now: datetime) -> str:
         recorded = recorded.replace(tzinfo=KST)
     minutes = max(0, int((now - recorded).total_seconds() // 60))
     if minutes < 5:
-        return "방금"
-    if minutes < 60:
-        return f"{minutes}분 전"
-    return f"{minutes // 60}시간 전"
+        age = "방금"
+    elif minutes < 60:
+        age = f"{minutes}분 전"
+    else:
+        age = f"{minutes // 60}시간 전"
+    # 「오늘·금일」 은 KST 날짜다(B-113). 「3시간 전」 만으로는 자정을 넘었는지 모른다.
+    return f"{age} · {_kst_day_label(recorded, now)}"
+
+
+def _kst_day_label(recorded: datetime, now: datetime) -> str:
+    from . import kst
+
+    day, today = kst.day_of(recorded.isoformat()), kst.today(now)
+    if day == today:
+        return "오늘(KST)"
+    if day == today - timedelta(days=1):
+        return "어제(KST)"
+    return f"{day.isoformat()}(KST)" if day else "날짜 미상"
+
+
+def today_turns(turns: list[dict], text: str, *, now: datetime | None = None) -> list[dict]:
+    """질문이 「오늘·금일·당일」 을 말하면 **KST 오늘 00:00 이후** 문답만 남긴다(B-113).
+
+    채널 문맥 창은 24시간이라 자정 전 문답(어제)이 섞인다. 「오늘 얘기했던 것 중 대답 못한 것」
+    에서 어제 문답을 다시 찾으면 사람이 말한 범위가 아니다. 서버 시계(UTC)가 아니라 사용자
+    시간(KST) 날짜로 자른다 — UTC 15:00 이후는 KST 다음 날이다.
+    """
+    from . import kst
+
+    if not kst.mentions_today(text):
+        return list(turns)
+    today = kst.today(now)
+    return [turn for turn in turns if kst.day_of(turn.get("ts")) == today]
 
 
 def live_lines(
@@ -264,6 +291,8 @@ def planner_block(turns: list[dict], lines: list[str], *, now: datetime | None =
     if lines:
         parts.append("최근 사람 메시지(실시간, 지칭 해석용 · 사실 근거 아님):")
         parts.extend(lines)
+    # 상대 날짜의 기준(B-113). 서버 시계(UTC)가 아니라 사용자 시간(KST)이다.
+    parts.append(f"기준 시각: {now.astimezone(KST):%Y-%m-%d %H:%M} KST — 「오늘·금일」 은 이 날짜다")
     return "\n".join(parts)
 
 
@@ -318,13 +347,17 @@ def _retry_intent(task, turn: dict, number: int):
 
 
 def clarify_text(choices: list[str]) -> str:
-    """대상을 확정하지 못했을 때의 되물음. 후보 주제만 짧게 — 이전 답변 내용은 싣지 않는다."""
-    listed = "\n".join(f"• {label}" for label in choices)
-    return (
+    """대상을 확정하지 못했을 때의 되물음. 후보 주제만 짧게 — 이전 답변 내용은 싣지 않는다.
+
+    문구 뼈대·끝 줄 표시는 공통 함수(`clarify.ask`)다 — 파일 후보 되물음(B-113)과 같다.
+    """
+    from . import clarify
+
+    return clarify.ask(
         "최근 이 채널의 질문 중 어느 것을 말씀하시는지 확정하지 못했습니다. "
-        "임의로 고르지 않고 여쭙니다.\n\n"
-        f"{listed}\n\n"
-        f"{_CONFIRM_MARK} 다시 찾을 질문의 주제를 알려 주세요."
+        "임의로 고르지 않고 여쭙니다.",
+        choices,
+        "다시 찾을 질문의 주제를 알려 주세요.",
     )
 
 
@@ -437,4 +470,5 @@ __all__ = [
     "pick_rows",
     "planner_block",
     "resolve_tasks",
+    "today_turns",
 ]

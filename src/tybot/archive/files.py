@@ -277,6 +277,25 @@ class StagedAttachmentResult:
     # 파일이 올라온 시각(epoch 초). 0 이면 모른다 — 호출부가 수집 시각으로
     # 채우지 않고 **모른다는 사실을 그대로** 다뤄야 한다.
     created: int = 0
+    # HWP/HWPX 처럼 **수집하지 않는** 파일(오너 결정 2026-12-14, B-113). 원문에는 참조 줄과
+    # staging 연결 메타데이터만 남고, 원본 바이트·변환본·첨부 정본은 없다. 수집 결말
+    # (ready/partial) 계산에서 빠진다 — 일부러 안 받은 것을 「덜 받은 것」 으로 세지 않는다.
+    collection_excluded: bool = False
+
+
+#: 수집하지 않는 형식(오너 결정 2026-12-14, B-113). 다운로드·변환·첨부 정본 생성 없이 연결용
+#: 메타데이터(파일 ID·이름·Slack 좌표)만 staging 에 남긴다. 근거는 승인된 rhwp 앱이 올린 PDF 다.
+EXCLUDED_TYPES = frozenset({"hwp", "hwpx"})
+#: staging metadata 의 표지. 값은 사유 코드다.
+EXCLUDED_KEY = "collection_excluded"
+EXCLUDED_HWP = "hwp_not_collected"
+
+
+def collection_excluded(filetype: str = "", name: str = "") -> bool:
+    """이 파일은 수집 대상이 아닌가 — HWP/HWPX(형식 또는 확장자)."""
+    kind = str(filetype or "").lower().lstrip(".")
+    suffix = Path(str(name or "")).suffix.lower().lstrip(".")
+    return kind in EXCLUDED_TYPES or suffix in EXCLUDED_TYPES
 
 
 # 파일 줄을 원문에 적을 때 쓰는 시각과 화자.
@@ -533,6 +552,11 @@ def stage_attachments(
         # **중복 방지 키는 한 함수에서만 나온다.** 파일 목록 경로(B-46)가 같은
         # `staged_dir()` 로 「이미 봤나」 를 판단한다.
         staged = staged_dir(storage, file_id)
+        if collection_excluded(f.filetype, f.name):
+            # HWP/HWPX 는 내려받지도 변환하지도 않는다(B-113). 실시간·정기·소급·파일 목록·
+            # 파일 복구가 모두 이 함수를 지나므로 여기 한 곳에서 막는다.
+            results.append(_excluded_link(f, file_id, staged, origin, separate_attachments))
+            continue
         objects = storage.objects_dir / file_id
         state = "unsupported"
         error: str | None = None
@@ -794,6 +818,96 @@ def stage_attachments(
         if stop_after_file:
             break
     return results
+
+
+def _excluded_link(
+    f: SlackFile,
+    file_id: str,
+    staged: Path,
+    origin: AttachmentOrigin | None,
+    separate_attachments: bool | None,
+) -> StagedAttachmentResult:
+    """수집하지 않는 파일의 **참조 줄과 연결 메타데이터만**(B-113).
+
+    - 원본을 내려받지 않고, 변환하지 않고, 첨부 정본도 만들지 않는다
+    - staging metadata(파일 ID·이름·형식·Slack 좌표)는 남긴다 — rhwp PDF 와의 관계
+      (`rhwp_link.resolve`)와 「변환 대기」 표시가 이것으로 계산된다
+    - **이미 staging 이 있으면 다시 쓰지 않는다.** 과거 HWP 의 상태(위임·보류)가 바뀌었다는
+      이유로 metadata 를 고쳐 쓰면 같은 revision 경로에 다른 정본이 나와 충돌한다(운영 작업
+      35번 partial). 기존 원본·정본은 지우거나 덮지 않는다
+    """
+    meta_path = staged / "metadata.json"
+    error_code = ""
+    if meta_path.exists():
+        try:
+            error_code = str(json.loads(meta_path.read_text(encoding="utf-8")).get("error_code") or "")
+        except (OSError, ValueError):
+            error_code = ""
+    else:
+        delegation = delegation_state()
+        error_code = DELEGATED_CODE if delegation != "unknown" else POLICY_UNKNOWN_CODE
+        metadata = {
+            "schema_version": 1,
+            "status": "unsupported",
+            "original_state": "not_collected",
+            "conversion_state": "unsupported",
+            "slack_file_id": f.id,
+            "name": f.name,
+            "filetype": f.filetype,
+            "mimetype": f.mimetype,
+            "permalink": f.permalink or None,
+            "declared_size": f.size,
+            "sha256": None,
+            "object_path": None,
+            "extracted": False,
+            "error": None,
+            "error_code": error_code,
+            "retryable": False,
+            EXCLUDED_KEY: EXCLUDED_HWP,
+            "staged_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            **({"origin_message_ts": origin.message_ts}
+               if origin and origin.message_ts else {}),
+            **({"origin_thread_ts": origin.thread_ts}
+               if origin and origin.thread_ts else {}),
+            **(
+                {"human_upload_confirmed": True}
+                if origin and origin.human_upload_confirmed is True
+                else {}
+            ),
+            "archive_state": "pending",
+            "archive_line_hashes": [],
+            "archived_at": None,
+            "archive_error_code": None,
+            **(
+                {"separate_attachments": separate_attachments}
+                if separate_attachments is not None
+                else {}
+            ),
+        }
+        try:
+            staged.mkdir(parents=True, exist_ok=True)
+            meta_path.write_text(
+                json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            logger.warning("HWP 연결 메타데이터 저장 실패 file_id=%s: %s", file_id, exc)
+    label = "변환보류" if error_code == POLICY_UNKNOWN_CODE else "변환앱위임"
+    reference = [f.describe(label, file_id=str(f.id or file_id))]
+    from ..attachment_trace import line_hash
+
+    return StagedAttachmentResult(
+        file_id=str(f.id or file_id),
+        name=f.name,
+        lines=list(reference),
+        reference_lines=list(reference),
+        body_lines=[],
+        line_hashes=[line_hash(ln) for ln in reference],
+        metadata_path=meta_path,
+        warnings=[],
+        extracted=False,
+        created=f.created,
+        collection_excluded=True,
+    )
 
 
 def _converter_provenance(

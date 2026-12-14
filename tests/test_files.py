@@ -10,6 +10,7 @@ from tybot.archive.files import (
     DownloadError,
     SlackFile,
     bounded_file_lines,
+    collection_excluded,
     download_bytes,
     download_text,
     file_lines,
@@ -98,7 +99,9 @@ def test_slack_binary_hwp_uses_the_filename_extension():
     file = SlackFile.from_event(_f("보고서.hwp", "binary"))
 
     assert file.filetype == "hwp"
-    assert file.is_convertible
+    # 형식은 확장자로 바로잡지만 수집·변환 대상은 아니다(B-113).
+    assert not file.is_convertible
+    assert collection_excluded(file.filetype, file.name)
 
 
 def test_failed_conversion_still_leaves_a_trace():

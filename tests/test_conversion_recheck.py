@@ -302,7 +302,10 @@ def test_delegated_hwp_is_not_converted_while_delegation_is_on(
     assert drain.changed_backfill(str(tmp_path / "archive"), apply=True) == 0
 
 
-def test_delegated_hwp_is_reopened_once_delegation_is_off(tmp_path, no_delegation, enqueued):
+def test_delegated_hwp_is_never_reopened_even_with_delegation_off(
+    tmp_path, no_delegation, enqueued
+):
+    """오너 결정(2026-12-14, B-113): 위임이 꺼져도 야간 재처리가 HWP 를 다시 열지 않는다."""
     import drain_conversion_queue as drain
 
     _staged(
@@ -315,8 +318,7 @@ def test_delegated_hwp_is_reopened_once_delegation_is_off(tmp_path, no_delegatio
     )
 
     drain.changed_backfill(str(tmp_path / "archive"), apply=True)
-    assert [item["file_id"] for item in enqueued] == ["FHWP"]
-    assert enqueued[0]["converter"] == "hwp:primary"
+    assert enqueued == []
 
 
 # --- rhwp 위임 대조 ------------------------------------------------------------

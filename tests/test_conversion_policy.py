@@ -91,7 +91,10 @@ def test_a_valid_row_is_the_single_source_of_truth():
 def test_an_empty_list_in_the_db_is_the_only_way_to_switch_delegation_off():
     policy = cp.resolve(fetch=lambda: _row(rhwp_app_ids=[]), env={})
     assert policy.delegation == cp.DELEGATION_OFF
-    assert policy.direct_conversion_allowed("hwp") is True
+    # 오너 결정(2026-12-14, B-113): 위임이 꺼져도 HWP/HWPX 는 직접 변환하지 않는다.
+    assert policy.direct_conversion_allowed("hwp") is False
+    assert policy.direct_conversion_allowed("hwpx") is False
+    assert policy.direct_conversion_allowed("pdf") is True
     assert policy.nightly_apply_allowed is True
 
 

@@ -35,7 +35,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import ClassVar
 
-from . import document_evidence, documents, evidence_lanes, summary_guide
+from . import clarify as _clarify
+from . import document_evidence, documents, evidence_lanes, file_cues, kst, summary_guide
 from .access import RequestContext, can_access
 from .archive.attachment_reader import is_attachment_doc
 from .archive.store import (
@@ -275,6 +276,38 @@ _ECHO_SPARE = 20
 #: 마지막 `_search()` 의 lane 별 후보(B-111, `ArchiveStore.SearchLanes`). 요청 흐름마다 따로다 —
 #: 동시에 도는 질문끼리 섞이지 않게 ContextVar 로 둔다. lane 검색을 못 쓴 저장소면 `None`.
 _LAST_LANES: ContextVar = ContextVar("tybot_last_search_lanes", default=None)
+#: 마지막 `_collect_evidence` 의 파일 단서 판정(B-113, `file_cues.CueMatch`). 모호하면 답변
+#: 경로가 고르지 않고 되묻는다. 요청 흐름마다 따로다.
+_LAST_FILE_CUES: ContextVar = ContextVar("tybot_last_file_cues", default=None)
+
+#: 파일 후보가 모호해 되물은 답의 `context_resolution`.
+FILE_AMBIGUOUS_RESOLUTION = "file_ambiguous"
+
+
+def _identity(doc) -> tuple[str, str, str]:
+    """첨부 정본 문서의 정체성 — 워크스페이스·채널 ID·파일 ID(정본 경로의 파일 ID 폴더)."""
+    return (str(doc.workspace or ""), str(doc.channel_id or ""), Path(doc.path).parent.name)
+
+
+def _stem_identities(names, hits):
+    """이름 줄기로 지목한 파일의 정체성. 같은 이름이 둘 이상의 문서면 고르지 않고 되묻는다."""
+    found: dict[tuple[str, str, str], file_cues.FileCandidate] = {}
+    for hit in hits or ():
+        name = evidence_lanes.file_name(hit)
+        if name not in names or evidence_lanes.hit_kind(hit) != "attachment":
+            continue
+        key = _identity(hit.doc)
+        found.setdefault(key, file_cues.FileCandidate(
+            name=name, channel=str(hit.doc.channel or ""), workspace=key[0], channel_id=key[1],
+            file_id=key[2], uploaded=file_cues.uploaded_day(str(hit.line.message_ts or "")),
+        ))
+    per_name: dict[str, int] = {}
+    for cand in found.values():
+        per_name[cand.name] = per_name.get(cand.name, 0) + 1
+    if any(count > 1 for count in per_name.values()):
+        ordered = sorted(found.values(), key=lambda c: c.uploaded, reverse=True)
+        return file_cues.CueMatch(choices=tuple(ordered[: file_cues.MAX_AMBIGUOUS]))
+    return file_cues.CueMatch(selected=tuple(found.values()))
 
 
 def _unresolved_reasons(items) -> dict[str, int]:
@@ -347,6 +380,32 @@ def is_question_echo(query: str, text: str) -> bool:
     compact = body.lower().replace(" ", "")
     covered = sum(1 for word in wanted if word in compact)
     return covered / len(wanted) >= _ECHO_COVERAGE
+
+
+#: 누군가를 불러 세운 줄의 첫머리 — Slack 멘션(`<@U…>`)이나 `@이름`.
+_ADDRESSED_RE = re.compile(r"^\s*(?:<@[UWB][A-Z0-9]+(?:\|[^>]*)?>|@\S+)")
+#: 요청·질문 어미. 이 낱말로 끝나거나 담긴 줄은 무엇을 해 달라는 말이지 사실의 진술이 아니다.
+_REQUEST_RE = re.compile(
+    r"해\s*줘|해\s*주세요|해\s*주십시오|알려|대답|답해|답변해|부탁|찾아|정리해|요약해|설명해|"
+    r"보여\s*줘|뭐야|뭔가요|인가요|있나요|했나요|\?\s*$"
+)
+
+
+def is_request_record(text: str) -> bool:
+    """이 줄이 **누군가(대개 봇)를 불러 무엇을 해 달라고 한 기록**인가(B-113).
+
+    「@TYBot 안산장상 하도급 내역 알려줘」 는 사용자가 하도급 내역을 **물었다**는 기록이지
+    하도급 내역이 아니다. 파일·수치 질문의 근거 자리에 이 줄이 서면 모델은 「사용자가 물은
+    기록만 있다」 고 답하거나, 질문 문장을 사실처럼 옮긴다. 멘션으로 시작하고 요청·질문
+    어미가 있을 때만 그렇게 본다 — 「@김부장 11월 공정률 43.2% 입니다」 같은 진술은 남는다.
+    """
+    body = str(text or "")
+    if body.startswith(LIVE_MARK):
+        body = body[len(LIVE_MARK):]
+    got = _ADDRESSED_RE.match(body)
+    if not got:
+        return False
+    return bool(_REQUEST_RE.search(body[got.end():].strip()))
 
 
 def _response_cache_scope(
@@ -692,18 +751,8 @@ def _blanket_only(text: str) -> bool:
 
 
 def clarification_text(text: str) -> str:
-    """답에서 **되물음 줄만** 고른다. 없으면 빈 값.
-
-    부분 답변의 되물음은 답 맨 끝 한 줄이다. 답 전체를 다음 턴 문맥에 실으면 확인한 내용
-    (봇 출력)이 지칭 해석 자리로 넘어가고, 정작 물음은 길이 제한에 잘린다.
-    """
-    for line in reversed(str(text or "").splitlines()):
-        stripped = line.strip().strip("_*").strip()
-        if stripped.startswith(CONFIRM_MARK):
-            return stripped
-        if SCOPE_ASK in stripped:
-            return SCOPE_ASK
-    return ""
+    """답에서 **되물음 줄만** 고른다. 없으면 빈 값 — 공통 판정 `clarify.clarification_line`."""
+    return _clarify.clarification_line(text)
 
 
 #: 감사 기록의 답변 결말(`QARecord.outcome`, B-108 P1-3). `reason` 은 그대로 두고 —
@@ -718,10 +767,7 @@ NO_EVIDENCE_REASONS = frozenset(
 )
 #: 근거 0건 답변 끝에 붙는 범위 확인 질문(B-108). 사람이 이어서 대상·기간을 답하면
 #: 다음 턴 분해기가 그 답을 **원래 질문의 범위 보충**으로 읽는다(`awaiting_clarification`).
-SCOPE_ASK = (
-    "찾을 범위를 알려 주시면 그 범위로 다시 찾습니다 — 대상(현장·팀·문서 이름)이나 "
-    "기간(예: 2026년 11월)을 이어서 답해 주세요."
-)
+SCOPE_ASK = _clarify.SCOPE_ASK
 # 채널 질문은 **그 채널만** 찾는다(`can_access` 1번 — 채널 답변은 그 방 사람이 모두
 # 본다). 범위를 넓히지 않고, 넓은 범위가 필요할 때 갈 곳만 알려 준다.
 CHANNEL_SCOPE_HINT = (
@@ -2235,7 +2281,7 @@ class AnswerEngine:
             memo[key] = result
         return result
 
-    def _with_live(self, query: str, hits: list, ctx) -> list:
+    def _with_live(self, query: str, hits: list, ctx, *, facts_only: bool = False) -> list:
         """채널 질문이면 아직 아카이브에 없는 그 채널 대화를 근거 후보로 더한다(B-108).
 
         아카이브 근거가 먼저고 실시간은 뒤에 붙는다. 실패하면 아카이브만으로 답한다 —
@@ -2249,6 +2295,13 @@ class AnswerEngine:
             return hits
         doc, messages = got
         live = _live_candidates(doc, messages, query)
+        if facts_only:
+            # 파일·수치 질문에서 질문·요청 기록(같은 질문의 메아리·봇을 부른 요청)은 사실이
+            # 아니다 — 재검색 대상·문맥 복원용일 뿐 근거 자리에 세우지 않는다(B-113).
+            live = [
+                h for h in live
+                if not is_request_record(h.line.text) and not is_question_echo(query, h.line.text)
+            ]
         _note_live(
             "question",
             read=len(messages or ()),
@@ -2487,8 +2540,6 @@ class AnswerEngine:
         이전 답변의 원문 참조 ∩ 현재 주제」 의 교집합이고, 여기서 기간 스캔으로
         되돌아가면 그 교집합이 조용히 사라진다(설계 §10).
         """
-        import datetime as _dt
-
         blocks: list[str] = []
         specialist_parts: list[tuple[str, list[str], list[SearchHit]]] = []
         summary_hits: list[SearchHit] = []
@@ -2525,7 +2576,8 @@ class AnswerEngine:
             ]
         # 「여태까지」 는 자르지 않는다. 사용자가 요청한 범위와 실제 조회 범위가
         # 다른데 답변은 「자료가 없다」 로 나가면, 그 차이가 어디에도 안 보인다.
-        cutoff = "" if all_time else (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+        # 날짜 경계는 사용자 시간(KST)이다 — 서버가 UTC 여도 「오늘」 은 KST 00:00 부터(B-113).
+        cutoff = "" if all_time else kst.period_cutoff(days)
         wanted_docs = [d for d in (document_query or []) if d]
         coverage = ""
         if wanted_docs and not scoped:
@@ -2547,14 +2599,29 @@ class AnswerEngine:
         semantic_stats = {}
         scan_visible = scan_window = scan_used = scan_channels = scan_capped = 0
         scanned = bool(visible_docs)
+        # 질문 단서로 정해진 파일(B-113)은 기간·주제어로 자르지 않는다 — 「2026년 11월 기준」
+        # 보고서의 줄 시각은 업로드(변환) 시각이라 기준월과 다르다. 이미 보이는 문서만 대상이다.
+        pinned: frozenset = frozenset()
+        if question and visible_docs and not wanted_docs:
+            pinned = self._file_cues(question, ctx).keys
         for doc in visible_docs:
             scan_visible += len(doc.raw_lines)
-            recent = [
-                ln
-                for ln in doc.raw_lines
-                if TS_RE.match(ln.ts) and (not cutoff or ln.ts[:10] >= cutoff)
-            ]
-            recent = _match_terms(recent, terms)
+            if (
+                pinned
+                and is_attachment_doc(doc)
+                and doc.raw_lines
+                and (str(doc.workspace or ""), str(doc.channel_id or ""), Path(doc.path).parent.name)
+                in pinned
+            ):
+                recent = list(doc.raw_lines)
+                lane_counts["cuePinnedDocs"] += 1
+            else:
+                recent = [
+                    ln
+                    for ln in doc.raw_lines
+                    if TS_RE.match(ln.ts) and (not cutoff or ln.ts[:10] >= cutoff)
+                ]
+                recent = _match_terms(recent, terms)
             if not recent:
                 continue
             scan_window += len(recent)
@@ -2729,6 +2796,7 @@ class AnswerEngine:
             "tableExpandedLines": int(lane_counts["tableExpandedLines"]),
             "attachmentWindowMatch": int(lane_counts["attachmentWindow_match"]),
             "attachmentWindowHead": int(lane_counts["attachmentWindow_head"]),
+            "cuePinnedDocs": int(lane_counts["cuePinnedDocs"]),
             "attachmentBlocks": part_kinds.count("attachment"),
             "chatBlocks": part_kinds.count("chat"),
         }
@@ -2939,6 +3007,9 @@ class AnswerEngine:
             hits, named_unresolved = self._collect_evidence(
                 q, ctx, terms=terms, seed=extra_hits, path=evidence_lanes.PATH_ADVISE
             )
+            cue = _LAST_FILE_CUES.get()
+            if cue is not None and cue.ambiguous:
+                return self._file_choice_answer(cue, terms)
         else:
             hits, named_unresolved = self._with_seed(extra_hits, []), []
 
@@ -3185,6 +3256,23 @@ class AnswerEngine:
                     terms=list(intent.terms) if intent.document_query else None,
                     evidence_hits=seed,
                     task=task,
+                )
+            # 「○○ 현장 2026년 11월 기준 업무보고 정리해」 는 기간 요약이 아니라 **특정 파일**의
+            # 내용 정리다(B-113). 기간 스캔은 업로드(변환) 시각으로 자르므로 기준월 보고서가
+            # 최근 N일 밖에 올라왔으면 조용히 빠진다. 단서로 파일이 정해지면 답변 경로로
+            # 그 파일 본문을 연다(업로드 날짜로 거르지 않는다). 모호하면 고르지 않고 되묻는다.
+            cue = self._file_cues(q, ctx)
+            if cue.ambiguous:
+                return self._file_choice_answer(cue, intent.terms)
+            if cue.selected:
+                logger.info("summary -> 지목 파일 답변 경로 ws=%s files=%d", ctx.workspace, len(cue.names))
+                return self.answer(
+                    question,
+                    ctx,
+                    terms=intent.terms,
+                    task=task,
+                    extra_hits=seed,
+                    lane_path=evidence_lanes.PATH_SUMMARIZE,
                 )
             return self.summarize(
                 ctx,
@@ -3462,12 +3550,29 @@ class AnswerEngine:
         finder = getattr(self._store, "named_attachment_hits", None)
         if finder is None:
             return plan, NamedAttachments()
+        targets = None
         if not plan.named:
-            implied = evidence_lanes.implied_files(
-                question, getattr(lanes, "attachments", ()) or (), terms
-            )
-            if not implied:
+            # 질문·파일명에 공통인 단서(식별어·문서 종류·기준월)로 먼저 지목한다(B-113). 모호하면
+            # 고르지 않는다. 본문은 지목한 **정체성**(workspace, channel_id, file_id)으로만 연다 —
+            # 이름으로 다시 찾으면 같은 이름의 다른 채널·다른 파일이 함께 열린다.
+            cue = self._file_cues(question, ctx)
+            _LAST_FILE_CUES.set(cue)
+            if cue.ambiguous:
                 return plan, NamedAttachments()
+            if cue.selected:
+                implied, targets = cue.names, cue.keys
+            else:
+                # 단서가 모자라면 예전 규칙(이름 줄기 전체가 질문에 있음, 운영 사례 B).
+                implied = evidence_lanes.implied_files(
+                    question, getattr(lanes, "attachments", ()) or (), terms
+                )
+                if not implied:
+                    return plan, NamedAttachments()
+                stem = _stem_identities(implied, getattr(lanes, "attachments", ()) or ())
+                if stem.ambiguous:
+                    _LAST_FILE_CUES.set(stem)
+                    return plan, NamedAttachments()
+                targets = stem.keys or None
             plan = replace(
                 plan,
                 named=implied,
@@ -3475,6 +3580,8 @@ class AnswerEngine:
                 priority=evidence_lanes.PRIORITY_ATTACHMENT,
             )
         options = {"per_document": max(4, self._per_document_hits * 2)}
+        if targets is not None:
+            options["targets"] = targets
         if plan.digest:
             options["include_opening"] = True
         try:
@@ -3483,6 +3590,36 @@ class AnswerEngine:
             # 지목 파일을 못 열어도 일반 검색 근거로는 답한다.
             logger.warning("지목 파일 본문을 열지 못했습니다", exc_info=True)
             return plan, NamedAttachments()
+
+    def _file_cues(self, question: str, ctx):
+        """질문 단서로 볼 수 있는 첨부 중 하나를 지목하거나 모호함을 알린다(B-113).
+
+        후보는 저장소가 요청자의 현재 권한·최신 판으로 고른 첨부(`attachment_files`)뿐이다.
+        질문에 기간·문서 종류 단서가 없으면 목록을 읽지도 않는다. 실패는 지목 없음이다 —
+        일반 검색으로는 그대로 답한다.
+        """
+        lister = getattr(self._store, "attachment_files", None)
+        if lister is None or not file_cues.worth_trying(question):
+            return file_cues.CueMatch()
+        try:
+            return file_cues.match(question, lister(ctx))
+        except Exception:
+            logger.warning("파일 단서 판정 실패 — 일반 검색으로 답합니다", exc_info=True)
+            return file_cues.CueMatch()
+
+    @staticmethod
+    def _file_choice_answer(cue, terms=None) -> Answer:
+        """질문에 맞는 파일이 여럿 — 고르지 않고 후보(이미 권한으로 거른 것)를 보여 되묻는다."""
+        return Answer(
+            file_cues.clarify_text(cue),
+            [],
+            None,
+            0.0,
+            0,
+            "clarify",
+            subject_terms=list(terms or []),
+            context_resolution=FILE_AMBIGUOUS_RESOLUTION,
+        )
 
     def _with_approved_guide(self, query: str, hits, ctx) -> list[SearchHit]:
         """승인 요약이 가리키는 원문 좌표를 **검색 후보에만** 더한다(B-56).
@@ -3803,6 +3940,7 @@ class AnswerEngine:
             # 요청 표현(「정리해·표로·설명해주세요」)은 찾을 대상이 아니다.
             query = focus_query(query)
         lane_started = time.perf_counter_ns()
+        _LAST_FILE_CUES.set(None)
         plan = evidence_lanes.plan_for(q, terms)
         hits = self._search(query, ctx)
         lanes = _LAST_LANES.get()
@@ -3823,6 +3961,18 @@ class AnswerEngine:
                 )
                 if hits:
                     query = retry
+        if plan.priority != evidence_lanes.PRIORITY_CHAT:
+            # 파일·수치 질문의 채팅 lane 에서 질문·요청 기록을 뺀다(B-113). 사람 채팅은 근거일
+            # 수 있지만 「무엇을 알려 달라」 는 문장은 그 무엇이 아니다. 대화를 묻는 질문
+            # (「누가 요청했지」)은 우선 lane 이 채팅이라 이 거름을 타지 않는다.
+            def _record(hit) -> bool:
+                return evidence_lanes.hit_kind(hit) == "chat" and (
+                    is_request_record(hit.line.text) or is_question_echo(query, hit.line.text)
+                )
+
+            hits = [h for h in hits if not _record(h)]
+            if lanes is not None:
+                lanes.without(_record)
         searched = len(hits)
         base_keys = {evidence_lanes.hit_key(h) for h in hits}
         hits = self._with_approved_guide(query, hits, ctx)
@@ -3836,13 +3986,32 @@ class AnswerEngine:
         guide_extra = max(0, len(hits) - searched)
         semantic_hits, semantic_stats = self._semantic_candidates(q, ctx)
         plan, named = self._named_lane(plan, query, ctx, question=q, lanes=lanes, terms=terms)
+        chosen = _LAST_FILE_CUES.get()
+        if chosen is not None and chosen.selected:
+            # 지목한 문서와 **이름만 같은** 다른 문서(다른 달·다른 채널)는 근거에서 뺀다. 모델은
+            # 이름으로 둘을 구분할 수 없어 다른 문서의 숫자를 지목 문서의 것으로 읽는다.
+            same_name = set(chosen.names)
+
+            def _twin(hit) -> bool:
+                return (
+                    evidence_lanes.hit_kind(hit) == "attachment"
+                    and evidence_lanes.file_name(hit) in same_name
+                    and _identity(hit.doc) not in chosen.keys
+                )
+
+            hits = [h for h in hits if not _twin(h)]
+            semantic_hits = tuple(h for h in semantic_hits if not _twin(h))
+            if lanes is not None:
+                lanes.without(_twin)
         # 방금 올린 첨부는 **검색 앞에** 둔다. 검색어가 파일 내용과 어긋나도
         # 빠지면 안 되는 근거다 — 사람은 그 파일을 보고 물었다(B-57 §4).
         # 검색을 끄지는 않는다. 「이 목록이 슬랙 어디 있나」 같은 질문은
         # 첨부만으로 답할 수 없다.
         hits = self._with_seed(seed, hits)
         if live:
-            hits = self._with_live(query, hits, ctx)
+            hits = self._with_live(
+                query, hits, ctx, facts_only=plan.priority != evidence_lanes.PRIORITY_CHAT
+            )
         # 근거 자리 수는 예전과 같다(검색 상한 + 길잡이가 더한 줄). 구조 구간은 그 위에 붙는다.
         arranged = evidence_lanes.arrange(
             q,
@@ -3858,10 +4027,15 @@ class AnswerEngine:
             query=query,
             path=path,
         )
+        cue = _LAST_FILE_CUES.get()
+        cue_stats = dict(getattr(cue, "stats", None) or {})
         evidence_lanes.note_lanes(_lane_stats(
-            lanes, named, {**arranged.stats, **semantic_stats}, started=lane_started
+            lanes, named, {**arranged.stats, **semantic_stats, **cue_stats}, started=lane_started
         ))
-        return arranged.hits, list(named.unresolved)
+        # 기준월 표기가 파일명과 본문에서 다르면 답 끝 `미확인 항목:` 에 밝힌다(B-113).
+        notes = list(getattr(cue, "notes", None) or ()) if cue is not None and cue.selected else []
+        return arranged.hits, [*named.unresolved, *notes]
+
 
     def _arrange_reopened(
         self, q: str, hits, *, terms=None, path: str = evidence_lanes.PATH_SCOPED, limit: int = 0
@@ -3934,6 +4108,9 @@ class AnswerEngine:
             hits, named_unresolved = self._collect_evidence(
                 q, ctx, terms=terms, seed=extra_hits, path=lane_path
             )
+            cue = _LAST_FILE_CUES.get()
+            if cue is not None and cue.ambiguous:
+                return self._file_choice_answer(cue, terms)
 
         if not hits and scoped:
             return Answer(

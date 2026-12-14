@@ -143,10 +143,13 @@ class ConversionPolicy:
         return self.state == STATE_DB
 
     def direct_conversion_allowed(self, filetype: str) -> bool:
-        """TYBot 이 이 형식을 직접 변환해도 되나. 위임 대상은 `off` 일 때만."""
-        if str(filetype or "").lower() not in DELEGATED_TYPES:
-            return True
-        return self.delegation == DELEGATION_OFF
+        """TYBot 이 이 형식을 직접 변환해도 되나. **HWP/HWPX 는 언제나 아니다.**
+
+        오너 결정(2026-12-14, B-113): HWP/HWPX 는 신규 수집·재수집·야간 재처리 어디서도
+        내려받거나 변환하지 않는다. 위임이 꺼져(`off`) 있어도 같다 — 문서 근거는 승인된 rhwp
+        앱이 올린 PDF 뿐이다. 위임 상태(`delegation`)는 rhwp 관계·표시용으로 그대로 남는다.
+        """
+        return str(filetype or "").lower() not in DELEGATED_TYPES
 
     def signature(self) -> tuple:
         return (

@@ -170,6 +170,19 @@ def _same_slack_file_link(old: str, new: str, file_id: str) -> bool:
     return identifies(old) and identifies(new)
 
 
+def _excluded_meta(metadata_path) -> bool:
+    """staging metadata 가 수집하지 않는 형식(HWP/HWPX)인가. 못 읽으면 거짓(예전 경로 그대로)."""
+    import json
+
+    from .files import collection_excluded
+
+    try:
+        meta = json.loads(Path(metadata_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    return collection_excluded(str(meta.get("filetype") or ""), str(meta.get("name") or ""))
+
+
 def write_docs(
     archive_root: Path | str,
     results,
@@ -207,6 +220,10 @@ def write_docs(
     for result in results:
         staged_meta = getattr(result, "metadata_path", None)
         if staged_meta is None:
+            continue
+        if getattr(result, "collection_excluded", False) or _excluded_meta(staged_meta):
+            # HWP/HWPX 는 첨부 정본을 만들지 않는다(B-113). 옛 HWP staging 이 다시 지나가도
+            # 같은 revision 경로를 다른 내용으로 쓰려다 충돌하지 않는다. 기존 정본은 그대로 둔다.
             continue
         doc = from_staged(
             Path(staged_meta).parent,

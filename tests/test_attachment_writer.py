@@ -33,13 +33,13 @@ class _Staged:
     body_lines: list[str] = field(default_factory=list)
 
 
-def _staged(tmp_path, file_id="F1", name="주간보고.hwpx", body="금액은 1,200만원", **meta):
+def _staged(tmp_path, file_id="F1", name="주간보고.docx", body="금액은 1,200만원", **meta):
     staged = tmp_path / "staging" / file_id
     staged.mkdir(parents=True, exist_ok=True)
     payload = {
         "slack_file_id": file_id,
         "name": name,
-        "filetype": "hwpx",
+        "filetype": "docx",
         "sha256": "abcdef1234567890",
         "conversion_state": "succeeded",
         "staged_at": "2026-09-23T10:00:00+00:00",
@@ -49,7 +49,7 @@ def _staged(tmp_path, file_id="F1", name="주간보고.hwpx", body="금액은 1,
     if body is not None:
         (staged / "extracted.md").write_text(f"# {name}\n\n{body}\n", encoding="utf-8")
 
-    reference = [f"[첨부:자동변환] {name} (hwpx, 1KB) · id:{file_id}"]
+    reference = [f"[첨부:자동변환] {name} (docx, 1KB) · id:{file_id}"]
     body_lines = [f"[첨부추출:{name}] {body}"] if body is not None else []
     return _Staged(
         metadata_path=staged / "metadata.json",
@@ -105,7 +105,7 @@ def test_raw_keeps_only_the_reference_once_separation_is_on(monkeypatch, tmp_pat
     assert lines == item.reference_lines
     assert not any("[첨부추출:" in line for line in lines)
     # 참조는 남아야 한다 — 없으면 파일이 있었다는 사실 자체가 사라진다.
-    assert "주간보고.hwpx" in lines[0]
+    assert "주간보고.docx" in lines[0]
     # 그리고 정본과 이을 좌표를 들고 있다.
     assert "id:F1" in lines[0]
 
@@ -182,7 +182,7 @@ def test_writing_the_same_revision_again_is_idempotent(tmp_path):
 def test_a_failed_placeholder_can_become_success_at_the_same_revision(tmp_path):
     """A transient failure must not permanently reserve the revision path."""
     identity = {
-        "converter_name": "hwpx:primary",
+        "converter_name": "docx:primary",
         "converter_version": "1",
         "converter_config": {"mode": "precise"},
     }
@@ -222,7 +222,7 @@ def test_a_failed_placeholder_can_become_success_at_the_same_revision(tmp_path):
 def test_a_failed_placeholder_accepts_a_new_link_for_the_same_slack_file(tmp_path):
     """Slack domain changes must not leave a recovered file permanently failed."""
     identity = {
-        "converter_name": "hwpx:primary",
+        "converter_name": "docx:primary",
         "converter_version": "1",
         "converter_config": {"mode": "precise"},
     }
@@ -272,7 +272,7 @@ def test_a_failed_placeholder_accepts_a_new_link_for_the_same_slack_file(tmp_pat
 )
 def test_a_failed_placeholder_rejects_a_link_to_another_source(tmp_path, permalink):
     identity = {
-        "converter_name": "hwpx:primary",
+        "converter_name": "docx:primary",
         "converter_version": "1",
         "converter_config": {"mode": "precise"},
     }
@@ -313,7 +313,7 @@ def test_a_failed_placeholder_rejects_a_link_to_another_source(tmp_path, permali
 def test_a_policy_blocked_document_cannot_be_upgraded_at_the_same_revision(tmp_path):
     """A technical retry must never overwrite a policy refusal."""
     identity = {
-        "converter_name": "hwpx:primary",
+        "converter_name": "docx:primary",
         "converter_version": "1",
         "converter_config": {"mode": "precise"},
     }
@@ -420,7 +420,7 @@ def test_the_same_attachment_is_not_counted_twice_during_the_overlap(tmp_path):
         text: str
 
     legacy = ad.legacy_index([
-        _RawDoc("C1", [_Line("[첨부추출:주간보고.hwpx] 금액은 1,200만원")])
+        _RawDoc("C1", [_Line("[첨부추출:주간보고.docx] 금액은 1,200만원")])
     ])
 
     assert ad.usable_evidence([doc], legacy) == []
@@ -553,3 +553,16 @@ def test_permalink_alias_never_hides_an_acl_change(tmp_path):
 
     assert written == []
     assert path.read_text(encoding="utf-8") == before
+
+
+def test_hwp_staging_never_becomes_a_canonical_document(tmp_path):
+    """HWP/HWPX 는 첨부 정본을 만들지 않는다(오너 결정 2026-12-14, B-113).
+
+    옛 HWP staging(원본·변환 상태가 남은 것)이 소급으로 다시 지나가도 같은 revision 경로에
+    다른 정본을 쓰려다 충돌하지 않는다 — 아예 쓰지 않는다. 연결용 메타데이터는 그대로 남는다.
+    """
+    for name in ("주간보고.hwp", "주간보고.hwpx"):
+        item = _staged(tmp_path, file_id=f"F{name[-1]}", name=name, filetype=name.rsplit(".", 1)[1])
+        assert _write(tmp_path, [item]) == []
+        assert item.metadata_path.exists()
+    assert not (tmp_path / "archive").exists() or not list((tmp_path / "archive").rglob("*.md"))

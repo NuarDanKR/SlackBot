@@ -954,7 +954,7 @@ class WorkspaceBot:
         if not callable(reader):
             return []
         try:
-            return list(
+            turns = list(
                 reader(
                     self.workspace,
                     str(event.get("channel") or ""),
@@ -966,6 +966,8 @@ class WorkspaceBot:
         except Exception as exc:
             log.warning("[%s] 채널 문맥 조회 실패: %s", self.workspace, exc)
             return []
+        # KST 오늘 문답만 이어받는다(B-113 단계 A).
+        return channel_context.today_turns(turns, str(event.get("text") or ""))
 
     def _channel_live_lines(self, ctx, event: dict, turns: list[dict]) -> list[str]:
         """채널 문맥의 둘째 층 — 최근 사람 메시지. 실시간 조회기를 **그대로** 쓴다.

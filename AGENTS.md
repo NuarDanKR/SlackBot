@@ -97,6 +97,13 @@ ruff check src tests scripts        # 0 errors
   근거 정책은 기존 둘(`requester_acl`·`vip_access`) 중 하나, Slack 연결은 `bot_connection` 정본뿐.
   실패하면 그 봇만 빠지고 `bot_profile_runtime` 에 고정 낱말이 남는다
 
+## HWP/HWPX 수집 제외 (2026-12-14 오너 결정 · B-113)
+
+- HWP/HWPX는 다운로드·직접 변환·첨부 정본 생성 대상에서 제외한다.
+- 사람이 쓴 원래 메시지와 PDF 연결용 파일 ID·이름·Slack 좌표는 보존할 수 있다.
+- 문서 본문은 승인된 rhwp 앱이 올린 PDF로 수집하며 기존 PII·ACL·최신 판 검사를 적용한다.
+- 기존 HWP 파일·정본을 삭제하거나 덮어쓰지 않는다. 정책이 off여도 직접 변환하지 않는다.
+
 ## Hermes 요약 런타임 폐지 (2026-12-10 · B-106 P0-1)
 
 - TYBot·VIPBot 요약은 공통 엔진 한 경로다 — profile `summary_engine=internal` 이 기본값이다.

@@ -1757,6 +1757,7 @@ class ArchiveStore:
         opening_lines: int = 6,
         include_opening: bool = False,
         digest_opening_lines: int = NAMED_DIGEST_OPENING_LINES,
+        targets: frozenset | None = None,
     ) -> NamedAttachments:
         """질문이 이름으로 지목한 첨부의 본문(B-111). **보이는 첨부만** 연다.
 
@@ -1770,6 +1771,9 @@ class ArchiveStore:
 
         「보고서.hwp」 처럼 HWP/HWPX 이름이면, 승인된 rhwp 앱이 올린 `보고서.pdf` 정본과의
         관계가 **확정된 경우에만** 그 PDF 를 고른다(`archive.rhwp_link`). 근거·출처는 PDF 다.
+
+        `targets` 를 주면 이름이 아니라 **정체성**(workspace, channel_id, file_id)으로 고른
+        문서만 연다(B-113 단서 지목). 같은 이름의 다른 채널·다른 파일은 열리지 않는다.
 
         `include_opening` 은 내용 정리·요약 요청이다(운영 사례 B) — 일치 줄과 함께 문서 첫머리
         `digest_opening_lines` 줄을 연다. 업무보고 본문 줄은 대개 질문 낱말을 하나도 갖지 않아,
@@ -1810,7 +1814,15 @@ class ArchiveStore:
             if not permitted(doc) or not doc.raw_lines:
                 continue
             title = doc.raw_lines[0].speaker
-            matched = [n for n in wanted if name_matches(n, title)]
+            if targets is not None:
+                identity = (
+                    str(doc.workspace or ""), str(doc.channel_id or ""), Path(doc.path).parent.name
+                )
+                if identity not in targets:
+                    continue
+                matched = [n for n in wanted if n == title] or [title]
+            else:
+                matched = [n for n in wanted if name_matches(n, title)]
             source = aliases.get(
                 (str(doc.workspace or ""), str(doc.channel_id or ""), Path(doc.path).parent.name),
                 "",
@@ -1848,6 +1860,40 @@ class ArchiveStore:
         out.unresolved = [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
         out.unresolved_codes = [code for _, code in codes]
         return out
+
+    def attachment_files(self, ctx: RequestContext, *, opening_lines: int = 12) -> list:
+        """요청자가 **지금 볼 수 있는** 첨부 파일 목록(최신 판·삭제·실패 판 거른 뒤, B-113).
+
+        `file_cues.match` 가 파일 이름 단서로 지목·되물음 후보를 고르는 입력이다. 권한 판정은
+        여기서 `named_attachment_hits` 와 같은 규칙(`_visible_channel_docs` → `iter_archive_docs`
+        → `_visible_predicate`)으로 한다 — 권한 밖 파일은 이름도 돌려주지 않는다(원칙 3).
+        본문은 기준월 확인용 첫머리 `opening_lines` 줄만 싣는다.
+        """
+        from ..file_cues import FileCandidate, uploaded_day
+        from . import attachment_reader
+
+        channel_docs = self._visible_channel_docs(ctx)
+        permitted = self._visible_predicate(ctx)
+        out = []
+        for doc in attachment_reader.iter_archive_docs(
+            self.root, channel_docs, cache=self._attachments
+        ):
+            if not permitted(doc) or not doc.raw_lines:
+                continue
+            first = doc.raw_lines[0]
+            out.append(
+                FileCandidate(
+                    name=str(first.speaker or ""),
+                    channel=str(doc.channel or ""),
+                    workspace=str(doc.workspace or ""),
+                    channel_id=str(doc.channel_id or ""),
+                    file_id=Path(doc.path).parent.name,
+                    uploaded=uploaded_day(str(first.message_ts or "")),
+                    opening=tuple(ln.text or "" for ln in doc.raw_lines[:opening_lines]),
+                )
+            )
+        return out
+
 
     def _stale_hits(self, query, tokens, docs, expected_counts) -> list[SearchHit]:
         """색인이 뒤처진 문서만 파일에서 찾아 보탠다.

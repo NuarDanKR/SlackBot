@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from . import attachment_reader, attachment_writer, channel_files, channel_membership, shadow_paths
 from .attachment_doc import revision_for
 from .file_inventory import preview
-from .files import AttachmentOrigin, attachment_storage, stage_attachments
+from .files import AttachmentOrigin, attachment_storage, collection_excluded, stage_attachments
 
 
 def _safe_path(root: Path, path: Path) -> Path:
@@ -207,6 +207,13 @@ def recover(client, repo, owner, cfg, file_ids: list[str], *, live_root: Path,
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             if meta.get("slack_file_id") != file_id or meta.get("origin_message_ts"):
                 raise ValueError("staging provenance does not match file-only recovery")
+            if collection_excluded(str(meta.get("filetype") or ""), str(meta.get("name") or "")):
+                # HWP/HWPX 는 복구 대상이 아니다(B-113) — 근거는 rhwp PDF 다. 실패가 아니라
+                # 일부러 받지 않은 것이므로 따로 센다. 기존 원본·정본은 건드리지 않는다.
+                item["status"] = "hwp-excluded"
+                receipt.update(item, updated_at=datetime.now(UTC).isoformat())
+                _receipt(receipt_path, receipt)
+                continue
             if reconvert:
                 from .file_reconversion import reconvert as reconvert_original
 

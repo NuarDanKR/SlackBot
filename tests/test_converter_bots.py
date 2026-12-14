@@ -124,9 +124,10 @@ def test_backfill_keeps_humans_and_strips_the_converter_message(monkeypatch):
 # --- TYBot 은 HWP 를 직접 변환하지 않는다 -------------------------------------
 
 
-def test_hwp_conversion_is_switched_off_only_while_an_app_is_named(monkeypatch):
-    assert convert_module.can_convert("hwp") is True
-    assert convert_module.can_convert("hwpx") is True
+def test_hwp_conversion_is_never_switched_on(monkeypatch):
+    """오너 결정(2026-12-14, B-113): 위임 앱이 없어도 HWP/HWPX 는 직접 변환하지 않는다."""
+    assert convert_module.can_convert("hwp") is False
+    assert convert_module.can_convert("hwpx") is False
     _enable(monkeypatch)
     assert convert_module.can_convert("hwp") is False
     assert convert_module.can_convert("HWPX") is False
@@ -169,7 +170,11 @@ def test_policy_unknown_hold_is_held_in_the_queue():
 
 def test_staged_hwp_is_held_not_converted_while_the_policy_is_unknown(monkeypatch, tmp_path):
     conversion_policy.set_override(conversion_policy.unknown("row_missing"))
-    monkeypatch.setattr(files, "download_bytes", lambda *a: b"HWP original bytes")
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("HWP must not be downloaded (B-113)")
+
+    monkeypatch.setattr(files, "download_bytes", must_not_download)
 
     def must_not_convert(*args):
         raise AssertionError("HWP must not be converted while delegation is unknown")
@@ -183,12 +188,18 @@ def test_staged_hwp_is_held_not_converted_while_the_policy_is_unknown(monkeypatc
     assert item.extracted is False
     assert any(line.startswith("[첨부:변환보류]") for line in item.lines)
     (attachment,) = attachment_review.scan(tmp_path / "archive")
-    assert attachment.object_path is not None and attachment.object_path.is_file()
+    # 원본도 받지 않는다(B-113) — 연결용 메타데이터만 남는다.
+    assert attachment.object_path is None
+    assert item.collection_excluded is True
 
 
 def test_staged_hwp_is_kept_as_an_original_and_marked_delegated(monkeypatch, tmp_path):
     _enable(monkeypatch)
-    monkeypatch.setattr(files, "download_bytes", lambda *a: b"HWP original bytes")
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("HWP must not be downloaded (B-113)")
+
+    monkeypatch.setattr(files, "download_bytes", must_not_download)
 
     def must_not_convert(*args):
         raise AssertionError("delegated HWP must not reach the converter")
@@ -206,18 +217,19 @@ def test_staged_hwp_is_kept_as_an_original_and_marked_delegated(monkeypatch, tmp
     assert attachment.delegated is True
     assert attachment.conversion_failed is False
     assert attachment_review.status_label(attachment) == attachment_review.DELEGATED_LABEL
-    assert attachment.object_path is not None and attachment.object_path.is_file()
+    assert attachment.object_path is None  # 원본을 받지 않는다(B-113)
 
 
-def test_a_download_failure_before_conversion_is_still_reported(tmp_path, monkeypatch):
-    """위임 코드는 다운로드 뒤에 정해진다. 그 전에 실패하면 평소 실패로 남아야 한다."""
+def test_hwp_is_linked_without_any_download_attempt(tmp_path, monkeypatch):
+    """HWP 는 내려받지 않는다(B-113) — 토큰이 없어도 「처리실패」 가 아니라 위임 참조 줄이다."""
     _enable(monkeypatch)
     storage = files.attachment_storage(tmp_path / "archive", "tyit", "C0TEST")
     (item,) = files.stage_attachments(
         [{"id": "F9", "name": "주간보고.hwp", "filetype": "hwp", "size": 18}],
-        None, storage,  # 토큰 없음 — 다운로드 실패
+        None, storage,  # 토큰 없음 — 내려받을 일이 없다
     )
-    assert any(line.startswith("[첨부:처리실패]") for line in item.lines)
+    assert any(line.startswith("[첨부:변환앱위임]") for line in item.lines)
+    assert item.collection_excluded is True
 
 
 def test_question_hwp_asks_for_the_converted_pdf(monkeypatch):
