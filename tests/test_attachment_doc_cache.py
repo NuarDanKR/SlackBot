@@ -15,10 +15,14 @@
 from __future__ import annotations
 
 import gc
+import json
 import os
+import subprocess
+import sys
 import threading
 import time
 import tracemalloc
+from pathlib import Path
 
 import pytest
 from test_archive_memory_growth import _attachment, _channel
@@ -427,7 +431,7 @@ def test_the_gate_is_released_when_building_raises(tmp_path):
 # --- 5. 되풀이해도 평탄하다 --------------------------------------------------
 
 
-def _run_searches(store, rounds: int) -> list[int]:
+def _measure_searches(store, rounds: int, *, inject_growth=False) -> list[int]:
     """라운드마다의 할당 고점. 반환값은 바이트 목록."""
     from tybot import search_index
 
@@ -447,12 +451,48 @@ def _run_searches(store, rounds: int) -> list[int]:
             names = {d.channel for d in store.visible_docs(CTX) if d.channel}
             where = frozenset(sorted(names)[:1])
             store.search(f"합성 {i}", CTX, limit=30, channels=where)
+            # Negative control: a growing per-search allocation must still fail.
+            growth = bytearray((i + 1) * 1024 * 1024) if inject_growth else None
             _, high = tracemalloc.get_traced_memory()
             peaks.append(high - before)
+            del growth
         assert search_index.tokens_of("합성")
     finally:
         tracemalloc.stop()
     return peaks
+
+
+def _run_searches(root, rounds: int, *, max_bytes=None, inject_growth=False) -> dict:
+    """Measure in a clean process: tracemalloc/reset_peak are process-global.
+
+    Background allocations and lazy imports from earlier tests can otherwise
+    appear as a search spike even after subtracting each round's baseline.
+    Keep the exact search workload and growth threshold, and propagate failures.
+    """
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from test_attachment_doc_cache import _probe_main; _probe_main()"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(Path(__file__).resolve().parent)],
+        input=json.dumps({"root": str(root), "rounds": rounds, "max_bytes": max_bytes,
+                          "inject_growth": inject_growth}),
+        text=True, capture_output=True, check=True, timeout=1800,
+    )
+    report = json.loads(result.stdout)
+    assert report["pid"] != os.getpid()
+    return report
+
+
+def _probe_main():
+    request = json.load(sys.stdin)
+    store = ArchiveStore(Path(request["root"]))
+    store._attachments = attachment_reader.DocCache(max_bytes=request["max_bytes"])
+    peaks = _measure_searches(
+        store, request["rounds"], inject_growth=request["inject_growth"]
+    )
+    print(json.dumps({"peaks": peaks, "held_bytes": store._attachments.held_bytes,
+                      "evictions": store._attachments.stats.evictions, "pid": os.getpid()}))
 
 
 def _assert_flat(peaks: list[int]) -> None:
@@ -468,7 +508,7 @@ def test_forty_two_searches_stay_flat(tmp_path):
     for i in range(20):
         _attachment(tmp_path, i, body_lines=300)
 
-    peaks = _run_searches(ArchiveStore(tmp_path), 42)
+    peaks = _run_searches(tmp_path, 42)["peaks"]
 
     assert len(peaks) == 42
     _assert_flat(peaks)
@@ -486,19 +526,25 @@ def test_forty_two_searches_stay_flat_while_the_cache_thrashes(tmp_path):
     for i in range(20):
         _attachment(tmp_path, i, body_lines=300)
 
-    store = ArchiveStore(tmp_path)
     working_set = sum(
         p.stat().st_size for p in attachment_reader.source_files(tmp_path)
     )
     cap = working_set // 4
-    store._attachments = attachment_reader.DocCache(max_bytes=cap)
+    report = _run_searches(tmp_path, 42, max_bytes=cap)
+    peaks = report["peaks"]
 
-    peaks = _run_searches(store, 42)
-
-    assert store._attachments.held_bytes <= cap
+    assert report["held_bytes"] <= cap
     # 상한이 실제로 걸렸나 — 안 걸렸으면 축출이 한 번도 안 돈 것이다.
-    assert store._attachments.held_bytes < working_set
+    assert report["held_bytes"] < working_set
+    assert report["evictions"] > 0
     _assert_flat(peaks)
+
+
+def test_isolated_measurement_still_rejects_growing_search_allocations(tmp_path):
+    _channel(tmp_path, 0, days=1, lines=4)
+    report = _run_searches(tmp_path, 8, inject_growth=True)
+    with pytest.raises(AssertionError):
+        _assert_flat(report["peaks"])
 
 
 @pytest.mark.skipif(
@@ -518,8 +564,7 @@ def test_full_scale_eighty_six_megabytes_stays_flat(tmp_path):
     for i in range(200):
         _attachment(tmp_path, i, channel=i % 7, body_lines=2000)
 
-    store = ArchiveStore(tmp_path)
-    peaks = _run_searches(store, 42)
+    peaks = _run_searches(tmp_path, 42)["peaks"]
 
     _assert_flat(peaks)
     # 고치기 전에는 한 회가 195MB 였다. 상한을 켠 뒤에도 그 근처면 안 걸린 것이다.

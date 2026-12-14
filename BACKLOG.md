@@ -1701,6 +1701,13 @@ A 단독 집중시험: `test_attachment_cues`, `test_rhwp_bare_question`, `test_
 `test_converter_bots`, `test_conversion_policy`, `test_attachment_writer` — 184 passed,
 1 skipped. 전체시험은 커밋 hook에서 별도 검증한다. 운영 질문 검증은 배포 후 수행한다.
 
+배포 시험에서 `test_attachment_doc_cache::test_forty_two_searches_stay_flat`이 전체 pytest
+실행 중 메모리 고점 증가로 한 번 실패했다. 서버에서 같은 시험만 분리 실행하면 2건 모두
+통과했고, A의 답변 경로 변경은 이 시험의 직접 검색 경로에 들어가지 않는다. 다른 시험의
+할당이 섞였는지는 확정하지 못했다. `tracemalloc`과 고점 초기화가 프로세스 전역인 점을
+고려해 측정만 자식 프로세스로 격리했다. 기존 검색 42회·상한·증가 판정은 유지하고,
+캐시 축출과 고점 증가를 일부러 주입한 역검증도 확인한다. 제품 검색 코드는 변경하지 않았다.
+
 ## B-112
 ### 파일명을 몰라도 내용으로 찾기
 
