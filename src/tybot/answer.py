@@ -1911,18 +1911,13 @@ def _question_retry_query(question: str, terms) -> str:
 def expand_source_terms(query: str, *, question: str = "") -> str:
     """Add only reviewed, source-domain wording needed to find the same fact.
 
-    This is deliberately narrower than a general synonym generator. The
-    construction reports label a new site's start as ``착공예정``; users tend
-    to ask for it as "새로 개설되는 현장". Keeping the original wording and
-    adding the source label improves retrieval without changing the requested
-    scope or inventing a year.
+    Examples: "새로 개설" -> ``착공예정``, "못 받은 돈" -> ``미수금``.
+    Keep the original wording and add bounded retrieval hints without changing
+    the requested scope, factual values or the original user question.
     """
-    text = f"{query} {question}".replace(" ", "")
-    if "새로개설" not in text:
-        return query
-    if "착공예정" in query.replace(" ", ""):
-        return query
-    return f"{query} 착공예정".strip()
+    from .content_retrieval import expand_query
+
+    return expand_query(query, question=question)
 
 
 class AnswerEngine:

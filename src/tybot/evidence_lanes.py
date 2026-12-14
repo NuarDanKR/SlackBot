@@ -75,7 +75,7 @@ _WEAK_ATTACHMENT = re.compile(
 )
 #: 표를 통째로 원하는 요청.
 _WHOLE = re.compile(
-    r"전체|모두|전부|모든|다\s*보여|비교|순위|랭킹|top\s*\d*|표로|목록|리스트|일람",
+    r"전체|모두|전부|모든|다\s*보여|비교|순위|정렬|큰\s*순|랭킹|top\s*\d*|표로|목록|리스트|일람",
     re.IGNORECASE,
 )
 
@@ -356,6 +356,15 @@ def _table_positions(lines, start: int, end: int, matched: set[int], whole: bool
     if heading is not None:
         out.add(heading)
     rows = end - start + 1
+    # A metric-only question can match just the header ("못 받은 돈" ->
+    # "미수금"). Returning header + separator alone contains no answer.
+    # Open a bounded table window when no specific data row was matched.
+    header_end = start + int(start + 1 <= end and bool(_TABLE_SEP.match(lines[start + 1].text or "")))
+    if matched and all(pos <= header_end for pos in matched):
+        if rows <= WHOLE_TABLE_MAX_ROWS:
+            whole = True
+        else:
+            out.update(range(header_end + 1, min(end + 1, header_end + 1 + TABLE_NEIGHBORS)))
     if whole and rows <= WHOLE_TABLE_MAX_ROWS:
         out.update(range(start, end + 1))
         return sorted(out)
@@ -416,21 +425,32 @@ def expand_structure(hits: list[SearchHit], *, whole: bool) -> tuple[list[Search
         position = {ln.lineno: i for i, ln in enumerate(lines)}
         matched = [position[h.line.lineno] for h in local if h.line.lineno in position]
         wanted: set[int] = set(matched)
+        expansion_priority: dict[int, int] = {}
         cap = DOC_EXPAND_MAX_WHOLE if whole else DOC_EXPAND_MAX
         tables: dict[tuple[int, int], set[int]] = {}
-        for pos in matched:
+        for rank, pos in enumerate(matched):
             if _TABLE_ROW.match(lines[pos].text or ""):
                 tables.setdefault(_table_block(lines, pos), set()).add(pos)
             else:
-                wanted.update(_paragraph_positions(lines, pos, whole))
+                positions = _paragraph_positions(lines, pos, whole)
+                wanted.update(positions)
+                for extra_pos in positions:
+                    expansion_priority.setdefault(extra_pos, rank)
         for (start, end), rows in tables.items():
-            wanted.update(_table_positions(lines, start, end, rows, whole))
+            positions = _table_positions(lines, start, end, rows, whole)
+            wanted.update(positions)
+            rank = min(matched.index(pos) for pos in rows)
+            for extra_pos in positions:
+                expansion_priority[extra_pos] = min(expansion_priority.get(extra_pos, rank), rank)
         score = max(h.score for h in local)
         existing = {h.line.lineno for h in local}
         extra = 0
         ordered: list[SearchHit] = []
         by_lineno = {h.line.lineno: h for h in local}
-        for pos in sorted(wanted):
+        # Allocate the bounded expansion to the best matching section first.
+        # Reading from the document beginning used to exhaust the budget on
+        # weak earlier tables before a strongly matching late table was opened.
+        for pos in sorted(wanted, key=lambda p: (expansion_priority.get(p, len(matched)), p)):
             line = lines[pos]
             if line.lineno in existing:
                 ordered.append(by_lineno[line.lineno])
@@ -444,6 +464,7 @@ def expand_structure(hits: list[SearchHit], *, whole: bool) -> tuple[list[Search
             added_chars += cost
         # 원래 순서에 없던 일치 줄(줄 목록에서 못 찾은 것)은 뒤에 그대로 둔다.
         missing = [h for h in local if h.line.lineno not in position]
+        ordered.sort(key=lambda hit: hit.line.lineno)
         out.extend([*vision, *ordered, *missing])
     return out, added
 
@@ -594,15 +615,29 @@ FILENAME_ONLY_OPENING = 3
 
 
 def _body_scores(hits: list[SearchHit], query: str) -> dict:
-    """첨부 줄의 **본문만** 본 점수(파일 이름 제외). 전사 줄은 본문 그대로 센다."""
+    """파일 이름을 제외한 본문·절 제목·표 헤더 점수. 전사 줄은 본문 그대로 센다."""
     from . import search_index
 
     tokens = search_index.tokens_of(query)
     if not tokens:
         return {}
-    return {
+    scores = {
         _key(h): search_index.score_line(tokens, query, "", h.line.text or "") for h in hits
     }
+    # The store and the final lane ranking must use the same section context.
+    # Otherwise header-inherited hits are discarded as filename-only matches.
+    from .content_retrieval import scored_lines
+
+    groups: dict[str, list[SearchHit]] = {}
+    for hit in hits:
+        if is_attachment_doc(hit.doc) and not is_vision(hit):
+            groups.setdefault(_doc_key(hit), []).append(hit)
+    for group in groups.values():
+        wanted = {h.line.lineno: _key(h) for h in group}
+        for line, score in scored_lines(group[0].doc, query, tokens):
+            if line.lineno in wanted:
+                scores[wanted[line.lineno]] = score
+    return scores
 
 
 def _drop_filename_only(hits: list[SearchHit], body: dict, rejected: Counter) -> list[SearchHit]:

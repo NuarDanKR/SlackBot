@@ -1907,14 +1907,20 @@ class ArchiveStore:
         자르면 같은 점수 줄 중 **어느 것이 근거가 되는지**가 조용히 달라진다.
         """
         from .. import search_index
+        from ..content_retrieval import scored_lines
+        from .attachment_reader import is_attachment_doc
 
         keep = max(limit, 1) * SCAN_KEEP_FACTOR
         hits: list[SearchHit] = []
         for doc in docs:
-            for line in doc.raw_lines:
-                score = search_index.score_line(
+            contextual = is_attachment_doc(doc)
+            rows = scored_lines(doc, query, tokens) if contextual else (
+                (line, 0) for line in doc.raw_lines
+            )
+            for line, content_score in rows:
+                score = max(content_score, search_index.score_line(
                     tokens, query, line.speaker, line.text
-                )
+                ))
                 if not score:
                     continue
                 hits.append(SearchHit(doc=doc, line=line, score=score))
