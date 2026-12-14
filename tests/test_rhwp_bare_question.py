@@ -7,7 +7,7 @@
 
 수정 전에는 파일 이름만 질문 낱말에 맞은 본문 줄이 `filename_only_match` 로 첫머리 세 줄만 남아,
 모델은 제목만 받았다(`test_without_the_stem_rule_the_report_body_was_dropped` 가 그 재현이다).
-복구 경로(소급 연결·targeted backfill)는 `test_rhwp_legacy_recovery.py`.
+복구 경로(소급 연결·targeted backfill)는 `test_rhwp_converter_flow.py`.
 """
 
 from __future__ import annotations
@@ -123,6 +123,19 @@ def test_the_question_names_no_file_and_still_plans_attachment_first():
     plan = evidence_lanes.plan_for(QUESTION)
     assert plan.named == () and plan.priority == evidence_lanes.PRIORITY_ATTACHMENT
     assert plan.digest is True
+
+
+def test_planner_terms_cannot_invent_an_implied_file(monkeypatch):
+    """지목은 사용자 문장에 있어야 한다. 모델 검색어는 파일을 새로 지목하지 못한다."""
+
+    hit = object()
+    monkeypatch.setattr(evidence_lanes, "hit_kind", lambda _hit: "attachment")
+    monkeypatch.setattr(evidence_lanes, "file_name", lambda _hit: "합성장상.pdf")
+
+    assert evidence_lanes.implied_files("업무보고를 정리해", [hit], ["합성장상"]) == ()
+    assert evidence_lanes.implied_files("합성장상 업무보고를 정리해", [hit], []) == (
+        "합성장상.pdf",
+    )
 
 
 @pytest.mark.parametrize("config", lane_eval.CONFIGS)

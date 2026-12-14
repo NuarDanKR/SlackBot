@@ -1708,6 +1708,7 @@ tableExpandedLines, attachmentRejectedByReason, 단계별 elapsedMs, 최종 모�
 - *성능:* `archive/attachment_inventory.py` — 보이는 채널 디렉터리만 mtime 으로 확인(2초 미만 변경은 기억 안 함), 「색인에 있다」 만 60초 기억. 합성 3,000장 warm 11.6s→0.6s, DB 질의 경로 3,030→31, 결과 동일. 캐시는 ACL 을 대신하지 않는다(매 요청 visible 범위로 다시 거름).
 - *관측·콘솔:* `laneStats` 에 path·reopen·attachmentIndexUnknown·attachmentInventoryFiles·namedUnresolvedByReason(=ByCode)·namedRhwpAliasDocs. 화면 계약 `docs/web-console-handoff.md` WC-31(코드표 확정).
 - *평가:* 합성 19사례 × TYBot·VIPBot — 정답 줄 선택률 1.0, latestRevisionRate 1.0, unresolvedReasonAccuracy 1.0, forbiddenLeaks 0, 경로별 advise·summarize·scoped·followup 전부 정답. 변이 21종(rhwp 11·lanes 10) 모두 시험에 걸림.
+- *운영 사례 B(2026-12-14):* 「안산장상 현장의 11월 업무보고」처럼 확장자 없이 이름 줄기로 가리킨 질문도 현재 ACL로 거른 첨부 lane 안에서 같은 줄기의 PDF 정본을 최대 3개까지 지목한다. 정리·요약 요청이면 일치 줄뿐 아니라 문서 첫머리 24줄을 함께 열어 제목만 모델에 가던 결함을 막는다. 지목 승격은 **사용자의 실제 질문 문장**만 보고, 분해기(LLM)가 만든 검색어로 새 파일을 지목하지 못한다. 근거·출처는 rhwp PDF이고 HWP 원본은 근거가 아니다. 정상 수집·색인 누락 fallback·TYBot·VIPBot 및 패킷 평가 회귀로 고정했다.
 **남은 것:** 운영 Linux 에서 `searchAttachmentMs` 실측(완료 판정 조건), `reconcile_legacy` 콘솔 화면·Slack App ID 조회 실행기, 파일 목록 복구 경로 provenance, 콘솔 화면 WC-31, 「색인에 있다」 60초 기억의 재색인 사고 창.
 ## B-110
 ### VIPBot 관점 보고 — 본사 팀별 중요사항을 CEO·CFO·본부장 관점으로

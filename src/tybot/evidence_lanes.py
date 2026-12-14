@@ -149,14 +149,16 @@ def implied_files(question: str, hits, terms=None) -> tuple[str, ...]:
 
     `hits` 는 요청자의 현재 권한으로 이미 거른 후보(`SearchLanes.attachments`)다. 여기서
     새 문서를 열지 않는다 — 그 후보의 파일 칸 이름만 본다. 줄기(공백 제거·소문자·NFC)가
-    `IMPLIED_MIN_STEM` 자 이상이고 숫자만이 아니며 질문(공백 제거)에 통째로 들어 있을 때만
+    `IMPLIED_MIN_STEM` 자 이상이고 숫자만이 아니며 **사용자의 질문 문장**(공백 제거)에 통째로
+    들어 있을 때만
     지목이다. 그런 파일이 `IMPLIED_MAX_FILES` 를 넘으면 지목으로 보지 않는다(임의로 고르지
-    않는다). 결정적 규칙이다 — 모델에게 묻지 않는다.
+    않는다). `terms` 는 호출 호환용일 뿐 이 판정에는 쓰지 않는다. 분해기가 만든 검색어로
+    사용자가 말하지 않은 파일을 지목할 수 없게 하는 결정적 규칙이다.
     """
     import unicodedata
 
-    text = " ".join([str(question or ""), *[str(t) for t in terms or () if t]])
-    compact = unicodedata.normalize("NFC", _norm(text))
+    del terms
+    compact = unicodedata.normalize("NFC", _norm(question))
     if not compact:
         return ()
     found: dict[str, None] = {}
