@@ -29,6 +29,7 @@ from unittest.mock import Mock
 import pytest
 
 from tybot import answer as answer_module
+from tybot import audit as audit_module
 from tybot import channel_context, intent
 from tybot.access import RequestContext
 from tybot.answer import Answer, AnswerEngine, _live_candidates, begin_live_trail, end_live_memo
@@ -292,6 +293,103 @@ def test_only_the_last_24_hours_are_read(tmp_path):
     log = QALog(tmp_path, write_md=False)
     _write(log, question="오늘 질문")
     assert [t["question"] for t in log.context_for_channel(WS, CH)] == ["오늘 질문"]
+
+
+def test_channel_context_reads_only_a_bounded_jsonl_tail(tmp_path, monkeypatch):
+    """채널 질문마다 커지는 월간 QA 파일 전체를 메모리에 올리지 않는다."""
+
+    now = datetime.now(KST)
+    old = {
+        "ts": (now - timedelta(hours=25)).isoformat(),
+        "workspace": WS,
+        "channel_id": CH,
+        "question": "오래된 질문",
+        "intent_kind": "search",
+        "reason": "no_hits",
+    }
+    recent = {
+        **old,
+        "ts": now.isoformat(),
+        "question": "최근 질문",
+    }
+    path = tmp_path / f"qa-{now:%Y-%m}.jsonl"
+    old_line = json.dumps(old, ensure_ascii=False) + "\n"
+    path.write_text(old_line * 30_000 + json.dumps(recent, ensure_ascii=False) + "\n", encoding="utf-8")
+    total_size = path.stat().st_size
+
+    real_open = Path.open
+    bytes_read = 0
+
+    class _CountingReader:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.handle.close()
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def read(self, size=-1):
+            nonlocal bytes_read
+            data = self.handle.read(size)
+            bytes_read += len(data)
+            return data
+
+    def _open(candidate, *args, **kwargs):
+        handle = real_open(candidate, *args, **kwargs)
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if candidate == path and mode == "rb":
+            return _CountingReader(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", _open)
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda *_args, **_kwargs: pytest.fail("channel context loaded the whole QA file"),
+    )
+
+    turns = QALog(tmp_path, write_md=False).context_for_channel(WS, CH)
+
+    assert [turn["question"] for turn in turns] == ["최근 질문"]
+    assert bytes_read <= audit_module._REVERSE_JSONL_BLOCK_BYTES
+    assert bytes_read < total_size // 10
+
+
+def test_channel_context_tolerates_a_torn_tail_and_crosses_a_month_file(tmp_path):
+    """마지막 쓰기가 잘렸어도 앞의 정상 줄과 직전 월 파일을 계속 읽는다."""
+
+    now = datetime.now(KST)
+    row = {
+        "ts": now.isoformat(),
+        "workspace": WS,
+        "channel_id": CH,
+        "question": "월 경계 질문",
+        "intent_kind": "search",
+        "reason": "no_hits",
+    }
+    (tmp_path / "qa-9999-12.jsonl").write_bytes(b'{"torn":')
+    (tmp_path / "qa-9999-11.jsonl").write_text(
+        json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    turns = QALog(tmp_path, write_md=False).context_for_channel(WS, CH)
+
+    assert [turn["question"] for turn in turns] == ["월 경계 질문"]
+
+
+def test_reverse_jsonl_reader_keeps_utf8_split_across_tiny_blocks(tmp_path):
+    path = tmp_path / "qa-lines.jsonl"
+    path.write_text("첫째 줄\n둘째 한글 줄\n", encoding="utf-8")
+
+    assert list(audit_module._reverse_jsonl_lines(path, block_bytes=2)) == [
+        "둘째 한글 줄",
+        "첫째 줄",
+    ]
 
 
 # --- 필수 3: 다른 채널·workspace·DM 은 섞이지 않는다 -------------------------------

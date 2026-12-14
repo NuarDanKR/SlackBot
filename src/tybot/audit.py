@@ -58,6 +58,53 @@ LEGACY_ANSWER_CHARS = 600
 #: (`spill_path`). 잃는 것은 없고, 다음 락 잡는 사람이 합친다.
 APPEND_LOCK_TIMEOUT = 5.0
 
+# Channel-root context is consulted for almost every ordinary channel question.
+# Reading a whole monthly QA file there makes request memory and latency grow with
+# audit history, not with the bounded context we actually return. Read from the
+# append-only JSONL tail instead. A line itself is already bounded by ``MAX_TEXT``
+# fields, so the only unbounded buffer is one malformed/foreign oversized line.
+_REVERSE_JSONL_BLOCK_BYTES = 64 * 1024
+
+
+def _reverse_jsonl_lines(
+    path: Path, *, block_bytes: int = _REVERSE_JSONL_BLOCK_BYTES
+):
+    """Yield non-empty UTF-8 JSONL lines newest first without loading the file.
+
+    Splitting is done on bytes and decoding happens only after a complete line has
+    been assembled. This is safe when a UTF-8 character straddles two blocks. A
+    truncated final line is yielded too; the JSON parser above this iterator skips
+    it and can still reach the preceding valid records.
+    """
+
+    size = path.stat().st_size
+    if size <= 0:
+        return
+    chunk_size = max(1, int(block_bytes))
+    pending = b""
+    with path.open("rb") as handle:
+        position = size
+        while position > 0:
+            take = min(chunk_size, position)
+            position -= take
+            handle.seek(position)
+            pending = handle.read(take) + pending
+            parts = pending.split(b"\n")
+            pending = parts[0]
+            for raw in reversed(parts[1:]):
+                raw = raw.removesuffix(b"\r")
+                if raw.strip():
+                    try:
+                        yield raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        continue
+        if pending.strip():
+            pending = pending.removesuffix(b"\r")
+            try:
+                yield pending.decode("utf-8")
+            except UnicodeDecodeError:
+                return
+
 
 def append_lock(path: Path):
     """그 JSONL 의 덧붙이기 락. 경로는 **쓰는 쪽과 지우는 쪽이 같아야 한다.**"""
@@ -669,12 +716,25 @@ class QALog:
         cutoff = datetime.now(KST) - timedelta(minutes=max(1, minutes))
         rows: list[dict] = []
         try:
+            reached_cutoff = False
             for path in sorted(self.root.glob("qa-*.jsonl"), reverse=True)[:2]:
-                for line in path.read_text(encoding="utf-8").splitlines():
+                for line in _reverse_jsonl_lines(path):
                     try:
                         row = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    try:
+                        recorded = datetime.fromisoformat(str(row.get("ts") or ""))
+                        if recorded.tzinfo is None:
+                            recorded = recorded.replace(tzinfo=KST)
+                    except ValueError:
+                        continue
+                    # QA JSONL is append-only and timestamps are written in append
+                    # order. Walking newest-to-oldest means every earlier line —
+                    # and every older monthly file — is outside the context window.
+                    if recorded < cutoff:
+                        reached_cutoff = True
+                        break
                     if (
                         row.get("workspace") != workspace
                         or row.get("channel_id") != channel_id
@@ -683,19 +743,17 @@ class QALog:
                         continue
                     if own_only and row.get("user") != user:
                         continue
-                    try:
-                        recorded = datetime.fromisoformat(str(row.get("ts") or ""))
-                        if recorded.tzinfo is None:
-                            recorded = recorded.replace(tzinfo=KST)
-                    except ValueError:
-                        continue
-                    if recorded >= cutoff:
-                        rows.append(row)
+                    rows.append(row)
+                if reached_cutoff:
+                    break
         except OSError as exc:
             logger.warning("채널 문답 맥락 조회 실패: %s", exc)
             return []
         out: list[dict] = []
-        for row in pick_rows(rows, limit=limit):
+        # The tail reader collected newest-to-oldest. Restore append order before
+        # applying the existing stable timestamp sort; multiple records can share
+        # one timestamp in tests and in fast successive production writes.
+        for row in pick_rows(list(reversed(rows)), limit=limit):
             out.append(
                 {
                     "record_id": str(row.get("record_id") or ""),
