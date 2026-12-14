@@ -1894,6 +1894,54 @@ class ArchiveStore:
             )
         return out
 
+    def unready_files(self, ctx: RequestContext):
+        """보이는 채널에 **올라왔지만 아직 근거가 아닌** 첨부(변환 대기·실패·rhwp 대기, B-113).
+
+        `(후보, 사유 계산 함수)` 를 돌려준다. 후보는 staging 기록에서 고르고(권한은 보이는 채널
+        `(workspace, channel_id)` 로만), 붙은 메시지가 지워진 것은 뺀다. 사유는 기존 미확인 사유
+        규칙(`evidence_lanes.unresolved_named_codes`, rhwp 위임 포함)으로 계산한다 — 「자료 없음」
+        으로 말하지 않게 하는 표시용이며, 본문을 근거로 열지 않는다.
+        """
+        from .. import attachment_review
+        from ..evidence_lanes import UNRESOLVED_LABELS, unresolved_named_codes
+        from ..file_cues import FileCandidate, uploaded_day
+        from . import attachment_reader, rhwp_link
+
+        channel_docs = self._visible_channel_docs(ctx)
+        scopes = self._attachment_scopes(channel_docs)
+        removed = attachment_reader._removed_messages(channel_docs)
+        try:
+            staged = attachment_review.scan(self.root)
+        except Exception:  # noqa: BLE001 - 표시 한 줄이 답변을 막지 않는다
+            return [], lambda names: []
+        channels = {
+            (str(d.workspace or ""), str(d.channel_id or "")): str(d.channel or "")
+            for d in channel_docs
+        }
+        items = [
+            item for item in rhwp_link.visible(staged, scopes)
+            if not rhwp_link.is_removed(item, removed)
+            and str(getattr(item, "conversion_state", "") or "") != "succeeded"
+        ]
+        candidates = [
+            FileCandidate(
+                name=str(item.name or ""),
+                channel=channels.get((item.workspace, item.channel_id), ""),
+                workspace=str(item.workspace or ""),
+                channel_id=str(item.channel_id or ""),
+                file_id=str(item.file_id or ""),
+                uploaded=uploaded_day(str(item.message_ts or "")),
+            )
+            for item in items
+        ]
+
+        def reasons(names) -> list[tuple[str, str]]:
+            codes = unresolved_named_codes(
+                self.root, list(names), [], scopes, removed=removed, staged=staged
+            )
+            return [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
+
+        return candidates, reasons
 
     def _stale_hits(self, query, tokens, docs, expected_counts) -> list[SearchHit]:
         """색인이 뒤처진 문서만 파일에서 찾아 보탠다.

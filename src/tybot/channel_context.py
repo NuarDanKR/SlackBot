@@ -380,6 +380,63 @@ def _topic_match(turns: list[dict], topics) -> int:
     return hits[0] if len(hits) == 1 else 0
 
 
+#: 재탐색 문장에 흔한 낱말 — 주제가 아니다(「첨부파일 관련 내용 확인」).
+_RECHECK_NOISE = frozenset({
+    "첨부", "첨부파일", "파일", "문서", "자료", "내용", "관련", "해당", "표", "아래", "위",
+    "보고서", "pdf", "확인", "다시", "첨부자료", "첨부문서",
+})
+
+
+def _own_subject(task) -> bool:
+    """하위질문이 재탐색 낱말 말고 **자기 대상**(파일 이름·주제어)을 갖고 있나."""
+    return any(
+        str(t).strip() and str(t).strip().lower() not in _RECHECK_NOISE
+        for t in (getattr(task, "terms", None) or ())
+    )
+
+
+def recheck_tasks(tasks: list, turns: list[dict], text: str) -> tuple[list, int]:
+    """「첨부에 있을 텐데 확인해줘」 같은 **재탐색 요청**을 직전 업무 질문의 새 검색으로 바꾼다(B-113).
+
+    스레드·DM·채널 문맥 어디서나 같다. 대상은 가장 최근의 업무 문답(대답 못한 것 우선은
+    `resolve_tasks` 의 몫이고, 여기서는 사람이 방금 정정한 직전 문답)이고, 질문 문장은 그 문답의
+    **원래 사용자 질문**이다 — 대상·기준월·요구를 그대로 이어받고, 봇 답변 문장은 쓰지 않는다.
+    분해기가 이미 `retry_turn` 을 골랐으면 건드리지 않는다. 돌려주는 둘째 값은 바꾼 수.
+    """
+    from .intent import is_attachment_recheck
+
+    if not turns or not is_attachment_recheck(text):
+        return list(tasks), 0
+    if any(int(getattr(t, "retry_turn", 0) or 0) for t in tasks):
+        return list(tasks), 0
+    number = next(
+        (
+            n
+            for n in range(len(turns), 0, -1)
+            if str(turns[n - 1].get("question") or "").strip()
+            and str(turns[n - 1].get("intent_kind") or "search") in _ARCHIVE_KINDS
+        ),
+        0,
+    )
+    if not number:
+        return list(tasks), 0
+    out: list = []
+    changed = 0
+    for task in tasks:
+        if changed or (task.kind not in _ARCHIVE_KINDS and not task.asks_about_our_sources):
+            out.append(task)
+            continue
+        if not task.asks_about_our_sources and _own_subject(task):
+            # 분해기가 이미 대상(「가정산서.pdf 다시 확인해줘」)을 풀었다 — 그 질문을 존중한다.
+            out.append(task)
+            continue
+        # 재탐색 문장의 낱말(「첨부」「확인」)은 주제가 아니다 — 이전 문답의 주제어를 쓴다.
+        restored = _retry_intent(replace(task, terms=[]), turns[number - 1], number)
+        out.append(replace(restored, asks_about_our_sources=False))
+        changed += 1
+    return out, changed
+
+
 class ChannelPlan:
     """`resolve_tasks` 의 결과. `choices` 가 있으면 대상을 확정하지 못해 되물어야 한다."""
 
@@ -469,6 +526,7 @@ __all__ = [
     "outcome_of",
     "pick_rows",
     "planner_block",
+    "recheck_tasks",
     "resolve_tasks",
     "today_turns",
 ]

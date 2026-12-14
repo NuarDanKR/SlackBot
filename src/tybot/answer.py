@@ -4040,8 +4040,24 @@ class AnswerEngine:
         ))
         # 기준월 표기가 파일명과 본문에서 다르면 답 끝 `미확인 항목:` 에 밝힌다(B-113).
         notes = list(getattr(cue, "notes", None) or ()) if cue is not None and cue.selected else []
+        if cue is not None and not cue.selected and not cue.ambiguous and not named.hits:
+            # 근거로 쓸 정본이 없는데 같은 단서의 파일이 **올라와 있기는** 하다(변환 대기·실패·
+            # rhwp 대기). 「자료 없음」 이 아니라 그 파일과 상태를 밝힌다(B-113 · B-111 E).
+            notes += self._unready_file_notes(q, ctx)
         return arranged.hits, [*named.unresolved, *notes]
 
+    def _unready_file_notes(self, question: str, ctx) -> list[tuple[str, str]]:
+        """질문 단서에 맞는, 아직 근거가 아닌 첨부와 그 상태(변환 대기·실패·rhwp 대기)."""
+        lister = getattr(self._store, "unready_files", None)
+        if lister is None or not file_cues.worth_trying(question):
+            return []
+        try:
+            candidates, reasons = lister(ctx)
+            found = file_cues.match(question, candidates)
+            return list(reasons(found.names)) if found.selected else []
+        except Exception:
+            logger.warning("미수집·변환 대기 파일 확인 실패", exc_info=True)
+            return []
 
     def _arrange_reopened(
         self, q: str, hits, *, terms=None, path: str = evidence_lanes.PATH_SCOPED, limit: int = 0
