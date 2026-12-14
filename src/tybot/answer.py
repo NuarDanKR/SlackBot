@@ -1943,9 +1943,15 @@ class AnswerEngine:
         summary_engine: str = "specialist",
         summary_model: str = "",
         live_reader=None,
+        semantic_reader=None,
     ) -> None:
         self._store = store
         self._router = router
+        if semantic_reader is None and isinstance(router, Router) and isinstance(store, ArchiveStore):
+            from .semantic_retrieval import SemanticReader
+
+            semantic_reader = SemanticReader(store, router)
+        self._semantic_reader = semantic_reader
         # B-108 — `(ctx, limit) -> (채널 문서, 사람 발언 목록)`. 호출부가
         # `specialist_tools.live_channel_messages` 로 만든다(권한·봇 발언 제외는 거기서).
         self._live_reader = live_reader
@@ -2538,6 +2544,7 @@ class AnswerEngine:
         lane_plan = evidence_lanes.plan_for(question or "", terms)
         lane_query = focus_query(" ".join([str(question or ""), *[str(t) for t in terms or ()]]))
         lane_counts: Counter = Counter()
+        semantic_stats = {}
         scan_visible = scan_window = scan_used = scan_channels = scan_capped = 0
         scanned = bool(visible_docs)
         for doc in visible_docs:
@@ -2625,6 +2632,29 @@ class AnswerEngine:
                 specialist_parts.extend(v_parts)
                 summary_hits.extend(vision_hits)
                 total += v_total
+            # A topical period summary may use semantic coordinates too. A plain
+            # period scan, a scoped follow-up, and an explicit document set must
+            # never grow a new search scope here.
+            if terms and not wanted_docs:
+                semantic_hits, semantic_stats = self._semantic_candidates(
+                    question or " ".join(terms), ctx
+                )
+                seen = {evidence_lanes.hit_key(hit) for hit in summary_hits}
+                semantic_hits = [
+                    hit for hit in semantic_hits
+                    if evidence_lanes.hit_key(hit) not in seen
+                    and (not workspace_filter or hit.doc.workspace in workspace_filter)
+                    and (not cutoff or (hit.line.ts or "")[:10] >= cutoff)
+                ]
+                semantic_hits = self._arrange_reopened(
+                    question or "", semantic_hits, path=evidence_lanes.PATH_SUMMARIZE
+                )
+                s_blocks, s_citations, s_parts, s_total = _blocks_from_hits(semantic_hits, ctx)
+                blocks.extend(s_blocks)
+                citations.extend(s_citations)
+                specialist_parts.extend(s_parts)
+                summary_hits.extend(semantic_hits)
+                total += s_total
             live_hits = self._summary_live(
                 ctx, cutoff=cutoff, terms=terms, workspace_filter=workspace_filter
             )
@@ -2690,6 +2720,7 @@ class AnswerEngine:
             specialist_parts = [specialist_parts[i] for i in order]
             part_kinds = [part_kinds[i] for i in order]
         lane_stats = {
+            **semantic_stats,
             "path": evidence_lanes.PATH_SUMMARIZE,
             "reopen": int(scoped),
             "priority": lane_plan.priority,
@@ -3727,6 +3758,20 @@ class AnswerEngine:
             and (not cutoff or (hit.line.ts or "")[:10] >= cutoff)
         ][: pdf_vision_guide.MAX_PAGES]
 
+    def _semantic_candidates(self, question, ctx):
+        reader = getattr(self, "_semantic_reader", None)
+        if reader is None:
+            return (), {}
+        semantic = reader(question, ctx)
+        hits = tuple(h for h in semantic.hits if not is_question_echo(question, h.line.text))
+        stats = {} if semantic.state == "disabled" else {
+            "semanticCandidates": semantic.candidates,
+            "semanticReopened": len(hits),
+            "semanticMs": semantic.elapsed_ms,
+            "semanticState": semantic.state,
+        }
+        return hits, stats
+
     def _collect_evidence(
         self,
         q: str,
@@ -3789,6 +3834,7 @@ class AnswerEngine:
         hits = self._with_image_guide(query, hits, ctx)
         hits = self._with_pdf_vision_guide(query, hits, ctx)
         guide_extra = max(0, len(hits) - searched)
+        semantic_hits, semantic_stats = self._semantic_candidates(q, ctx)
         plan, named = self._named_lane(plan, query, ctx, question=q, lanes=lanes, terms=terms)
         # 방금 올린 첨부는 **검색 앞에** 둔다. 검색어가 파일 내용과 어긋나도
         # 빠지면 안 되는 근거다 — 사람은 그 파일을 보고 물었다(B-57 §4).
@@ -3806,12 +3852,15 @@ class AnswerEngine:
             seed=seed,
             lanes=lanes,
             named_hits=named.hits,
+            semantic_hits=semantic_hits,
             digest_keys=digest_keys,
             per_document=self._per_document_hits,
             query=query,
             path=path,
         )
-        evidence_lanes.note_lanes(_lane_stats(lanes, named, arranged.stats, started=lane_started))
+        evidence_lanes.note_lanes(_lane_stats(
+            lanes, named, {**arranged.stats, **semantic_stats}, started=lane_started
+        ))
         return arranged.hits, list(named.unresolved)
 
     def _arrange_reopened(

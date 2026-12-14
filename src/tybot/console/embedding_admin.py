@@ -455,6 +455,123 @@ def save_policy(req: PolicyChange, *, connect=None) -> Saved:
 # --- 현황 --------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class QueryPolicyChange:
+    workspace: str
+    expected_revision: int | None
+    enabled: bool
+    model_revision: str | None
+    transport: str
+    external_approved: bool
+    candidate_limit: int
+    max_query_chars: int
+    max_query_usd: float
+    reason: str
+    actor: str
+
+
+def query_policy(workspace: str, *, connect=None) -> dict:
+    try:
+        with (connect or _connect)() as conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT workspace, revision, allow_query, answer_enabled, model_revision,
+                          transport, query_external_transfer_approved, candidate_limit,
+                          max_query_chars, max_query_usd
+                     FROM search_embedding_query_policy WHERE workspace=%s""", (workspace,)
+            )
+            row = cur.fetchone()
+        if row is None:
+            return {"workspace": workspace, "revision": None, "enabled": False}
+        return {
+            "workspace": workspace, "revision": int(row["revision"]),
+            "enabled": bool(row["answer_enabled"]), "allowQuery": bool(row["allow_query"]),
+            "modelRevision": row["model_revision"], "transport": row["transport"],
+            "externalApproved": bool(row["query_external_transfer_approved"]),
+            "candidateLimit": int(row["candidate_limit"]),
+            "maxQueryChars": int(row["max_query_chars"]),
+            "maxQueryUsd": float(row["max_query_usd"]),
+        }
+    except Exception:  # noqa: BLE001 - DSN and database bodies must not escape
+        raise EmbeddingAdminError("policy_unavailable") from None
+
+
+def save_query_policy(req: QueryPolicyChange, *, connect=None) -> Saved:
+    """Production query opt-in, CAS and audit; never starts an index/model call."""
+    _check_actor_reason(req.actor, req.reason)
+    if not _WORKSPACE.fullmatch(req.workspace) or req.transport not in TRANSPORTS:
+        raise EmbeddingAdminError("policy_invalid")
+    if req.model_revision is not None and not _REVISION.fullmatch(req.model_revision):
+        raise EmbeddingAdminError("revision_invalid")
+    if type(req.enabled) is not bool or type(req.external_approved) is not bool:
+        raise EmbeddingAdminError("policy_invalid")
+    if (
+        type(req.candidate_limit) is not int or not 1 <= req.candidate_limit <= 100
+        or type(req.max_query_chars) is not int or not 1 <= req.max_query_chars <= 8000
+        or not math.isfinite(req.max_query_usd) or not 0 < req.max_query_usd <= 0.1
+        or (req.expected_revision is not None and (
+            type(req.expected_revision) is not int or req.expected_revision < 1
+        ))
+    ):
+        raise EmbeddingAdminError("query_limits_invalid")
+    try:
+        with (connect or _connect)() as conn, conn.cursor() as cur:
+            model = _model_row(cur, req.model_revision)
+            if req.enabled and (
+                model is None or model["state"] != "active"
+                or model["input_price_per_mtok"] is None
+                or PROVIDER_TRANSPORTS.get(model["provider"]) != req.transport
+                or (req.transport == "external" and (
+                    not req.external_approved or not model["external_approved"]
+                ))
+            ):
+                raise EmbeddingAdminError("activation_blocked")
+            values = (
+                req.enabled, req.enabled, req.model_revision, req.transport,
+                req.external_approved, req.candidate_limit, req.max_query_chars,
+                req.max_query_usd, req.reason, req.actor,
+            )
+            if req.expected_revision is None:
+                cur.execute(
+                    """INSERT INTO search_embedding_query_policy
+                       (workspace, allow_query, answer_enabled, model_revision, transport,
+                        query_external_transfer_approved, candidate_limit, max_query_chars,
+                        max_query_usd, reason, updated_by)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT (workspace) DO NOTHING RETURNING revision""",
+                    (req.workspace, *values),
+                )
+            else:
+                cur.execute(
+                    """UPDATE search_embedding_query_policy SET allow_query=%s,
+                       answer_enabled=%s, model_revision=%s, transport=%s,
+                       query_external_transfer_approved=%s, candidate_limit=%s,
+                       max_query_chars=%s, max_query_usd=%s, reason=%s, updated_by=%s,
+                       revision=revision+1, updated_at=now()
+                       WHERE workspace=%s AND revision=%s RETURNING revision""",
+                    (*values, req.workspace, req.expected_revision),
+                )
+            row = cur.fetchone()
+            if row is None:
+                raise EmbeddingAdminError("policy_conflict")
+            revision = int(row["revision"])
+    except EmbeddingAdminError:
+        raise
+    except Exception:  # noqa: BLE001 - DSN and database bodies must not escape
+        raise EmbeddingAdminError("policy_unavailable") from None
+    return Saved(
+        view={"workspace": req.workspace, "revision": revision, "enabled": req.enabled},
+        audit=_audit(req.actor, "embedding_query_policy_save", "embedding_query_policy",
+                     req.workspace, workspace=req.workspace, metadata={
+                         "reason": req.reason, "enabled": req.enabled,
+                         "revision": revision, "model_revision": req.model_revision,
+                         "candidate_limit": req.candidate_limit,
+                         "max_query_chars": req.max_query_chars,
+                         "max_query_usd": req.max_query_usd,
+                         "external_approved": req.external_approved,
+                     }),
+    )
+
+
 def _iso(value) -> str | None:
     return None if value is None else value.isoformat()
 

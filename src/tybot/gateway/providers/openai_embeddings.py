@@ -47,7 +47,9 @@ class OpenAIEmbeddingProvider:
                 import openai  # lazy
             except ImportError as exc:  # pragma: no cover - depends on the install
                 raise RuntimeError("openai SDK missing: pip install openai") from exc
-            self._client = openai.OpenAI(api_key=self._api_key)
+            # The gateway owns retry/budget decisions. SDK retries would turn
+            # one charged query into several network attempts after 429/5xx.
+            self._client = openai.OpenAI(api_key=self._api_key, max_retries=0)
         return self._client
 
     def embed(

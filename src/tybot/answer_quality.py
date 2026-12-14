@@ -174,6 +174,9 @@ class WeekRow:
 
     #: 주간 합계로 보는 lane 숫자(QA 기록 `lane_stats` 의 키).
     LANE_KEYS = (
+        "semanticCandidates",
+        "semanticReopened",
+        "semanticSelected",
         "attachmentCandidates",
         "chatCandidates",
         "attachmentSelected",

@@ -21,7 +21,7 @@ from .base import (
     ToolSpec,
     error_reason,
 )
-from .cost import CostGuard, current_workspace
+from .cost import CostGuard, CostLimitExceeded, current_workspace
 
 logger = logging.getLogger("tybot.gateway")
 
@@ -407,6 +407,42 @@ class Router:
     def spent_today_for(self, workspace: str) -> float:
         """이 워크스페이스의 당일 누적. 화면이 「누가 썼나」 를 말할 근거다."""
         return self._cost.spent_by_workspace().get(workspace.strip().lower(), 0.0)
+
+    def embed_search_query(self, text, *, binding, policy_revision, workspace, max_usd):
+        """One bounded query embedding charged to the existing shared ledger.
+
+        UTF-8 bytes are a conservative token envelope. Failures keep the envelope
+        charged because a transport error does not prove the provider did no work.
+        """
+        import math
+
+        from ..embedding_gateway import GatewayEmbedder
+        from ..embedding_index_job import EmbeddingFailure, EmbeddingInput
+        from .providers.openai_embeddings import build_embedding_providers
+
+        price = binding.input_price_per_mtok
+        if price is None or not math.isfinite(price) or price < 0:
+            raise EmbeddingFailure("embedding_request_invalid")
+        estimate = len(text.encode("utf-8")) * price / 1_000_000
+        if estimate > max_usd:
+            raise CostLimitExceeded("embedding_query_envelope_exceeded")
+        day = self._cost.reserve(estimate, workspace=workspace)
+        try:
+            embedder = GatewayEmbedder(
+                bindings=lambda revision: binding if revision == binding.revision else None,
+                providers=build_embedding_providers(),
+                timeout_seconds=3.0,
+            )
+            batch = embedder.embed(
+                (EmbeddingInput(0, hashlib.sha256(text.encode("utf-8")).hexdigest(), text),),
+                model_revision=binding.revision, policy_revision=policy_revision
+            )
+        except Exception:
+            self._cost.settle(estimate, estimate, workspace=workspace, day=day)
+            raise
+        actual = estimate if batch.cost_usd is None else batch.cost_usd
+        self._cost.settle(estimate, actual, workspace=workspace, day=day)
+        return batch
 
     def limit_for(self, workspace: str) -> float | None:
         """이 워크스페이스에 실제로 걸리는 상한. 없으면 `None`(전체 상한만)."""

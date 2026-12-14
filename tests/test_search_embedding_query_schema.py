@@ -123,7 +123,15 @@ def test_the_revision_counter_is_the_tables_own():
 def test_the_query_schema_does_not_touch_the_index_policy_table():
     body = sql()
     assert "search_embedding_workspace_policy" not in body
-    assert "ALTER TABLE" not in body
+    # Additive upgrades may extend the query table, never the index policy.
+    altered = re.findall(r"\bALTER\s+TABLE\s+(\w+)", body, re.IGNORECASE)
+    assert set(altered) <= {TABLE}
+
+
+def test_existing_shadow_approvals_do_not_enable_production_answers_on_upgrade():
+    body = sql()
+    assert "ADD COLUMN IF NOT EXISTS answer_enabled boolean NOT NULL DEFAULT false" in body
+    assert not re.search(r"UPDATE\s+search_embedding_query_policy", body, re.IGNORECASE)
 
 
 def test_the_approval_column_is_named_so_it_cannot_be_mistaken_for_the_index_one():

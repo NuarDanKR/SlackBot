@@ -679,6 +679,23 @@ def _pick(lane: list[SearchHit], slots: int, per_document: int) -> list[SearchHi
     return (first + rest)[:slots]
 
 
+def _semantic_mix(lexical, semantic):
+    """Keep the first three lexical matches, then admit one revalidated vector hit.
+
+    The source score and coordinates are untouched. Candidate admission is
+    bounded upstream; lexical fallback order is identical when vectors are empty.
+    """
+    left = list(lexical)
+    existing = {_key(hit) for hit in left}
+    semantic = [hit for hit in semantic if _key(hit) not in existing]
+    out = []
+    for hit in semantic:
+        out.extend(left[:3])
+        del left[:3]
+        out.append(hit)
+    return [*out, *left]
+
+
 def arrange(
     question: str,
     hits,
@@ -688,6 +705,7 @@ def arrange(
     seed=(),
     lanes=None,
     named_hits=(),
+    semantic_hits=(),
     digest_keys=frozenset(),
     per_document: int = 0,
     terms=None,
@@ -714,6 +732,13 @@ def arrange(
     limit = max(1, int(limit))
     seen: set = set()
     seed_keys = {_key(h) for h in seed or ()}
+    lexical_keys = {
+        _key(hit)
+        for source in (
+            hits or (), named_hits or (),
+            getattr(lanes, "attachments", ()) or (), getattr(lanes, "chat", ()) or (),
+        ) for hit in source
+    }
     pool: list[SearchHit] = []
     for source in (
         seed or (),
@@ -721,6 +746,7 @@ def arrange(
         hits or (),
         getattr(lanes, "attachments", ()) or (),
         getattr(lanes, "chat", ()) or (),
+        semantic_hits or (),
     ):
         for hit in source:
             key = _key(hit)
@@ -737,6 +763,8 @@ def arrange(
     }
     rejected: Counter = Counter()
     named_keys = {_key(h) for h in named_hits or ()}
+    semantic_keys = {_key(h) for h in semantic_hits or ()}
+    semantic_only_keys = semantic_keys - lexical_keys
     current: list[SearchHit] = []
     named: list[SearchHit] = []
     attachments: list[SearchHit] = []
@@ -776,7 +804,15 @@ def arrange(
         named = _grouped(named)
     else:
         body = _body_scores([*attachments, *named], query or question)
-        attachments = _ranked(_drop_filename_only(attachments, body, rejected), body)
+        # Revalidated semantic hits need not share words with the question.
+        # A lexical-only test here would silently discard the entire vector lane.
+        vectors = [h for h in attachments if _key(h) in semantic_only_keys]
+        lexical = [h for h in attachments if _key(h) not in semantic_only_keys]
+        protected = [h for h in lexical if _key(h) in semantic_keys]
+        lexical = [h for h in lexical if _key(h) not in semantic_keys]
+        attachments = _semantic_mix(
+            _ranked([*_drop_filename_only(lexical, body, rejected), *protected], body), vectors
+        )
         # 저장소가 이름으로 골라 연 줄(`named_hits` — 일치 줄과, 정리 요청이면 첫머리)은 덜지
         # 않는다. 그 문서를 보라는 것이 질문이고, 첫머리는 본문이 질문 낱말을 안 가져도
         # 내용을 정리할 수 있게 일부러 연 것이다. 그 밖의 줄(이름만 맞은 일반 후보)만 던다.
@@ -792,6 +828,11 @@ def arrange(
         # 파일 질문에서 업로드 안내 줄은 맨 뒤 — 파일명만 맞힌 줄이 본문 자리를 먹지 않게.
         chat.sort(key=is_file_notice)
     chat_pool = [*digest, *chat] if plan.priority != PRIORITY_CHAT else [*chat, *digest]
+    if semantic_keys and not reopen:
+        chat_pool = _semantic_mix(
+            [h for h in chat_pool if _key(h) not in semantic_only_keys],
+            [h for h in chat_pool if _key(h) in semantic_only_keys],
+        )
 
     named_pick = _pick(named, limit, per_document)
     remaining = max(0, limit - len(named_pick))
@@ -840,6 +881,7 @@ def arrange(
         "named": len(plan.named),
         # 확장자 없이 이름 줄기로 가리킨 파일 수(운영 사례 B). `named` 에 포함된다.
         "namedImplied": len(plan.named) if plan.implied else 0,
+        "semanticSelected": sum(1 for h in ordered if _key(h) in semantic_keys),
         "attachmentCandidates": len(attachments) + len(named),
         "chatCandidates": len(chat) + len(digest),
         "liveCandidates": len(live),

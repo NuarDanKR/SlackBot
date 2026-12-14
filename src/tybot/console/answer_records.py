@@ -204,6 +204,8 @@ _LANE_WORDS = frozenset(
         "summarize",
         "followup",
         "scoped",
+        # B-112 production semantic retrieval (metadata only).
+        "ok", "disabled", "limited", "unavailable", "empty",
     }
 )
 

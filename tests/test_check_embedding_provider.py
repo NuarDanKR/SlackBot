@@ -86,7 +86,8 @@ def sdk(monkeypatch):
     def install(outcome):
         module = types.ModuleType("openai")
 
-        def factory(api_key=None):
+        def factory(api_key=None, *, max_retries):
+            assert max_retries == 0
             keys.append(api_key)
             return Client(outcome, calls, api_key=api_key)
 

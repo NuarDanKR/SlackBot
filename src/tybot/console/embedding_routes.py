@@ -88,6 +88,20 @@ class PolicyBody(BaseModel):
     reason: str = Field(min_length=1, max_length=admin.MAX_REASON_CHARS)
 
 
+class QueryPolicyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expectedRevision: int | None = Field(default=None, ge=1)
+    enabled: bool
+    modelRevision: str | None = Field(default=None, max_length=128)
+    transport: str
+    externalApproved: bool = False
+    candidateLimit: int = Field(default=40, ge=1, le=100)
+    maxQueryChars: int = Field(default=2000, ge=1, le=8000)
+    maxQueryUsd: float = Field(default=0.001, gt=0, le=0.1, allow_inf_nan=False)
+    reason: str = Field(min_length=1, max_length=admin.MAX_REASON_CHARS)
+
+
 def _policy(body: PolicyBody, *, workspace: str, actor: str) -> admin.PolicyChange:
     return admin.PolicyChange(
         workspace=workspace,
@@ -203,6 +217,33 @@ def build_router(
             saved = admin.save_policy(
                 _policy(body, workspace=workspace, actor=user.email), connect=connect
             )
+        except admin.EmbeddingAdminError as exc:
+            raise _refused(exc) from None
+        return {**saved.view, "audited": _record(saved)}
+
+    @router.get("/api/embedding/query-policy/{workspace}")
+    def get_query_policy(workspace: str, user: ConsoleUser = user_dependency):
+        require_admin(user)
+        workspace = _workspace(user, workspace)
+        try:
+            return admin.query_policy(workspace, connect=connect)
+        except admin.EmbeddingAdminError as exc:
+            raise _refused(exc) from None
+
+    @router.put("/api/embedding/query-policy/{workspace}")
+    def put_query_policy(workspace: str, body: QueryPolicyBody, request: Request,
+                         user: ConsoleUser = user_dependency):
+        require_admin(user)
+        check_write_request(request)
+        workspace = _workspace(user, workspace)
+        try:
+            saved = admin.save_query_policy(admin.QueryPolicyChange(
+                workspace=workspace, expected_revision=body.expectedRevision,
+                enabled=body.enabled, model_revision=body.modelRevision,
+                transport=body.transport, external_approved=body.externalApproved,
+                candidate_limit=body.candidateLimit, max_query_chars=body.maxQueryChars,
+                max_query_usd=body.maxQueryUsd, reason=body.reason.strip(), actor=user.email,
+            ), connect=connect)
         except admin.EmbeddingAdminError as exc:
             raise _refused(exc) from None
         return {**saved.view, "audited": _record(saved)}

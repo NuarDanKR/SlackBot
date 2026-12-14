@@ -224,11 +224,13 @@ def attachment_coordinates(doc_path: str) -> tuple[str, str] | None:
     return None
 
 
-def _by_file(doc: ArchiveDoc, root: Path) -> dict[str, list]:
+def _by_file(doc: ArchiveDoc, root: Path, paths: frozenset[str] | None = None) -> dict[str, list]:
     """병합 문서의 줄을 **원래 파일별로** 되돌린다."""
     grouped: dict[str, list] = {}
     for line in doc.raw_lines:
         rel = rel_path(line.source_path or doc.path, root)
+        if paths is not None and rel not in paths:
+            continue
         grouped.setdefault(rel, []).append(line)
     return grouped
 
@@ -246,7 +248,9 @@ class SourceEntry:
         return [span for span in self.spans if span.touches(start, end)]
 
 
-def _entries_of(doc: ArchiveDoc, root: Path) -> Iterator[SourceEntry]:
+def _entries_of(
+    doc: ArchiveDoc, root: Path, paths: frozenset[str] | None = None
+) -> Iterator[SourceEntry]:
     kind = doc_kind(doc)
     channel = channel_key(doc)
     workspace = str(doc.workspace or "").strip()
@@ -254,7 +258,7 @@ def _entries_of(doc: ArchiveDoc, root: Path) -> Iterator[SourceEntry]:
         # 좌표가 없으면 색인하지 않는다. 가까운 채널로 밀어 넣으면 그 채널
         # 사람들이 본 적 없는 자료가 그 채널 근거가 된다.
         return
-    for doc_path, lines in _by_file(doc, root).items():
+    for doc_path, lines in _by_file(doc, root, paths).items():
         text, spans = canonical_lines(doc, lines, kind=kind)
         if not text:
             continue
@@ -325,10 +329,13 @@ class VisibleSources:
     권한이 바뀐 뒤에도 옛 판정으로 열어 준다.
     """
 
-    def __init__(self, store: ArchiveStore, ctx) -> None:
+    def __init__(self, store: ArchiveStore, ctx, *, paths: frozenset[str] | None = None) -> None:
         self._store = store
         self._ctx = ctx
         self._root = Path(store.root)
+        # Production retrieval supplies candidate paths: canonicalize only the
+        # selected files, not every visible channel's entire history.
+        self._paths = paths
         self._channel_docs: list[ArchiveDoc] | None = None
         self._map: dict[tuple[str, str, str], VectorSource] | None = None
         self._channel_scope: frozenset[tuple[str, str]] = frozenset()
@@ -359,7 +366,9 @@ class VisibleSources:
                 # 무너져도 다른 하나가 남아야 한다.
                 log.warning("DM 원문이 본인 범위 밖에서 올라왔다 — 연결하지 않는다")
                 continue
-            for entry in _entries_of(doc, self._root):
+            if self._paths is not None and kind != DM:
+                scope.add((str(doc.workspace or ""), channel_key(doc)))
+            for entry in _entries_of(doc, self._root, self._paths):
                 source = entry.source
                 key = (source.workspace, source.channel_id, source.doc_path)
                 found[key] = source

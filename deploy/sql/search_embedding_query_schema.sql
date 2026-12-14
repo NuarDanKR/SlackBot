@@ -41,6 +41,16 @@ CREATE TABLE IF NOT EXISTS search_embedding_query_policy (
 
 COMMENT ON TABLE search_embedding_query_policy IS
     'Workspace question-embedding authorization. Separate from the index policy on purpose: off by default, external transfer needs this row and the model row. Stores no question text.';
+
+-- B-112: approval to run a shadow query does not enable production answers.
+ALTER TABLE search_embedding_query_policy
+    ADD COLUMN IF NOT EXISTS answer_enabled boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS candidate_limit integer NOT NULL DEFAULT 40
+        CHECK (candidate_limit BETWEEN 1 AND 100),
+    ADD COLUMN IF NOT EXISTS max_query_chars integer NOT NULL DEFAULT 2000
+        CHECK (max_query_chars BETWEEN 1 AND 8000),
+    ADD COLUMN IF NOT EXISTS max_query_usd numeric NOT NULL DEFAULT 0.001
+        CHECK (max_query_usd > 0 AND max_query_usd <= 0.1);
 COMMENT ON COLUMN search_embedding_query_policy.query_external_transfer_approved IS
     'Approval to send question text to an external provider. The index policy approval never stands in for this one.';
 

@@ -55,8 +55,9 @@ class Embeddings:
 
 
 class Client:
-    def __init__(self, outcome, api_key=None):
+    def __init__(self, outcome, api_key=None, max_retries=None):
         self.api_key = api_key
+        self.max_retries = max_retries
         self.embeddings = Embeddings(outcome)
 
 
@@ -68,8 +69,8 @@ def sdk(monkeypatch):
     def install(outcome):
         module = types.ModuleType("openai")
 
-        def factory(api_key=None):
-            holder["client"] = Client(outcome, api_key=api_key)
+        def factory(api_key=None, max_retries=None):
+            holder["client"] = Client(outcome, api_key=api_key, max_retries=max_retries)
             return holder["client"]
 
         module.OpenAI = factory
@@ -82,6 +83,13 @@ def sdk(monkeypatch):
 def provider() -> OpenAIEmbeddingProvider:
     # An explicit key keeps the secret store and the environment out of the test.
     return OpenAIEmbeddingProvider(api_key="test-key")
+
+
+def test_sdk_retries_are_disabled_so_one_gateway_call_is_one_attempt(sdk):
+    holder = sdk(Response([Row(0, [0.1, 0.2])], usage=Usage(2)))
+    provider().embed(MODEL, ["synthetic question"], timeout_seconds=3.0)
+    assert holder["client"].max_retries == 0
+    assert len(holder["client"].embeddings.calls) == 1
 
 
 def test_the_sdk_is_imported_inside_the_call_not_at_module_level():

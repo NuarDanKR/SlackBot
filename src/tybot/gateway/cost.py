@@ -94,7 +94,7 @@ class CostGuard:
         self._workspace_limits = workspace_limits
         # 호출마다 `(workspace, usd)` 를 받는 쪽(B-107 예산 원장). 실패해도 기록을 막지 않는다.
         self._on_record = on_record
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._state_path = Path(state_path) if state_path else None
         self._day = _dt.date.today()
         self._spent = 0.0
@@ -224,7 +224,32 @@ class CostGuard:
                     " (전체 한도는 DAILY_COST_LIMIT_USD 환경변수)"
                 )
 
-    def record(self, usd: float, *, workspace: str | None = None) -> None:
+    def reserve(self, usd: float, *, workspace: str) -> _dt.date:
+        """Atomically charge a conservative envelope before an embedding call."""
+        import math
+
+        if not math.isfinite(usd) or usd < 0:
+            raise ValueError("invalid_cost_reservation")
+        with self._lock:
+            self.check(usd, workspace=workspace)
+            self.record(usd, workspace=workspace, notify=False)
+            return self._day
+
+    def settle(self, reserved: float, actual: float, *, workspace: str, day: _dt.date) -> None:
+        """Settle a reservation; notify the append-only DB ledger exactly once."""
+        import math
+
+        if not math.isfinite(actual) or actual < 0:
+            raise ValueError("invalid_settlement")
+        with self._lock:
+            self._rollover()
+            # A request spanning midnight must not refund yesterday's envelope
+            # from today's otherwise empty counter.
+            delta = actual - reserved if day == self._day else actual
+            self.record(delta, workspace=workspace, notify=False)
+        self._notify(workspace, actual)
+
+    def record(self, usd: float, *, workspace: str | None = None, notify: bool = True) -> None:
         workspace = current_workspace() if workspace is None else workspace.strip().lower()
         with self._lock:
             self._rollover()
@@ -234,6 +259,10 @@ class CostGuard:
                     self._by_workspace.get(workspace, 0.0) + usd
                 )
             self._persist()
+        if notify:
+            self._notify(workspace, usd)
+
+    def _notify(self, workspace: str, usd: float) -> None:
         if self._on_record is not None:
             try:
                 self._on_record(workspace, usd)
