@@ -50,6 +50,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import file_freshness as _file_freshness
 from .attachment_doc import (
     BLOCKED,
     CONVERTED,
@@ -599,6 +600,9 @@ REJECT_NOT_CONVERTED = "not_converted"
 REJECT_EMPTY_BODY = "empty_body"
 REJECT_LEGACY_DUPLICATE = "legacy_duplicate"
 REJECT_MESSAGE_DELETED = "message_deleted"
+#: 파일 탭 복구본(메시지 좌표 없음)의 최신성(B-113, `file_freshness`). 삭제·공유 철회, 확인 오래됨.
+REJECT_FILE_GONE = "file_unshared_or_deleted"
+REJECT_FILE_UNVERIFIED = "file_freshness_unverified"
 
 
 def iter_evidence(
@@ -656,7 +660,9 @@ def iter_evidence(
                 # 붙어 있던 메시지가 지워졌다. 원문 줄과 함께 근거에서 뺀다.
                 reason = REJECT_MESSAGE_DELETED
             else:
-                reason = ""
+                # 파일 탭에서 복구한 정본은 메시지 좌표가 없다 — 파일 ID 로 기록한 최신성
+                # (삭제·이 채널 공유 철회·확인 오래됨)으로 거른다(B-113). 영수증 없는 첨부는 무관.
+                reason = _file_freshness.gate(doc)
             if reason:
                 if rejected is not None:
                     rejected[reason] += 1

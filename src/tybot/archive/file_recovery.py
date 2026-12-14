@@ -9,7 +9,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import attachment_reader, attachment_writer, channel_files, channel_membership, shadow_paths
+from . import (
+    attachment_reader,
+    attachment_writer,
+    channel_files,
+    channel_membership,
+    file_freshness,
+    file_tab,
+    shadow_paths,
+)
 from .attachment_doc import revision_for
 from .file_inventory import preview
 from .files import AttachmentOrigin, attachment_storage, collection_excluded, stage_attachments
@@ -55,28 +63,66 @@ def existing_records(roots: list[Path], workspace: str, channel_id: str,
     return sorted(found)
 
 
+def _file_info(client, file_id: str) -> dict:
+    try:
+        return client.files_info(file=file_id).get("file") or {}
+    except Exception as exc:
+        raise file_tab.SlackUnavailable("files.info failed") from exc
+
+
 def _shared_file(client, channel_id: str, file_id: str, excluded_users: set[str]) -> dict:
-    raw = client.files_info(file=file_id).get("file") or {}
+    raw, _proof = _checked_file(client, channel_id, file_id, excluded_users)
+    return raw
+
+
+def _checked_file(client, channel_id: str, file_id: str, excluded_users: set[str], *,
+                  allow_converter: bool = False) -> tuple[dict, file_tab.ConverterProof | None]:
+    """지금 이 채널에 공유된 사람 업로드 파일, 또는 (허용 시) 승인된 변환 앱의 PDF.
+
+    변환 앱 PDF 는 사람 업로드로 위장하지 않는다 — 증거(`ConverterProof`)를 함께 돌려주고,
+    staging 은 `converter_app_id`·공유 메시지 좌표로 남는다(메시지 수집과 같은 provenance).
+    """
+    raw = _file_info(client, file_id)
     shared = set(raw.get("channels") or []) | set(raw.get("groups") or [])
     for visibility in ("public", "private"):
         shared.update((raw.get("shares") or {}).get(visibility) or {})
     if raw.get("id") != file_id or channel_id not in shared:
-        raise PermissionError("current file sharing could not be confirmed")
-    if (raw.get("user") in excluded_users or raw.get("bot_id")
-            or channel_files._generated_canvas(raw)):
-        raise PermissionError("bot-generated files cannot be recovered as evidence")
+        raise file_tab.refusal(file_tab.PERMISSION_UNCONFIRMED,
+                               "current file sharing could not be confirmed")
+    if channel_files._generated_canvas(raw):
+        raise file_tab.refusal(file_tab.EXCLUDED_CANVAS,
+                               "bot-generated files cannot be recovered as evidence")
     uploader = str(raw.get("user") or "")
-    if not re.fullmatch(r"[UW][A-Z0-9]+", uploader):
-        raise PermissionError("a verified human uploader is required")
-    user = client.users_info(user=uploader).get("user") or {}
-    if (user.get("id") != uploader or user.get("is_bot") is not False
-            or user.get("is_app_user") is True or uploader == "USLACKBOT"):
-        raise PermissionError("bot or unknown uploader cannot become evidence")
+    # 변환 앱 예외는 다른 앱의 PDF 만 — 우리 봇의 출력은 어떤 경우에도 받지 않는다.
+    converter_ok = (allow_converter and uploader not in excluded_users
+                    and file_tab.is_pdf(raw))
+    proof = None
+    if raw.get("bot_id") or uploader in excluded_users or uploader == "USLACKBOT":
+        if not converter_ok:
+            raise PermissionError("bot-generated files cannot be recovered as evidence")
+        proof = file_tab.verify_converter(client, channel_id, raw)
+    else:
+        if not re.fullmatch(r"[UW][A-Z0-9]+", uploader):
+            raise PermissionError("a verified human uploader is required")
+        try:
+            user = client.users_info(user=uploader).get("user") or {}
+        except Exception as exc:
+            raise file_tab.SlackUnavailable("users.info failed") from exc
+        if user.get("id") == uploader and (
+            user.get("is_bot") is True or user.get("is_app_user") is True
+        ):
+            if not converter_ok:
+                raise PermissionError(
+                    "bot or unknown uploader cannot become evidence (bot account)"
+                )
+            proof = file_tab.verify_converter(client, channel_id, raw)
+        elif user.get("id") != uploader or user.get("is_bot") is not False:
+            raise PermissionError("bot or unknown uploader cannot become evidence")
     link = urlsplit(str(raw.get("permalink") or ""))
     if (link.scheme != "https" or not (link.hostname or "").endswith(".slack.com")
             or file_id not in link.path.split("/")):
         raise ValueError("a Slack file permalink is required")
-    return raw
+    return raw, proof
 
 
 def _authorize(client, repo, owner, workspace: str, channel_id: str) -> dict:
@@ -130,11 +176,15 @@ def _metadata_path(root: Path, base: Path, file_id: str, receipt: dict) -> Path:
 
 def recover(client, repo, owner, cfg, file_ids: list[str], *, live_root: Path,
             channel_id: str, apply: bool, actor: str,
-            indexer=None, reconvert: bool = False) -> dict:
+            indexer=None, reconvert: bool = False, allow_converter: bool = False) -> dict:
     """Caller must hold the collector instance lock for the entire apply run.
 
     Existing unrelated artifacts are reported, not overwritten. A receipt written
     before staging permits resume after interruption without downloading again.
+
+    `allow_converter` 이면 승인된 rhwp 앱의 PDF 도 받는다(B-113) — 판정은 메시지 수집과 같다
+    (`file_tab.verify_converter`). 실패 항목에는 고정 사유 코드(`reason`)가 붙는다.
+    성공하면 파일 ID 기반 최신성 기록(`file_freshness`)을 남긴다.
     """
     if not file_ids or len(file_ids) > 100 or any(
         not re.fullmatch(r"F[A-Z0-9]+", value) for value in file_ids
@@ -157,7 +207,8 @@ def recover(client, repo, owner, cfg, file_ids: list[str], *, live_root: Path,
         results.append(item)
         try:
             info = _authorize(client, repo, owner, cfg.key, channel_id)
-            raw = _shared_file(client, channel_id, file_id, excluded)
+            raw, proof = _checked_file(client, channel_id, file_id, excluded,
+                                       allow_converter=allow_converter)
             receipt_path = _safe_path(live_root, base / "file-inventory" / f"{file_id}.json")
             receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.exists() else None
             if receipt is not None and any(receipt.get(k) != v for k, v in {
@@ -183,6 +234,9 @@ def recover(client, repo, owner, cfg, file_ids: list[str], *, live_root: Path,
                 "discovery": "slack-files-api", "permalink": raw["permalink"],
                 "observed_at": datetime.now(UTC).isoformat(), "actor": actor,
             }
+            if proof is not None:
+                # 변환 앱 PDF 의 provenance. staging 의 `origin_message_ts` 는 이 값이어야 한다.
+                receipt.update(converter_app_id=proof.app_id, share_ts=proof.share_ts)
             receipt.update(status="started")
             _receipt(receipt_path, receipt)
             meta_path = _metadata_path(live_root, base, file_id, receipt)
@@ -200,12 +254,14 @@ def recover(client, repo, owner, cfg, file_ids: list[str], *, live_root: Path,
                     origin=AttachmentOrigin(
                         workspace=cfg.key,
                         channel_id=channel_id,
-                        human_upload_confirmed=True,
+                        human_upload_confirmed=proof is None,
+                        converter_app_id=proof.app_id if proof else "",
+                        message_ts=proof.share_ts if proof else "",
                     ),
                     separate_attachments=True,
                 )
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("slack_file_id") != file_id or meta.get("origin_message_ts"):
+            if not _provenance_ok(meta, file_id, receipt):
                 raise ValueError("staging provenance does not match file-only recovery")
             if collection_excluded(str(meta.get("filetype") or ""), str(meta.get("name") or "")):
                 # HWP/HWPX 는 복구 대상이 아니다(B-113) — 근거는 rhwp PDF 다. 실패가 아니라
@@ -238,7 +294,8 @@ def recover(client, repo, owner, cfg, file_ids: list[str], *, live_root: Path,
                 info = _authorize(client, repo, owner, cfg.key, channel_id)
                 if str(info.get("name") or channel_id) != name:
                     raise PermissionError("channel name changed during recovery; replan required")
-                _shared_file(client, channel_id, file_id, excluded)
+                raw, _proof = _checked_file(client, channel_id, file_id, excluded,
+                                            allow_converter=allow_converter)
                 _safe_path(live_root, base / "archive" / "attachments" / file_id)
                 revision = revision_for(
                     sha256=str(meta.get("sha256") or ""),
@@ -261,17 +318,47 @@ def recover(client, repo, owner, cfg, file_ids: list[str], *, live_root: Path,
                 doc = attachment_reader.load_checked(path, live_root)
                 if doc is None:
                     raise ValueError("canonical document validation failed")
+                # 최신성 기록은 색인보다 먼저 — 색인된 순간부터 읽는 쪽이 이 기록을 본다.
+                file_freshness.write(
+                    base, file_id, channel_id, file_freshness.PRESENT,
+                    created=_created(raw), share_ts=file_freshness.unique_share_ts(raw, channel_id),
+                    source="file-recovery",
+                )
                 if indexer is None:
                     item["status"] = "published-index-pending"
                 else:
                     indexer([attachment_reader.as_archive_doc(doc, live_root)], live_root)
                     item["status"] = "recovered"
+            reason = file_tab.status_reason(item["status"])
+            if reason:
+                item["reason"] = reason
             receipt.update(item, updated_at=datetime.now(UTC).isoformat())
             _receipt(receipt_path, receipt)
         except Exception as exc:  # noqa: BLE001 - per-file failure, no sensitive SDK output
             item.update(status="failed", error=type(exc).__name__)
+            reason = file_tab.reason_of(exc)
+            if reason != file_tab.FAILED_OTHER:
+                # 고정 사유 코드(권한 확인 실패·Slack 장애·의도적 제외). 그 밖의 예외는 이름만 남긴다.
+                item["reason"] = reason
     return {"workspace": cfg.key, "channel_id": channel_id, "read_only": not apply,
             "results": results}
+
+
+def _created(raw: dict) -> int:
+    try:
+        return max(0, int(float(raw.get("created") or raw.get("timestamp") or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _provenance_ok(meta: dict, file_id: str, receipt: dict) -> bool:
+    """file-only staging 인가. 변환 앱 PDF 만 영수증의 공유 메시지 좌표를 가질 수 있다."""
+    if meta.get("slack_file_id") != file_id:
+        return False
+    origin_ts = str(meta.get("origin_message_ts") or "")
+    if not origin_ts:
+        return True
+    return bool(receipt.get("converter_app_id")) and origin_ts == str(receipt.get("share_ts") or "")
 
 
 def index_recovered(root: Path, workspace: str, channel_id: str,
@@ -297,7 +384,7 @@ def index_recovered(root: Path, workspace: str, channel_id: str,
                 raise ValueError("invalid recovery receipt")
             meta_path = _metadata_path(root, base, file_id, receipt)
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if (meta.get("slack_file_id") != file_id or meta.get("origin_message_ts")
+            if (not _provenance_ok(meta, file_id, receipt)
                     or meta.get("conversion_state") != "succeeded"
                     or not _original_verified(meta, base)):
                 raise ValueError("original is not verified")

@@ -2742,6 +2742,9 @@ class BackfillRequestBody(BaseModel):
     fromTs: str = ""
     toTs: str = ""
     dryRun: bool = True
+    # B-113: `messages`(메시지 기록 + 그 기간에 올라온 파일 탭 파일) · `channel_files`(메시지
+    # 없이 채널 파일 탭만 보는 명시적 파일 복구). 다른 값은 규칙이 422 로 막는다.
+    kind: str = "messages"
     reason: str = Field(min_length=1)
 
 
@@ -2820,6 +2823,7 @@ def post_archiver_backfill(
             from_ts=body.fromTs,
             to_ts=body.toTs,
             dry_run=body.dryRun,
+            kind=body.kind,
         )
     except supervisor_admin.AdminRefused as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2835,6 +2839,7 @@ def post_archiver_backfill(
         outcome="succeeded",
         metadata={
             "dryRun": body.dryRun,
+            "kind": body.kind,
             "fromTs": body.fromTs,
             "toTs": body.toTs,
             "reason": body.reason,

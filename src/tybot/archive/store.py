@@ -806,6 +806,25 @@ def _rhwp_aliases(root, scopes, removed) -> tuple[list | None, dict[tuple[str, s
     return staged, relations.source_names()
 
 
+#: 파일 탭 복구본의 최신성 확인이 오래돼 근거에서 뺀 파일의 표시(B-113, `file_freshness`).
+FRESHNESS_UNVERIFIED_LABEL = "공유 상태 확인 안 됨(콘솔 파일 복구로 다시 확인)"
+
+
+def _recovered_unverified(item) -> bool:
+    """staging 항목이 파일 탭 복구본이고 최신성이 「확인 안 됨」 인가."""
+    from . import file_freshness
+
+    meta_path = getattr(item, "meta_path", None)
+    if meta_path is None or Path(meta_path).parent.parent.name != "staging":
+        return False
+    base = Path(meta_path).parents[2]
+    file_id = str(getattr(item, "file_id", "") or "")
+    return (
+        file_freshness.is_recovered(base, file_id)
+        and file_freshness.verdict(base, file_id) == file_freshness.REJECT_UNVERIFIED
+    )
+
+
 class ArchiveStore:
     """v1/v2 원문 MD 파일을 논리 채널 단위로 합쳐 제공한다.
 
@@ -1918,11 +1937,23 @@ class ArchiveStore:
             (str(d.workspace or ""), str(d.channel_id or "")): str(d.channel or "")
             for d in channel_docs
         }
-        items = [
+        visible = [
             item for item in rhwp_link.visible(staged, scopes)
             if not rhwp_link.is_removed(item, removed)
-            and str(getattr(item, "conversion_state", "") or "") != "succeeded"
         ]
+        items = [
+            item for item in visible
+            if str(getattr(item, "conversion_state", "") or "") != "succeeded"
+        ]
+        # 파일 탭 복구본인데 최신성 확인이 오래된 것(B-113). 근거에서는 빠졌으니 「자료 없음」 이
+        # 아니라 「확인 안 됨」 으로 보인다. 삭제·공유 철회(`gone`)는 이름도 다시 꺼내지 않는다.
+        stale = [
+            item for item in visible
+            if str(getattr(item, "conversion_state", "") or "") == "succeeded"
+            and _recovered_unverified(item)
+        ]
+        stale_names = {str(item.name or "") for item in stale}
+        items.extend(stale)
         candidates = [
             FileCandidate(
                 name=str(item.name or ""),
@@ -1936,10 +1967,13 @@ class ArchiveStore:
         ]
 
         def reasons(names) -> list[tuple[str, str]]:
+            names = list(names)
+            out = [(name, FRESHNESS_UNVERIFIED_LABEL) for name in names if name in stale_names]
             codes = unresolved_named_codes(
-                self.root, list(names), [], scopes, removed=removed, staged=staged
+                self.root, [n for n in names if n not in stale_names], [], scopes,
+                removed=removed, staged=staged,
             )
-            return [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
+            return out + [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
 
         return candidates, reasons
 

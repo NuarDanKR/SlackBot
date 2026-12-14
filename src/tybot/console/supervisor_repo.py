@@ -132,6 +132,7 @@ class PostgresSupervisorRepo:
                 SELECT id, workspace, channel_id, from_ts, to_ts, dry_run, state,
                        requested_by, reason, found_count, written_count,
                        duplicate_count, refused_count, failed_count, error_code,
+                       kind, file_until_ts, file_limit, file_counts,
                        started_at, finished_at, created_at
                   FROM archive_backfill_job
                  WHERE workspace = %s
@@ -149,6 +150,7 @@ class PostgresSupervisorRepo:
                 SELECT id, workspace, channel_id, from_ts, to_ts, dry_run, state,
                        requested_by, reason, found_count, written_count,
                        duplicate_count, refused_count, failed_count, error_code,
+                       kind, file_until_ts, file_limit, file_counts,
                        started_at, finished_at, created_at
                   FROM archive_backfill_job
                  WHERE id = %s
@@ -169,16 +171,18 @@ class PostgresSupervisorRepo:
                 """
                 INSERT INTO archive_backfill_job
                        (workspace, channel_id, from_ts, to_ts, dry_run,
-                        state, requested_by, reason)
-                VALUES (%s, %s, %s, %s, %s, 'queued', %s, %s)
+                        state, requested_by, reason, kind, file_until_ts, file_limit)
+                VALUES (%s, %s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s)
              RETURNING id, workspace, channel_id, from_ts, to_ts, dry_run, state,
                        requested_by, reason, found_count, written_count,
                        duplicate_count, refused_count, failed_count, error_code,
+                       kind, file_until_ts, file_limit, file_counts,
                        started_at, finished_at, created_at
                 """,
                 (row["workspace"], row.get("channel_id", ""), row.get("from_ts", ""),
                  row.get("to_ts", ""), bool(row.get("dry_run", True)),
-                 row["requested_by"], row["reason"]),
+                 row["requested_by"], row["reason"], row.get("kind") or "messages",
+                 row.get("file_until_ts") or "", row.get("file_limit")),
             )
             return dict(cur.fetchone())
 
@@ -216,7 +220,8 @@ class PostgresSupervisorRepo:
                   FROM picked
                  WHERE job.id = picked.id
              RETURNING job.id, job.workspace, job.channel_id, job.from_ts,
-                       job.to_ts, job.dry_run, job.state
+                       job.to_ts, job.dry_run, job.state, job.kind,
+                       job.file_until_ts, job.file_limit
                 """,
                 (workspace,),
             )
@@ -226,18 +231,20 @@ class PostgresSupervisorRepo:
     def finish_backfill(self, job_id: int, workspace: str, *, state: str,
                         found: int = 0, written: int = 0, duplicate: int = 0,
                         refused: int = 0, failed: int = 0,
-                        error_code: str = "") -> None:
+                        error_code: str = "", file_counts: dict | None = None) -> None:
+        import json
+
         with self._cursor() as cur:
             cur.execute(
                 """
                 UPDATE archive_backfill_job
                    SET state = %s, found_count = %s, written_count = %s,
                        duplicate_count = %s, refused_count = %s, failed_count = %s,
-                       error_code = %s, finished_at = now()
+                       error_code = %s, file_counts = %s::jsonb, finished_at = now()
                  WHERE id = %s AND workspace = %s AND state = 'running'
                 """,
                 (state, found, written, duplicate, refused, failed, error_code,
-                 job_id, workspace),
+                 json.dumps(file_counts or {}, sort_keys=True), job_id, workspace),
             )
             if cur.rowcount != 1:
                 raise RuntimeError("backfill job changed while running")
