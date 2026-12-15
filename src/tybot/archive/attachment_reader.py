@@ -50,6 +50,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import file_freshness as _file_freshness
 from .attachment_doc import (
     BLOCKED,
     CONVERTED,
@@ -599,6 +600,9 @@ REJECT_NOT_CONVERTED = "not_converted"
 REJECT_EMPTY_BODY = "empty_body"
 REJECT_LEGACY_DUPLICATE = "legacy_duplicate"
 REJECT_MESSAGE_DELETED = "message_deleted"
+#: 파일 탭 복구본(메시지 좌표 없음)의 최신성(B-113, `file_freshness`). 삭제·공유 철회, 확인 오래됨.
+REJECT_FILE_GONE = "file_unshared_or_deleted"
+REJECT_FILE_UNVERIFIED = "file_freshness_unverified"
 
 
 def iter_evidence(
@@ -656,13 +660,47 @@ def iter_evidence(
                 # 붙어 있던 메시지가 지워졌다. 원문 줄과 함께 근거에서 뺀다.
                 reason = REJECT_MESSAGE_DELETED
             else:
-                reason = ""
+                # 파일 탭에서 복구한 정본은 메시지 좌표가 없다 — 파일 ID 로 기록한 최신성
+                # (삭제·이 채널 공유 철회·확인 오래됨)으로 거른다(B-113). 영수증 없는 첨부는 무관.
+                reason = _file_freshness.gate(doc)
             if reason:
                 if rejected is not None:
                     rejected[reason] += 1
                 continue
             if requested is not None and (
                 doc.source_path is None or doc.source_path.resolve() not in requested
+            ):
+                continue
+            yield doc
+
+
+def iter_partial(
+    root: Path | str, channel_docs, keys, *, cache: DocCache | None = None
+) -> Iterator[AttachmentDoc]:
+    """**최신 판이 부분 변환본**인 첨부 중 `keys`(workspace, channel_id, file_id)로 지목한 것(B-113).
+
+    일반 근거(`iter_evidence`)는 부분 변환본을 쓰지 않는다 — 안 읽힌 쪽의 내용을 「없다」 고
+    답하게 된다. 다만 사람이 **그 파일을 지목**했을 때는 읽힌 쪽만 근거로 쓰고 못 읽은 쪽을
+    밝히는 편이 「자료 없음」 보다 낫다. 그래서 지목한 정체성만, 같은 거름(최신 판·빈 본문·
+    붙은 메시지 삭제·파일 탭 복구본 최신성)을 지난 것만 돌려준다. 권한은 호출부가 본다.
+    """
+    wanted = {tuple(k) for k in keys or ()}
+    if not wanted:
+        return
+    removed = _removed_messages(channel_docs)
+    grouped: dict[tuple[str, ...], list[Path]] = {}
+    for path in source_files(root):
+        family = _family_key(path, root)
+        if family in wanted:
+            grouped.setdefault(family, []).append(path)
+    for siblings in grouped.values():
+        loaded = [doc for doc in (load_checked(p, root, cache=cache) for p in siblings) if doc]
+        for doc in current_by_file(loaded):
+            if (
+                doc.conversion_state != PARTIAL
+                or not doc.text.strip()
+                or (doc.workspace, doc.channel_id, doc.message_ts) in removed
+                or _file_freshness.gate(doc)
             ):
                 continue
             yield doc

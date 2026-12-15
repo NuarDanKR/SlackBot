@@ -118,6 +118,10 @@ def test_api_detail_passes_lane_numbers_and_path_words_but_drops_text(tmp_path):
             assert isinstance(value, int | str | dict), key
             if isinstance(value, str):
                 assert value in evidence_lanes.PATHS | {"attachment", "chat", "balanced"}
+            if key == evidence_lanes.FILE_TRACE:
+                # 파일 추적(B-113 3-3)만 목록이다 — 파일 ID·고정 코드뿐.
+                assert set(value) == {"candidates", "input", "sources", "excluded", "unverified"}
+                continue
             if isinstance(value, dict):
                 assert all(isinstance(n, int) for n in value.values())
 

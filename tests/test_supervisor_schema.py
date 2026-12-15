@@ -224,6 +224,21 @@ def test_the_archiver_cannot_rewrite_cursor_or_job_identity(sql):
     assert job and "workspace" not in job.group(1) and "requested_by" not in job.group(1)
 
 
+def test_the_file_scope_is_set_by_people_and_counted_by_the_archiver(sql):
+    """B-113: 작업 종류·파일 탭 범위는 콘솔이 정하고, Archiver 는 집계(`file_counts`)만 쓴다."""
+    for column in ("kind", "file_until_ts", "file_limit", "file_counts"):
+        assert _column(sql, "archive_backfill_job", column), column
+        assert f"ADD COLUMN IF NOT EXISTS {column} " in sql, column  # 기존 표 업그레이드
+    kinds = _constraint(sql, "archive_backfill_job_kind")
+    assert set(re.findall(r"'(\w+)'", kinds)) == {"messages", "channel_files"}
+    assert "file_limit >= 0" in _constraint(sql, "archive_backfill_job_file_scope")
+    flat = re.sub(r"'\s*'", "", " ".join(sql.split()))
+    job = re.search(r"GRANT UPDATE \(([^)]*)\) ON TABLE archive_backfill_job", flat).group(1)
+    assert "file_counts" in job
+    for column in ("kind", "file_until_ts", "file_limit"):
+        assert column not in job, column
+
+
 def test_nobody_can_delete_the_records(sql):
     """작업 기록을 지우면 「그때 무엇을 돌렸나」 가 사라진다."""
     assert sql.count("REVOKE DELETE ON TABLE") >= 2

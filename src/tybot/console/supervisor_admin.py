@@ -178,7 +178,62 @@ def runtime_detail(
         "gatedModes": [],
         # 저장이 곧 적용이 아니다. 성공처럼 보이는 표시를 하지 않게 화면에 넘긴다.
         "runtimeEffect": RUNTIME_EFFECT,
+        "fileRecheck": _file_recheck_view(store, workspace),
     }
+
+
+def _file_recheck_view(store, workspace: str) -> dict:
+    """파일 탭 복구본 야간 재확인 정책·마지막 관측(B-113). 행·열이 없으면 기본값(켬·30일)."""
+    from ..archive.file_recheck_policy import from_row
+
+    reader = getattr(store, "file_recheck_policy", None)
+    row = None
+    if callable(reader):
+        try:
+            row = reader(workspace)
+        except Exception:  # noqa: BLE001 - 화면 한 칸이 전체 상세를 막지 않는다
+            row = None
+    policy = from_row(row)
+    return {
+        "enabled": policy.enabled,
+        "freshnessDays": policy.freshness_days,
+        "lastRunAt": (row or {}).get("file_recheck_at"),
+        "lastCode": str((row or {}).get("file_recheck_code") or ""),
+        "costNote": "파일 목록만 조회합니다(내려받기·LLM 없음).",
+    }
+
+
+def set_file_recheck(
+    workspace: str,
+    enabled: bool,
+    freshness_days: int,
+    actor: Actor,
+    repo: SupervisorRepo | None = None,
+    *,
+    audit_repo=None,
+) -> dict:
+    """파일 탭 복구본 야간 재확인 정책을 적는다(B-113). 기본은 켬·30일."""
+    from ..archive.file_recheck_policy import FRESHNESS_RANGE
+
+    low, high = FRESHNESS_RANGE
+    try:
+        days = int(freshness_days)
+    except (TypeError, ValueError) as exc:
+        raise AdminRefused("확인 주기(일)는 정수여야 합니다.") from exc
+    if not low <= days <= high:
+        raise AdminRefused(f"확인 주기(일)는 {low}~{high} 사이여야 합니다.")
+    store = repo or default_repo()
+    with store.transaction() as tx:
+        before = tx.file_recheck_policy(workspace) or {}
+        if tx.save_file_recheck(workspace, bool(enabled), days, actor.name) != 1:
+            raise AdminRefused("이 워크스페이스의 수집 상태 행이 없습니다. 수집 상태를 먼저 저장하세요.")
+        _audit(
+            audit_repo, actor, SUBJECT_DESIRED, workspace, "",
+            field="file_recheck",
+            old=f"{before.get('file_recheck_enabled', True)}/{before.get('file_freshness_days', 30)}",
+            new=f"{bool(enabled)}/{days}",
+        )
+    return runtime_detail(workspace, store)
 
 
 def set_desired_mode(
@@ -228,10 +283,16 @@ def _check_range(from_ts: str, to_ts: str) -> None:
         raise AdminRefused("끝 시각이 시작 시각보다 뒤여야 합니다.")
 
 
+#: 소급 작업 종류(B-113). `messages` 는 메시지 기록 + 그 기간에 올라온 파일 탭 파일,
+#: `channel_files` 는 메시지 없이 채널 파일 탭만 보는 명시적 파일 복구.
+JOB_KINDS = ("messages", "channel_files")
+
+
 def _same_scope(job: dict, workspace: str, channel_id: str,
-                from_ts: str, to_ts: str) -> bool:
+                from_ts: str, to_ts: str, kind: str = "messages") -> bool:
     return (
-        str(job["workspace"]) == workspace
+        str(job.get("kind") or "messages") == kind
+        and str(job["workspace"]) == workspace
         and str(job.get("channel_id") or "") == channel_id
         and str(job.get("from_ts") or "") == from_ts
         and str(job.get("to_ts") or "") == to_ts
@@ -247,9 +308,15 @@ def request_backfill(
     from_ts: str = "",
     to_ts: str = "",
     dry_run: bool = True,
+    kind: str = "messages",
     audit_repo=None,
 ) -> dict:
     """소급 수집을 **줄 세운다.** 여기서 Slack 을 읽지 않는다.
+
+    `kind` 가 `channel_files` 면 메시지 없이 채널 파일 탭만 본다(B-113). 기간을 주면 두 종류
+    모두 그 기간에 **올라온** 파일만 본다 — 짧은 기간 소급이 채널 전체 파일로 번지지 않는다.
+    실제 실행은 같은 범위 미리보기의 파일 탭 분량(`file_counts.selected`)과 그 미리보기가
+    시작한 시각(`file_until_ts`)을 넘지 않는다.
 
     실제 수집은 같은 범위의 dry-run 이 끝난 뒤에만 받는다. 세어 보지 않고 거는
     소급은 분량을 모른 채 rate limit 에 걸리고, 중간에 멈춘 것과 다 된 것을
@@ -260,6 +327,9 @@ def request_backfill(
     """
     store = repo or default_repo()
     channel = channel_id.strip()
+    kind = str(kind or "messages").strip()
+    if kind not in JOB_KINDS:
+        raise AdminRefused(f"알 수 없는 소급 종류입니다: {kind}")
     _check_range(from_ts.strip(), to_ts.strip())
     from_ts, to_ts = from_ts.strip(), to_ts.strip()
 
@@ -275,35 +345,76 @@ def request_backfill(
                 f"아직 끝나지 않은 소급 작업이 있습니다(#{open_jobs[0]['id']})."
                 " 끝난 뒤에 다시 거세요."
             )
+        file_scope: dict = {}
         if not dry_run:
             counted = [
                 job for job in recent
                 if bool(job["dry_run"])
                 and str(job["state"]) in {"succeeded", "partial"}
-                and _same_scope(job, workspace, channel, from_ts, to_ts)
+                and _same_scope(job, workspace, channel, from_ts, to_ts, kind)
             ]
             if not counted:
                 raise AdminRefused(
                     "같은 범위의 미리보기가 먼저 끝나야 합니다. 분량을 세지 않고 걸면"
                     " 중간에 멈춘 것과 다 된 것을 구분할 수 없습니다."
                 )
+            # 0건이어도 실행은 받는다 — 내려받지 않고 복구본 최신성(삭제·공유 철회)만 확인한다.
+            file_scope = _file_scope_from(counted[0], to_ts)
         job = tx.create_job({
             "workspace": workspace, "channel_id": channel,
-            "from_ts": from_ts, "to_ts": to_ts, "dry_run": dry_run,
+            "from_ts": from_ts, "to_ts": to_ts, "dry_run": dry_run, "kind": kind,
             "requested_by": actor.name, "reason": actor.reason,
+            **file_scope,
         })
         _audit(
             audit_repo, actor, SUBJECT_BACKFILL, workspace, channel,
-            field="backfill_dry_run" if dry_run else "backfill_run",
+            field=(
+                ("backfill_dry_run" if dry_run else "backfill_run")
+                if kind == "messages"
+                else ("channel_files_dry_run" if dry_run else "channel_files_run")
+            ),
             old="", new=f"{from_ts or '처음'}~{to_ts or '지금'}",
+        )
+    effect = "요청을 줄 세웠습니다. supervisor 가 집어가면 상태가 running 으로 바뀝니다."
+    if file_scope:
+        effect += (
+            f" 파일 탭은 미리보기가 센 범위만 받습니다(최대 {file_scope['file_limit']}건)."
         )
     return {
         "job": job,
         # 만든 것은 요청이다. 「수집됐다」 로 읽히지 않게 화면에 넘긴다.
-        "runtimeEffect": (
-            "요청을 줄 세웠습니다. supervisor 가 집어가면 상태가 running 으로 바뀝니다."
-        ),
+        "runtimeEffect": effect,
     }
+
+
+def _epoch(value) -> str:
+    if isinstance(value, datetime):
+        moment = value if value.tzinfo else value.replace(tzinfo=UTC)
+        return f"{moment.timestamp():.6f}"
+    return ""
+
+
+def _file_scope_from(preview: dict, to_ts: str) -> dict:
+    """실제 실행의 파일 탭 범위 — 미리보기가 센 것을 넘지 않는다(B-113).
+
+    - `file_until_ts`: 기간 끝이 없으면 미리보기가 시작한 시각. 그 뒤에 올라온 파일은 센 적이 없다
+    - `file_limit`: 미리보기가 고른 수(`file_counts.selected`). 파일 탭을 세지 않은 옛 미리보기는
+      0 — 메시지만 소급하고 파일 탭은 건드리지 않는다
+    """
+    counts = preview.get("file_counts") or {}
+    if isinstance(counts, str):
+        import json
+
+        try:
+            counts = json.loads(counts)
+        except ValueError:
+            counts = {}
+    try:
+        limit = max(0, int(counts.get("selected", 0))) if isinstance(counts, dict) else 0
+    except (TypeError, ValueError):
+        limit = 0
+    until = "" if to_ts else _epoch(preview.get("started_at") or preview.get("created_at"))
+    return {"file_until_ts": until, "file_limit": limit}
 
 
 def cancel_backfill(

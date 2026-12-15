@@ -57,4 +57,6 @@ def test_the_pilot_opens_and_records_the_lane_trail():
         encoding="utf-8"
     )
     assert "begin_lane_trail()" in source
-    assert source.count("lane_stats=lane_trail(),") == 2
+    # 답이 나간 기록은 최종 출처 파일 ID 를 `fileTrace.sources` 에 채운다(B-113 3-3).
+    assert source.count("lane_stats=lane_trail(),") == 1
+    assert source.count("lane_stats=with_file_sources(lane_trail(),") == 1

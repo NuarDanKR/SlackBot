@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
-from .archive import attachment_reader
+from .archive import attachment_reader, file_freshness
 from .archive.store import load_doc
 
 #: 하루의 경계는 한국 시간이다. 일자 MD 파일명도 KST 날짜다.
@@ -195,6 +195,9 @@ def collect_channel_days(root: Path | str, workspace: str, channel_id: str) -> l
             loaded.append(doc)
     for doc in attachment_reader.current_by_file(loaded):
         if not doc.usable or doc.source_path is None:
+            continue
+        if file_freshness.gate(doc):
+            # 파일 탭 복구본(rhwp PDF 포함)이 삭제·공유 철회됐거나 확인이 오래됐다(B-113).
             continue
         day = day_of_message_ts(doc.message_ts)
         if day is None:

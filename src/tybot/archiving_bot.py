@@ -783,6 +783,14 @@ def _backfill_loop(runner, stop: threading.Event, interval_seconds: int) -> None
                 continue
         except Exception:
             log.exception("[%s] backfill queue poll failed", runner.workspace)
+        try:
+            # 대기열이 비었을 때 — 파일 탭 복구본의 야간 재확인(B-113). 파일 목록만 읽고, 하루
+            # 한 번(KST 02시 뒤) 상한씩 이어 간다. 새 프로세스·타이머를 만들지 않는다.
+            recheck = getattr(runner, "recheck_files", None)
+            if recheck is not None:
+                recheck()
+        except Exception:
+            log.exception("[%s] file recheck failed", runner.workspace)
         stop.wait(interval_seconds)
 
 

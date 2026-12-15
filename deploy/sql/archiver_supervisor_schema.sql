@@ -53,9 +53,30 @@ CREATE TABLE IF NOT EXISTS archiver_workspace_runtime (
     -- 사람이 읽을 사유와 기계가 분류할 코드. **본문·토큰은 넣지 않는다.**
     error_code      text NOT NULL DEFAULT '',
     error_note      text NOT NULL DEFAULT '',
+    -- 파일 탭 복구본의 야간 재확인(B-113). 파일 목록만 읽는다 — 내려받기·LLM 없음, 그래서
+    -- 기본 켬. 사람이 콘솔에서 끈다. `file_freshness_days` 는 확인이 이보다 오래되면 QA 에
+    -- 「미확인」 으로 표시하는 기준이다(근거에서 빼지는 않는다 — 빼는 것은 확인된 삭제·철회뿐).
+    file_recheck_enabled boolean NOT NULL DEFAULT true,
+    file_freshness_days  integer NOT NULL DEFAULT 30,
+    -- 마지막 재확인 관측(Archiver 가 쓴다). 코드만, 본문 없음.
+    file_recheck_at      timestamptz,
+    file_recheck_code    text NOT NULL DEFAULT '',
     updated_at      timestamptz NOT NULL DEFAULT now(),
     updated_by      text NOT NULL DEFAULT ''
 );
+
+-- B-113: 기존 표에 열을 붙인다(최초 설치는 위 CREATE 가 만든다).
+ALTER TABLE archiver_workspace_runtime
+    ADD COLUMN IF NOT EXISTS file_recheck_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE archiver_workspace_runtime
+    ADD COLUMN IF NOT EXISTS file_freshness_days integer NOT NULL DEFAULT 30;
+ALTER TABLE archiver_workspace_runtime ADD COLUMN IF NOT EXISTS file_recheck_at timestamptz;
+ALTER TABLE archiver_workspace_runtime
+    ADD COLUMN IF NOT EXISTS file_recheck_code text NOT NULL DEFAULT '';
+ALTER TABLE archiver_workspace_runtime
+    DROP CONSTRAINT IF EXISTS archiver_runtime_file_freshness_days;
+ALTER TABLE archiver_workspace_runtime ADD CONSTRAINT archiver_runtime_file_freshness_days
+    CHECK (file_freshness_days BETWEEN 1 AND 365);
 
 -- `shadow` 를 desired_mode CHECK 에서 뺀다 — **남은 행이 0 일 때만**(B-99 2단계 D5).
 -- 남아 있으면 NOTICE 만 남기고 그대로 둔다. 콘솔에서 그 워크스페이스를 `live`(또는
@@ -155,6 +176,16 @@ CREATE TABLE IF NOT EXISTS archive_backfill_job (
     failed_count    integer NOT NULL DEFAULT 0,
     -- 본문·토큰 없는 코드만. 사람이 읽을 문장은 화면이 코드로 만든다.
     error_code    text NOT NULL DEFAULT '',
+    -- 작업 종류(B-113). messages = 메시지 기록 소급(+ 그 기간에 올라온 파일 탭 파일),
+    -- channel_files = 메시지 없이 채널 파일 탭만 보는 명시적 파일 복구.
+    kind          text NOT NULL DEFAULT 'messages',
+    -- 실제 실행의 파일 탭 범위 끝(Slack ts). 콘솔이 미리보기 작업에서 고정한다 — 미리보기
+    -- 뒤에 올라온 파일은 센 적이 없으므로 받지 않는다. 빈 값이면 to_ts 만.
+    file_until_ts text NOT NULL DEFAULT '',
+    -- 실제 실행이 복구 도구로 보낼 수 있는 파일 수(미리보기의 selected). NULL = 채널 상한만.
+    file_limit    integer,
+    -- 파일 탭 단계 집계(고정 키·정수, 사유 코드별 수). 본문·파일명 없음.
+    file_counts   jsonb NOT NULL DEFAULT '{}'::jsonb,
     started_at    timestamptz,
     finished_at   timestamptz,
     created_at    timestamptz NOT NULL DEFAULT now()
@@ -180,6 +211,23 @@ ALTER TABLE archive_backfill_job ADD CONSTRAINT archive_backfill_job_counts_nonn
     CHECK (
         found_count >= 0 AND written_count >= 0 AND duplicate_count >= 0
         AND refused_count >= 0 AND failed_count >= 0
+    );
+
+-- B-113 단계 B 보완: 기존 표에 열을 붙인다(최초 설치는 위 CREATE 가 만든다).
+ALTER TABLE archive_backfill_job ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'messages';
+ALTER TABLE archive_backfill_job ADD COLUMN IF NOT EXISTS file_until_ts text NOT NULL DEFAULT '';
+ALTER TABLE archive_backfill_job ADD COLUMN IF NOT EXISTS file_limit integer;
+ALTER TABLE archive_backfill_job ADD COLUMN IF NOT EXISTS file_counts jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+ALTER TABLE archive_backfill_job DROP CONSTRAINT IF EXISTS archive_backfill_job_kind;
+ALTER TABLE archive_backfill_job ADD CONSTRAINT archive_backfill_job_kind
+    CHECK (kind IN ('messages', 'channel_files'));
+
+ALTER TABLE archive_backfill_job DROP CONSTRAINT IF EXISTS archive_backfill_job_file_scope;
+ALTER TABLE archive_backfill_job ADD CONSTRAINT archive_backfill_job_file_scope
+    CHECK (
+        (file_limit IS NULL OR file_limit >= 0)
+        AND jsonb_typeof(file_counts) = 'object'
     );
 
 ALTER TABLE archive_backfill_job DROP CONSTRAINT IF EXISTS archive_backfill_job_request_nonempty;
@@ -214,8 +262,10 @@ BEGIN
         EXECUTE 'REVOKE UPDATE ON TABLE archiver_workspace_runtime,'
                 ' archive_channel_cursor, archive_backfill_job FROM tybot_archiver';
         EXECUTE 'GRANT SELECT ON TABLE archiver_workspace_runtime TO tybot_archiver';
+        -- 재확인 정책(file_recheck_enabled·file_freshness_days)은 사람이 정한다 — 읽기만.
         EXECUTE 'GRANT UPDATE (observed_state, heartbeat_at, last_event_at,'
-                ' last_write_at, error_code, error_note, updated_at, updated_by)'
+                ' last_write_at, error_code, error_note, updated_at, updated_by,'
+                ' file_recheck_at, file_recheck_code)'
                 ' ON TABLE archiver_workspace_runtime TO tybot_archiver';
         EXECUTE 'GRANT SELECT, INSERT ON TABLE archive_channel_cursor'
                 ' TO tybot_archiver';
@@ -223,8 +273,10 @@ BEGIN
                 ' retry_after, status, error_code, updated_at)'
                 ' ON TABLE archive_channel_cursor TO tybot_archiver';
         EXECUTE 'GRANT SELECT ON TABLE archive_backfill_job TO tybot_archiver';
+        -- kind·file_until_ts·file_limit 는 사람이 정한 범위라 **읽기만** 한다.
         EXECUTE 'GRANT UPDATE (state, found_count, written_count, duplicate_count,'
-                ' refused_count, failed_count, error_code, started_at, finished_at)'
+                ' refused_count, failed_count, error_code, file_counts,'
+                ' started_at, finished_at)'
                 ' ON TABLE archive_backfill_job TO tybot_archiver';
         EXECUTE 'REVOKE DELETE ON TABLE'
                 ' archiver_workspace_runtime, archive_channel_cursor,'

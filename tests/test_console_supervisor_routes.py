@@ -163,6 +163,21 @@ def test_a_preview_is_queued(client, repo):
     assert body["job"]["dry_run"] is True
 
 
+def test_a_channel_file_recovery_preview_is_its_own_kind(client, repo):
+    """B-113: 채널 전체 파일 복구는 메시지 소급과 다른 종류로 줄 선다. 모르는 종류는 422."""
+    headers = {**owner(client), **CSRF}
+
+    body = client.post(f"{BASE}/backfill", headers=headers, json={
+        "channelId": "C1", "kind": "channel_files", "reason": "파일 탭 복구",
+    }).json()
+    refused = client.post(f"{BASE}/backfill", headers=headers, json={
+        "channelId": "C2", "kind": "everything", "reason": "x",
+    })
+
+    assert body["job"]["kind"] == "channel_files" and body["job"]["dry_run"] is True
+    assert refused.status_code == 422
+
+
 def test_a_real_run_without_a_preview_is_refused_with_422(client, repo):
     headers = {**owner(client), **CSRF}
 

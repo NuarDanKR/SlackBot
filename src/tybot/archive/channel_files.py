@@ -82,6 +82,10 @@ class ChannelFileScan:
     candidates: list[dict] = field(default_factory=list)  # 미수집 파일의 raw 이벤트
     warnings: list[str] = field(default_factory=list)
     truncated: bool = False   # 페이지 상한에 걸려 끝까지 못 읽었다
+    # 범위 안에서 목록에 나온 **모든** 파일(수집된 것 포함) — 파일 ID → raw. 복구본 최신성
+    # 판정(`file_sweep`)이 「목록에 아직 있나」 를 이것으로 본다.
+    listed: dict = field(default_factory=dict)
+    out_of_range: int = 0     # 범위(`ts_from`~`ts_to`) 밖이라 센 적 없는 파일
 
     @property
     def missing(self) -> int:
@@ -112,10 +116,39 @@ def _generated_canvas(raw: dict) -> bool:
     return is_generated_canvas(title, str(raw.get("id") or ""))
 
 
-def scan(client, channel_id: str, storage: AttachmentStorage) -> ChannelFileScan:
+def created_of(raw: dict) -> float:
+    """파일이 올라온 시각(epoch 초). 모르면 0."""
+    try:
+        return float(raw.get("created") or raw.get("timestamp") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def in_range(raw: dict, ts_from: str = "", ts_to: str = "") -> bool:
+    """파일이 기간(올린 시각 기준, 양끝 포함) 안인가. 기간이 없으면 참.
+
+    올린 시각을 모르는 파일은 기간이 있으면 **밖**으로 본다 — 짧은 기간 소급이 모르는 파일까지
+    받으면 그게 곧 조용한 확대다.
+    """
+    if not ts_from and not ts_to:
+        return True
+    created = created_of(raw)
+    if created <= 0:
+        return False
+    if ts_from and created < float(ts_from):
+        return False
+    return not (ts_to and created > float(ts_to))
+
+
+def scan(client, channel_id: str, storage: AttachmentStorage, *,
+         ts_from: str = "", ts_to: str = "") -> ChannelFileScan:
     """채널 파일 목록을 끝까지 읽고 **미수집 파일만** 골라 돌려준다.
 
     내려받지 않는다. 판정만 한다.
+
+    `ts_from`·`ts_to`(Slack ts, 양끝 포함)를 주면 그 기간에 **올라온** 파일만 센다 — 기간 지정
+    소급이 채널 전체 파일로 번지지 않게. Slack 에도 같은 범위를 넘기고(`files.list` 의
+    `ts_from`/`ts_to`), 응답을 한 번 더 거른다(응답 모양에 기대지 않는다).
     """
     if not channel_id:
         # 채널 없는 `files.list` 는 워크스페이스 전체를 훑는다. 실수로라도 그
@@ -126,9 +159,14 @@ def scan(client, channel_id: str, storage: AttachmentStorage) -> ChannelFileScan
     seen: set[str] = set()
     page = 1
     limit = _max_pages()
+    bounds = {}
+    if ts_from:
+        bounds["ts_from"] = str(int(float(ts_from)))
+    if ts_to:
+        bounds["ts_to"] = str(int(float(ts_to)) + 1)
     while True:
         try:
-            res = client.files_list(channel=channel_id, count=_page_size(), page=page)
+            res = client.files_list(channel=channel_id, count=_page_size(), page=page, **bounds)
         except Exception as exc:  # noqa: BLE001 - 한 페이지 실패가 전체를 버리게 두지 않는다
             out.warnings.append(f"파일 목록 조회 실패(page={page}): {exc}")
             # 첫 페이지부터 실패했으면 아무것도 모르는 것이고, 중간이면 **부분만**
@@ -142,6 +180,10 @@ def scan(client, channel_id: str, storage: AttachmentStorage) -> ChannelFileScan
             if not file_id or file_id in seen:
                 continue
             seen.add(file_id)
+            if not in_range(raw, ts_from, ts_to):
+                out.out_of_range += 1
+                continue
+            out.listed[file_id] = raw
             out.total += 1
             if _generated_canvas(raw):
                 out.generated_excluded += 1

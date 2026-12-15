@@ -916,11 +916,48 @@ UNRESOLVED_LABELS = {
     # rhwp 위임 HWP(B-111 2단계). 실패가 아니다 — 사람이 고칠 것이 없거나(대기) 다르다(연결).
     "rhwp_pending": "rhwp 변환 대기",
     "rhwp_link_ambiguous": "변환 PDF 연결 미확인",
+    # 답변의 수집 상태(B-113 3-3). 권한 있는 최신 첨부를 찾았지만 근거 줄이 못 된 경우를 가른다.
+    "indexed_miss": "변환 완료·검색 누락",
+    "status_unknown": "상태 확인 불가",
+    "no_evidence": "확인된 자료 없음",
 }
 _FAILED_STATES = frozenset(
     {"failed", "blocked", "unsupported", "download_or_extract_failed"}
 )
 _PENDING_STATES = frozenset({"pending", "pending_review", "unknown", ""})
+
+
+def partial_label(coverage: dict, transcribed=()) -> str:
+    """부분 변환 표시 — 「일부만 변환 — 확인 3/4쪽 · 미확인 4쪽」(B-113 3-3).
+
+    `transcribed` 는 **이번 근거에 붙은** PDF Vision 전사 쪽 번호다(`pdf_vision_guide`). 그 쪽은
+    읽은 쪽으로 세고 미확인·그림 미해독 목록에서 뺀다 — 근거에 그 쪽 본문이 있는데 「미확인」 이라
+    말하면 사람은 그 쪽을 다시 열어 본다. 모르는 값이면 기본 낱말만.
+    """
+    head = UNRESOLVED_LABELS["partial"]
+    total, converted = coverage.get("total"), coverage.get("converted")
+    if total is None or converted is None:
+        return head
+    unit = {"page": "쪽", "sheet": "시트"}.get(str(coverage.get("unit") or ""), "개")
+    done = {int(p) for p in transcribed or ()}
+    missing = [n for n in coverage.get("missing") or () if n not in done]
+    unverified = [n for n in coverage.get("unverified") or () if n not in done]
+    gained = len(done & {*(coverage.get("missing") or ()), *(coverage.get("unverified") or ())})
+    read = min(int(total), int(converted) + gained)
+
+    def _pages(values) -> str:
+        shown = ", ".join(str(n) for n in values[:8])
+        return shown + (f" 외 {len(values) - 8}" if len(values) > 8 else "")
+
+    note = f"확인 {read}/{total}{unit}"
+    if missing:
+        note += f" · 미확인 {_pages(missing)}{unit}"
+    if unverified:
+        note += f" · 그림 미해독 {_pages(unverified)}{unit}"
+    used = sorted(done & {*(coverage.get("missing") or ()), *(coverage.get("unverified") or ())})
+    if used:
+        note += f" · AI 문서 전사 {_pages(used)}{unit}"
+    return f"{head} — {note}"
 
 
 def unresolved_code(state: str) -> str:
@@ -1037,3 +1074,57 @@ def note_lanes(stats: dict) -> None:
     if trail is None or len(trail) >= _LANE_TRAIL_MAX:
         return
     trail.append(dict(stats))
+
+
+# --- 파일 추적(QA `lane_stats.fileTrace`, B-113 3-3) ---------------------------------
+#
+# 계약: lane 기록 한 건마다 `fileTrace` 사전 하나. **파일 ID 와 고정 코드뿐**이다(이름·본문 없음).
+#   candidates : 단서·지목·상태 진단이 후보로 본 파일 ID(요청자 권한으로 이미 거른 것)
+#   input      : 이번 모델 입력(`<원문>`)에 줄이 들어간 첨부 파일 ID(들어간 순서)
+#   sources    : 최종 답변 출처(EvidenceRef)의 첨부 파일 ID — 답이 나간 뒤 `with_file_sources`
+#   excluded   : [{"fileId": ID, "code": 고정 코드}] — 후보였지만 입력에 못 든 이유
+#                (`UNRESOLVED_LABELS` 키 · `same_name_other_file`)
+#   unverified : 「주의」 — 입력에 **들어간** 파일 탭 복구본 중 공유 상태 확인이 없거나 오래된 것
+#                (`file_freshness`). 제외가 아니다. 답변 본문에는 아무것도 붙이지 않는다
+FILE_TRACE = "fileTrace"
+EXCLUDED_SAME_NAME = "same_name_other_file"
+CAUTION_FRESHNESS = "freshness_unverified"
+
+
+def file_trace(candidates=(), inputs=(), excluded=(), unverified=()) -> dict:
+    """`fileTrace` 한 건. 중복은 첫 자리만 남긴다."""
+    seen: set[tuple[str, str]] = set()
+    rows = []
+    for file_id, code in excluded or ():
+        if file_id and code and (file_id, code) not in seen:
+            seen.add((file_id, code))
+            rows.append({"fileId": str(file_id), "code": str(code)})
+    return {
+        "candidates": list(dict.fromkeys(str(f) for f in candidates or () if f)),
+        "input": list(dict.fromkeys(str(f) for f in inputs or () if f)),
+        "sources": [],
+        "excluded": rows,
+        "unverified": list(dict.fromkeys(str(f) for f in unverified or () if f)),
+    }
+
+
+def ref_file_id(ref) -> str:
+    """EvidenceRef 의 첨부 파일 ID(`…/attachments/<F>/<rev>.md`). 첨부가 아니면 빈 값."""
+    parts = str(getattr(ref, "document_path", "") or "").replace("\\", "/").split("/")
+    if "attachments" in parts:
+        index = parts.index("attachments")
+        if index + 1 < len(parts) - 1:
+            return parts[index + 1]
+    return ""
+
+
+def with_file_sources(trail: list[dict], refs) -> list[dict]:
+    """답이 나간 뒤 최종 출처 파일 ID 를 `fileTrace.sources` 에 채운다(모든 lane 기록에 같은 값)."""
+    sources = list(dict.fromkeys(f for f in (ref_file_id(r) for r in refs or ()) if f))
+    out = []
+    for item in trail or ():
+        item = dict(item)
+        if isinstance(item.get(FILE_TRACE), dict):
+            item[FILE_TRACE] = {**item[FILE_TRACE], "sources": sources}
+        out.append(item)
+    return out

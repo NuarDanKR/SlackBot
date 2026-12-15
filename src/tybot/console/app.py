@@ -2742,6 +2742,15 @@ class BackfillRequestBody(BaseModel):
     fromTs: str = ""
     toTs: str = ""
     dryRun: bool = True
+    # B-113: `messages`(메시지 기록 + 그 기간에 올라온 파일 탭 파일) · `channel_files`(메시지
+    # 없이 채널 파일 탭만 보는 명시적 파일 복구). 다른 값은 규칙이 422 로 막는다.
+    kind: str = "messages"
+    reason: str = Field(min_length=1)
+
+
+class FileRecheckBody(BaseModel):
+    enabled: bool = True
+    freshnessDays: int = 30
     reason: str = Field(min_length=1)
 
 
@@ -2820,6 +2829,7 @@ def post_archiver_backfill(
             from_ts=body.fromTs,
             to_ts=body.toTs,
             dry_run=body.dryRun,
+            kind=body.kind,
         )
     except supervisor_admin.AdminRefused as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2835,12 +2845,52 @@ def post_archiver_backfill(
         outcome="succeeded",
         metadata={
             "dryRun": body.dryRun,
+            "kind": body.kind,
             "fromTs": body.fromTs,
             "toTs": body.toTs,
             "reason": body.reason,
         },
     )
     return result
+
+
+@app.put("/api/workspaces/{key}/archiver/file-recheck")
+def put_archiver_file_recheck(
+    key: str,
+    body: FileRecheckBody,
+    request: Request,
+    user: User,
+) -> dict:
+    """파일 탭 복구본 야간 재확인(B-113) — 켬/끔과 확인 주기(일). 파일 목록만 조회한다."""
+    _require_admin(user)
+    _check_write_request(request)
+    workspace = key.strip().lower()
+    try:
+        detail = supervisor_admin.set_file_recheck(
+            workspace,
+            body.enabled,
+            body.freshnessDays,
+            supervisor_admin.Actor(user.email, body.reason),
+        )
+    except supervisor_admin.AdminRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except workspace_store.WorkspaceStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    _audit_event(
+        actor=user.email,
+        category="workspace",
+        action="archiver_file_recheck",
+        target_type="workspace",
+        target_id=workspace,
+        workspace=workspace,
+        outcome="succeeded",
+        metadata={
+            "enabled": body.enabled,
+            "freshnessDays": body.freshnessDays,
+            "reason": body.reason,
+        },
+    )
+    return detail
 
 
 @app.put("/api/workspaces/{key}/archiver/backfill/{job_id}/cancel")

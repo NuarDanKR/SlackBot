@@ -9,8 +9,13 @@ from .files import attachment_storage
 
 
 def preview(client, repo, workspace: str, channel_id: str, *,
-            live_root: Path) -> dict:
+            live_root: Path, ts_from: str = "", ts_to: str = "",
+            with_scan: bool = False) -> dict:
     """Compare channel-scoped Slack files with the live staging namespace.
+
+    `ts_from`·`ts_to` 는 올린 시각 기준 기간(B-113 기간 소급). `with_scan` 이면 목록 결과
+    (`ChannelFileScan`)와 채널 디렉터리를 `scan`·`channel_root` 로 함께 돌려준다 — 소급
+    작업(`file_sweep`)이 같은 목록을 두 번 읽지 않게.
 
     운영 루트(`ARCHIVE_DIR`) 하나만 본다(B-99 2단계 D7). 옛 섀도 루트는 보관만
     하고 대조 대상이 아니다.
@@ -37,14 +42,16 @@ def preview(client, repo, workspace: str, channel_id: str, *,
     channel_root = shadow_paths.channel_root(root, workspace, channel_id, name)
     shadow_paths.refuse_symlinked_chain(root, channel_root / "staging")
     storage = attachment_storage(root, workspace, channel_id, channel_root=channel_root)
-    result = channel_files.scan(client, channel_id, storage)
+    result = channel_files.scan(client, channel_id, storage, ts_from=ts_from, ts_to=ts_to)
     missing = []
     for raw in result.candidates:
         file_id = str(raw["id"])
         if not re.fullmatch(r"F[A-Z0-9]+", file_id):
             raise ValueError("invalid Slack file ID")
         missing.append(file_id)
+    extra = {"scan": result, "channel_root": channel_root} if with_scan else {}
     return {
+        **extra,
         "workspace": workspace, "channel_id": channel_id,
         "scope": "channel-files-not-folder", "read_only": True,
         "mode": row["mode"], "list_complete": not result.truncated,

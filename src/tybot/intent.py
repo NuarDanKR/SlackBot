@@ -748,6 +748,9 @@ PLANNER_PROMPT = CLASSIFIER_PROMPT.replace(
   때만 잇는다 — 새 주제면 `reference_mode` 를 `none` 으로 둔다.
 - `asks_about_our_sources`: 업무 내용이 아니라 TYBot이 Canvas·파일·폴더·링크 같은
   자료를 근거로 읽는지 묻는 질문이면 true. 이때 kind는 help.
+  「첨부에 있을 텐데 확인해줘」「그 파일 다시 봐」「표 아래에 있어」 는 기능 질문이 **아니다** —
+  직전 답이 자료를 빠뜨렸다는 정정·재탐색 요청이다. `asks_about_our_sources`는 false, kind는
+  search, 직전 업무 문답의 대상·기준월·요구를 이어받는다(채널 문맥이면 `retry_turn`).
 
 **표시 요청과 업무 질문을 분리한다.** "Canvas에 캘린더로 작성해줘" 는 두 가지다 —
 근거에서 찾을 사실(업무 질문)과 그것을 어떻게 보여 줄지(표시). 전문 봇은 사실만
@@ -1001,6 +1004,30 @@ def topic_terms_of(text: str, terms: list[str] | None = None) -> list[str]:
     return out[:8]
 
 
+#: 이미 올라온 자료를 **다시 보라**는 말(B-113). 기능을 묻는 것이 아니라 직전 답에 대한 정정·
+#: 재탐색 요청이다 — 「첨부에 있을 텐데 확인해줘」 「그 파일 다시 봐」 「표 아래에 있어」.
+RECHECK_SOURCE_WORDS = ("첨부", "파일", "문서", "자료", "보고서", "표", "pdf", "PDF", "엑셀", "시트")
+RECHECK_RE = re.compile(
+    r"있을\s*텐데|있을텐데|있을\s*거(야|예요|에요|같|다)|있잖아|있는데|있다니까|있어요?\s*$|"
+    r"확인해|다시\s*(봐|보|확인|찾|읽|열)|찾아\s*(봐|줘|줄|주)|봐\s*줘|봐\s*줄래|봐\s*주세요|"
+    r"알려\s*(줘|줄래|주세요|줄\s*수)|(아래|밑|위|뒤|다음\s*장)에\s*있|빠뜨|빠졌|누락|못\s*찾|안\s*보여",
+)
+
+
+def is_attachment_recheck(text: str) -> bool:
+    """이미 올라온 첨부·표를 **다시 확인하라**는 요청인가(B-113). 기능 질문이 아니다.
+
+    「첨부파일중에 해당 관련 내용이 있을텐데 확인해서 알려줄래?」 는 40자 이하·물음표·「첨부」
+    때문에 능력 질문(`is_source_capability`)으로 분류돼 도움말이 나갔다. 사람은 직전 답이 첨부를
+    빠뜨렸다고 말한 것이다. 자료 낱말과 재탐색·지시 표현이 **함께** 있을 때만 참이다 —
+    「첨부도 읽을 수 있어?」 는 재탐색 표현이 없어 여전히 기능 질문이다.
+    """
+    body = (text or "").strip()
+    if not body or not any(word in body for word in RECHECK_SOURCE_WORDS):
+        return False
+    return bool(RECHECK_RE.search(body))
+
+
 def is_source_capability(text: str) -> bool:
     """「이런 자료도 근거로 읽느냐」 를 묻는가.
 
@@ -1012,6 +1039,9 @@ def is_source_capability(text: str) -> bool:
     """
     body = (text or "").strip()
     if not body:
+        return False
+    if is_attachment_recheck(body):
+        # 「있을 텐데 확인해줘」 는 범위 질문이 아니라 재탐색 요청이다(B-113).
         return False
     if SOURCE_CAPABILITY_RE.search(body) and CAPABILITY_ASK_RE.search(body):
         return True
@@ -1332,6 +1362,12 @@ def plan(
             reference_mode = str(item.get("reference_mode") or "none").strip()
             if reference_mode not in REFERENCE_MODES or not conversation_context.strip():
                 reference_mode = "none"
+            if asks_about_sources and is_attachment_recheck(text):
+                # 모델이 재탐색 요청(「첨부에 있을 텐데 확인해줘」)을 기능 질문으로 읽어도 코드가
+                # 바로잡는다 — 도움말이 아니라 직전 주제의 첨부를 다시 찾는다(B-113).
+                asks_about_sources = False
+                if kind == "help":
+                    kind = "search"
             if asks_about_sources:
                 kind = "help"
             # **범위와 문서 종류는 코드가 정한다.** 모델에게 맡기면 「보고」 에서
