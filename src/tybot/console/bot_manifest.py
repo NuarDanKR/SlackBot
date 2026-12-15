@@ -40,6 +40,8 @@ ROOT = Path(__file__).resolve().parents[3]
 MANIFESTS: tuple[tuple[str, str, str], ...] = (
     ("master", "docs/pilot/slack-app-manifest.yaml", "Slack 진입·답변·명령"),
     ("archiver", "docs/pilot/archiving-app-manifest.yaml", "채널·첨부·Canvas 수집"),
+    # VIPBot 은 공유 런타임의 구성 분기지만 Slack 앱은 따로 설치한다 — 정본도 따로 대조한다.
+    ("vipbot", "docs/pilot/vipbot-slack-app-manifest.yaml", "임원 질문·답변(상세는 DM)"),
 )
 
 

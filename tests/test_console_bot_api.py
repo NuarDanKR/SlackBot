@@ -513,7 +513,7 @@ def test_the_manifest_catalog_reads_the_files(client, repo):
     body = client.get("/api/bot-manifests", headers=owner(client)).json()
 
     keys = {row["botKey"] for row in body["manifests"]}
-    assert keys == {"master", "archiver"}
+    assert keys == {"master", "archiver", "vipbot"}
     assert all(len(row["sha256"]) == 64 for row in body["manifests"])
 
 
@@ -607,6 +607,7 @@ def test_a_manifest_hash_alone_does_not_decide_the_owner(client, repo):
 
     assert manifest.owner_of("master/slack_socket") == "master"
     assert manifest.owner_of("archiver/slack_socket") == "archiver"
+    assert manifest.owner_of("vipbot/slack_socket") == "vipbot"
     assert manifest.owner_of("hermes/slack_socket") == "", "PF 승인본은 아직 없다"
 
 
