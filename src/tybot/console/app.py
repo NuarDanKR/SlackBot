@@ -2499,6 +2499,77 @@ def post_image_notice_retry(body: ImageNoticeResendBody, request: Request, user:
     return {"requested": True, "generation": result.generation}
 
 
+#: WC-34 표 재처리 거절 코드 중 사람이 범위를 고쳐야 하는 것(422). 나머지는 503.
+_TABLE_REPROCESS_INVALID = frozenset(
+    {
+        "workspace_invalid",
+        "channel_required",
+        "channel_invalid",
+        "file_invalid",
+        "actor_invalid",
+        "too_many_files",
+        "daily_calls_insufficient",
+        "daily_calls_unconfigured",
+    }
+)
+
+
+@app.get("/api/archiver/image-description/table-reprocess")
+def get_image_table_reprocess(workspace: str, user: User, channelId: str = "") -> dict:
+    """WC-34 — 표가 섞였을 수 있는 옛 이미지 전사. 읽기 전용, 파일 ID·사유 코드·개수만."""
+    _require_admin(user)
+    key = workspace.strip().lower()
+    if not user.may_see(key):
+        raise HTTPException(status_code=403, detail="이 워크스페이스를 볼 수 없습니다.")
+    try:
+        return image_description_admin.table_reprocess_preview(key, channelId)
+    except image_description_admin.ImageDescriptionAdminError as exc:
+        status = 422 if str(exc) in _TABLE_REPROCESS_INVALID else 503
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+class ImageTableReprocessBody(BaseModel):
+    workspace: str = Field(min_length=1, max_length=40)
+    channelId: str = Field(min_length=9, max_length=32)
+    fileIds: list[str] = Field(default_factory=list, max_length=20)
+    apply: bool = False
+
+
+@app.post("/api/archiver/image-description/table-reprocess")
+def post_image_table_reprocess(
+    body: ImageTableReprocessBody, request: Request, user: User
+) -> dict:
+    """WC-34 — 채널 범위의 위험 이미지만 재처리 대기로 세운다. apply=false 면 분량만 센다."""
+    _require_admin(user)
+    _check_write_request(request)
+    key = body.workspace.strip().lower()
+    if not user.may_see(key):
+        raise HTTPException(status_code=403, detail="이 워크스페이스를 볼 수 없습니다.")
+    try:
+        plan = image_description_admin.table_reprocess_request(
+            key,
+            body.channelId,
+            file_ids=body.fileIds,
+            apply=body.apply,
+            requested_by=user.email,
+        )
+    except image_description_admin.ImageDescriptionAdminError as exc:
+        status = 422 if str(exc) in _TABLE_REPROCESS_INVALID else 503
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    if plan.applied:
+        _audit_event(
+            actor=user.email,
+            category="image-description",
+            action="image_table_reprocess_request",
+            target_type="channel",
+            target_id=body.channelId,
+            workspace=key,
+            outcome="succeeded",
+            metadata={"files": len(plan.selected), "source": "console"},
+        )
+    return plan.to_json()
+
+
 @app.get("/api/workspaces/{key}/archiving")
 def get_workspace_archiving(key: str, user: User) -> dict:
     """상세 화면이 쓰는 것 전부. **한 번에** 준다.

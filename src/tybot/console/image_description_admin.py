@@ -300,4 +300,59 @@ def request_retry(
     return results[0]
 
 
-__all__ = ["ImageDescriptionAdminError", "request_retry", "resend_notice", "snapshot"]
+def table_reprocess_preview(workspace: str, channel_id: str = "", *, connect=None) -> dict:
+    """표가 섞였을 수 있는 옛 이미지 전사 — 읽기 전용, 본문 없음(WC-34)."""
+    from ..archive import image_table_reprocess as reprocess
+
+    connector = connect or _connect
+    try:
+        with connector() as conn:
+            items = reprocess.preview(conn, workspace.strip().lower(), channel_id=channel_id)
+    except reprocess.ReprocessError as exc:
+        raise ImageDescriptionAdminError(str(exc)) from None
+    except ImageDescriptionAdminError:
+        raise
+    except Exception as exc:
+        raise ImageDescriptionAdminError("table_reprocess_unavailable") from exc
+    return {"summary": reprocess.summary(items), "items": [item.to_json() for item in items]}
+
+
+def table_reprocess_request(
+    workspace: str,
+    channel_id: str,
+    *,
+    file_ids=(),
+    apply: bool = False,
+    requested_by: str = "",
+    connect=None,
+):
+    """그 채널의 위험 이미지만 B-102 재처리 대기로 세운다. 기본 dry-run, 모델은 부르지 않는다."""
+    from ..archive import image_table_reprocess as reprocess
+
+    connector = connect or _connect
+    try:
+        with connector() as conn:
+            return reprocess.request(
+                conn,
+                workspace.strip().lower(),
+                channel_id,
+                file_ids=file_ids,
+                actor=requested_by,
+                apply=apply,
+            )
+    except reprocess.ReprocessError as exc:
+        raise ImageDescriptionAdminError(str(exc)) from None
+    except ImageDescriptionAdminError:
+        raise
+    except Exception as exc:
+        raise ImageDescriptionAdminError("table_reprocess_unavailable") from exc
+
+
+__all__ = [
+    "ImageDescriptionAdminError",
+    "request_retry",
+    "resend_notice",
+    "snapshot",
+    "table_reprocess_preview",
+    "table_reprocess_request",
+]

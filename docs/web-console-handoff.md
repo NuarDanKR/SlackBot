@@ -36,6 +36,7 @@
 | **WC-31** | 높음 | 답변 근거 lane 숫자(`laneStats`) 표시 — 첨부가 채팅에 밀렸는지 보이게 | 웹콘솔 | 🔴 요청됨 — API 는 있음(`laneStats`) · 화면 표시만 남음 | [열기](#wc-31) |
 | **WC-32** | 높음 | 의미검색의 답변 사용 정책 (B-112) | 웹콘솔 | 🔴 요청됨 — API 구현 · 정책 화면 연결 필요(B-112) | [열기](#wc-32) |
 | **WC-33** | 높음 | 소급 작업 종류·파일 탭 분량 표시 (B-113 단계 B 보완) | 웹콘솔 | 🔴 요청됨 — 소급 화면에 종류 선택·파일 탭 분량 표 필요 | [열기](#wc-33) |
+| **WC-34** | 높음 | 표가 섞였을 수 있는 옛 이미지 전사 미리보기·재처리 (B-81 후속) | 웹콘솔 | 🔴 요청됨 — API 구현 · 이미지 설명 화면에 탭 필요 | [열기](#wc-34) |
 | **WC-02** | 보통 | 봇 배포와 콘솔 배포를 끝까지 가른다 | 봇개발 | 🟠 진행중 — 배포 감지·health 완료 · 조건부 재시작 남음 | [열기](#wc-02) |
 | **WC-04** | 보통 | 콘솔 TLS — 평문 HTTP 로 운영 중 | 봇개발 | 🟠 진행중 — 화면 몫 완료 · 8787 TLS·쿠키 플래그 남음 | [열기](#wc-04) |
 | **WC-05** | 보통 | 보존 기간과 명시적 영구 보관 | 양쪽 | 🟠 진행중 — 화면 일부 완료 · 미리보기·영구보관 API 대기 | [열기](#wc-05) |
@@ -59,7 +60,7 @@
 | **WC-15** | 보통 | 봇 관리에서 봇을 눌러도 아무것도 안 뜬다 | 웹콘솔 | ✅ 완료 — 봇 상세 화면 완료 (10-14) | [열기](#wc-15) |
 | **WC-26** | 보통 | Hermes 토큰 등록과 PF Hermes RPC 라우트 구분 | 웹콘솔 | ✅ 완료 — 화면 완료(10-12) · 전환 설정은 WC-27 | [열기](#wc-26) |
 
-모두 33건 — 🟠 진행중 8 · 🔴 요청됨 13 · ❓ 확인 필요 1 · ⏸ 대기 4 · ✅ 완료 7
+모두 34건 — 🟠 진행중 8 · 🔴 요청됨 14 · ❓ 확인 필요 1 · ⏸ 대기 4 · ✅ 완료 7
 
 <!-- BOARD:END -->
 
@@ -3162,10 +3163,46 @@ API가 새 배치나 외부 호출을 시작하지 않는다. 409는 revision �
 `reason` 필수; admin·CSRF)로 바꾼다. `lastCode` 가 `partial` 이면 목록을 끝까지 못 읽은 채널이
 있었다는 뜻이다.
 
+<a id="wc-34"></a>
+# WC-34. 표가 섞였을 수 있는 옛 이미지 전사 미리보기·재처리 (B-81 후속)
+
+| | |
+|---|---|
+| 상태 | 🔴 요청됨 — API 구현 · 이미지 설명 화면에 탭 필요 |
+| 우선 | 높음 |
+| 담당 | 웹콘솔 |
+| 등록 | 2026-12-15 |
+
+Vision 전사 프롬프트가 2026-12-15.1 판부터 이미지 속 표를 **표마다** 나눠 받는다(좌우 표·
+하위 표). 이전 판 전사 중 좌우 두 표를 한 행으로 이어 붙인 것이 있지만 저절로 바뀌지 않고,
+**전체 일괄 재호출은 하지 않는다.** 화면에서 범위를 정해 그 파일만 다시 보낸다.
+
+- `GET /api/archiver/image-description/table-reprocess?workspace=<key>&channelId=<C…>`
+  (channelId 선택, admin) — 읽기 전용. `summary`(`images`·`eligible`·`byCode`·`byChannel`)와
+  `items[]`(`channelId`·`fileId`·`promptRevision`·`codes[]`·`eligible`). **본문 없음.**
+- `POST /api/archiver/image-description/table-reprocess` (admin·CSRF) —
+  `{workspace, channelId(필수), fileIds[](선택), apply(기본 false)}`. 응답 `selected[]`·
+  `estimatedCalls`·`skipped{fileId: code}`·`dailyCalls`·`callsToday`·`remainingCalls`·`applied`.
+  화면은 **먼저 apply=false 로 분량을 보여 주고**, 확인 창 뒤에 같은 범위로 apply=true 를 보낸다.
+  apply 는 감사 `image_table_reprocess_request` 로 남는다.
+
+| 사유 코드(`codes`) | 뜻 | 자동 선택 |
+|---|---|---|
+| `cell_count_mismatch` | 한 표 안에서 셀 수가 헤더와 다른 줄 | 예 |
+| `key_value_cell_in_row` | 숫자 행에 `이름: 값` 셀이 붙음(옆 표 항목) | 예 |
+| `multiple_titles_in_one_row` | 표 제목 둘이 한 줄 | 예 |
+| `table_without_boundary` | 옛 판 표(행·열은 맞았을 수 있음) | 파일 지목 시만 |
+
+거절(422/409) 코드: `channel_required`·`too_many_files`(한 번 20개)·`daily_calls_insufficient`·
+`daily_calls_unconfigured`. 건너뛴 파일 `skipped` 코드: `no_table_risk`·`no_status_notice`·
+`already_pending`·`limit_reached`(B-102 재처리 회차 2회를 나눠 씀). 실제 호출은 다음 15분
+Vision 배치가 정책·ACL·무료 한도를 다시 본 뒤 한다. 새 결과는 새 revision 으로 쌓이고 옛
+전사는 남는다.
+
 # 99. 새 요청 — 여기에 적어 주세요
 
-> 번호를 붙이지 말고 아래에 그냥 적어 주세요. 받아서 **`WC-34` 부터** 번호를
-> 붙이고 항목으로 옮깁니다(`WC-33` 까지 나갔습니다).
+> 번호를 붙이지 말고 아래에 그냥 적어 주세요. 받아서 **`WC-35` 부터** 번호를
+> 붙이고 항목으로 옮깁니다(`WC-34` 까지 나갔습니다).
 >
 > 적을 것: **무엇이 안 되는가 / 무엇을 하고 싶은가 / 급한가**
 
