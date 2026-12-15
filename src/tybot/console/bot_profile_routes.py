@@ -32,12 +32,14 @@ profile 은 그 봇이 도는 **모든 워크스페이스**의 동작을 바꾼�
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Mapping
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import bot_profile
+from .. import bot_profile, vip_budget_policy
 from .. import bot_profile_store as store
 from ..bot_profile import BotProfileError
 from .auth import ConsoleUser
@@ -75,6 +77,14 @@ class ActiveBody(BaseModel):
     revision: int = Field(ge=0)
     #: 화면이 본 적용 판. 다르면 409.
     expectedActive: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=store.MAX_REASON)
+
+
+class VipBudgetBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dailyLimitUsd: Decimal = Field(gt=0, le=10000, decimal_places=2)
+    expectedRevision: int = Field(ge=0)
     reason: str = Field(min_length=1, max_length=store.MAX_REASON)
 
 
@@ -275,6 +285,40 @@ def build_router(
     def get_catalog(user: ConsoleUser = user_dependency) -> dict:
         require_admin(user)
         return store.catalog(models)
+
+    @router.get("/api/bot-profiles/vipbot/daily-budget")
+    def get_vip_budget(user: ConsoleUser = user_dependency) -> dict:
+        require_admin(user)
+        try:
+            row = vip_budget_policy.read()
+        except Exception as exc:  # noqa: BLE001 - no budget displayed as a successful read
+            raise _refuse(503, "vip-budget-unavailable", type(exc).__name__) from None
+        if row is None:
+            legacy = os.getenv("VIPBOT_DAILY_LIMIT_USD", "").strip()
+            try:
+                fallback = float(legacy)
+            except ValueError:
+                fallback = None
+            return {"source": "legacy", "dailyLimitUsd": fallback,
+                    "revision": 0}
+        return {"source": "db", "dailyLimitUsd": float(row["daily_limit_usd"]),
+                "revision": int(row["revision"]), "updatedAt": _iso(row["updated_at"])}
+
+    @router.put("/api/bot-profiles/vipbot/daily-budget")
+    def put_vip_budget(body: VipBudgetBody, request: Request,
+                       user: ConsoleUser = user_dependency) -> dict:
+        _writer(user, request)
+        try:
+            row = vip_budget_policy.save(limit=body.dailyLimitUsd,
+                                         expected_revision=body.expectedRevision,
+                                         actor=user.email, reason=body.reason)
+        except ValueError as exc:
+            code = str(exc)
+            raise _refuse(409 if code == "revision_conflict" else 422, code) from None
+        except Exception as exc:  # noqa: BLE001 - DB errors must not report success
+            raise _refuse(503, "vip-budget-unavailable", type(exc).__name__) from None
+        return {"source": "db", "dailyLimitUsd": float(row["daily_limit_usd"]),
+                "revision": int(row["revision"]), "effectiveWithinSeconds": 15}
 
     @router.post("/api/bot-profiles/validate")
     def validate_profile(body: ValidateBody, user: ConsoleUser = user_dependency) -> dict:

@@ -3209,3 +3209,17 @@ Vision 배치가 정책·ACL·무료 한도를 다시 본 뒤 한다. 새 결과
 ```
 (비어 있음)
 ```
+
+# 100. VIPBot 하루 비용 한도 (2026-12-16)
+
+VIPBot은 공유 런타임에서 워크스페이스별 `bot_connection` 행으로 연결한다.
+`VIPBOT_WORKSPACE`는 현재 런타임에서 사용하지 않는다. tec 연결은 Slack 앱 설치 후
+콘솔의 tec/VIPBot 연결에 앱 토큰과 봇 토큰을 저장하고 신원을 확인한다.
+
+콘솔 봇 profile 화면의 VIPBot 하루 한도는
+`GET/PUT /api/bot-profiles/vipbot/daily-budget`를 사용한다. GET 응답은
+`{source, dailyLimitUsd, revision, updatedAt?}`이고, PUT 요청은
+`{dailyLimitUsd, expectedRevision, reason}`이다. 전체 워크스페이스 관리자만
+변경할 수 있으며, 변경은 DB 감사 표에 남고 실행 중인 VIPBot에 15초 안에 반영된다.
+DB에 정책 행이 없는 동안에만 `VIPBOT_DAILY_LIMIT_USD`를 이행용으로 읽는다.
+DB 장애 중에는 마지막으로 확인한 한도를 유지한다.

@@ -98,13 +98,22 @@ def executive_prompts() -> AnswerPrompts:
 
 
 def load_profile(environ: Mapping[str, str] | None = None) -> VipProfile:
-    """Load a VIP profile only when its separate daily budget is explicit."""
+    """Load the VIP profile with a positive DB or legacy ceiling."""
     values = os.environ if environ is None else environ
     model = str(values.get("VIPBOT_MODEL", APPROVED_MODEL) or "").strip()
     if model != APPROVED_MODEL:
         raise VipProfileError(MODEL_NOT_APPROVED)
 
     raw_limit = str(values.get("VIPBOT_DAILY_LIMIT_USD", "") or "").strip()
+    if environ is None:
+        from . import vip_budget_policy
+
+        try:
+            row = vip_budget_policy.read()
+        except Exception:  # noqa: BLE001 - legacy ceiling remains safe during DB outage
+            row = None
+        if row is not None:
+            raw_limit = str(row["daily_limit_usd"])
     if not raw_limit:
         raise VipProfileError(COST_LIMIT_UNCONFIGURED)
     if _POSITIVE_DECIMAL_RE.fullmatch(raw_limit) is None:

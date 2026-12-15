@@ -91,10 +91,12 @@ class CostGuard:
         on_record: Callable[[str, float], None] | None = None,
         total_limit_label: str = "전체",
         total_limit_source: str = "DAILY_COST_LIMIT_USD",
+        total_limit_provider: Callable[[], float] | None = None,
     ) -> None:
         self._limit = daily_limit_usd
         self._total_limit_label = total_limit_label
         self._total_limit_source = total_limit_source
+        self._total_limit_provider = total_limit_provider
         self._workspace_limits = workspace_limits
         # 호출마다 `(workspace, usd)` 를 받는 쪽(B-107 예산 원장). 실패해도 기록을 막지 않는다.
         self._on_record = on_record
@@ -221,10 +223,11 @@ class CostGuard:
                     f" + 예상 ${estimated_usd:.2f} > 한도 ${limit:.2f}"
                     " (콘솔 > 워크스페이스 관리에서 조정)"
                 )
-            if self._spent + estimated_usd > self._limit:
+            total_limit = self._total_limit_provider() if self._total_limit_provider else self._limit
+            if self._spent + estimated_usd > total_limit:
                 raise CostLimitExceeded(
                     f"{self._total_limit_label} 일별 비용 상한 초과: 사용 ${self._spent:.2f}"
-                    f" + 예상 ${estimated_usd:.2f} > 한도 ${self._limit:.2f}"
+                    f" + 예상 ${estimated_usd:.2f} > 한도 ${total_limit:.2f}"
                     f" ({self._total_limit_label} 한도는 {self._total_limit_source} 환경변수)"
                 )
 

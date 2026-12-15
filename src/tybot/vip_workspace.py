@@ -11,6 +11,7 @@ from .db import connect as db_connect
 from .gateway.router import Router
 from .slack.pilot import RequestAuthorizationDenied
 from .vip_access import authorize_slack
+from .vip_budget_policy import LiveLimit
 from .vip_profile import VipProfile, question_for_engine
 
 
@@ -63,7 +64,8 @@ def build_engine(
         fallback_models=(),
         on_spend=on_spend,
         total_limit_label="VIPBot",
-        total_limit_source="VIPBOT_DAILY_LIMIT_USD",
+        total_limit_source="VIPBot 비용 정책(DB, 미설정 시 VIPBOT_DAILY_LIMIT_USD)",
+        total_limit_provider=LiveLimit(profile.daily_limit_usd),
     )
     if specialist_factory is not None:
         specialist = specialist_factory(router)

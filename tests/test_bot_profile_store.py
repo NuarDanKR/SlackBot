@@ -389,6 +389,36 @@ def test_writes_need_an_all_workspace_admin_and_csrf():
     assert caught.value.status_code == 403
 
 
+def test_vip_budget_console_write_requires_admin_and_updates_revision(monkeypatch):
+    from decimal import Decimal
+
+    from tybot import vip_budget_policy
+    from tybot.console.bot_profile_routes import VipBudgetBody
+
+    saved = []
+    monkeypatch.setattr(vip_budget_policy, "read", lambda: {
+        "daily_limit_usd": Decimal("20.00"), "revision": 2, "updated_at": NOW,
+    })
+    monkeypatch.setattr(vip_budget_policy, "save", lambda **kw: (
+        saved.append(kw) or {"daily_limit_usd": kw["limit"], "revision": 3}
+    ))
+    endpoints, _ = _routes()
+    path = "/api/bot-profiles/vipbot/daily-budget"
+    assert endpoints[("GET", path)](user=_user())["dailyLimitUsd"] == 20
+    body = VipBudgetBody(dailyLimitUsd=Decimal("25.00"), expectedRevision=2, reason="승인")
+    for user in (_user(role="developer"), _user(all_workspaces=False)):
+        with pytest.raises(HTTPException) as caught:
+            endpoints[("PUT", path)](body=body, request=_request(), user=user)
+        assert caught.value.status_code == 403
+    with pytest.raises(HTTPException) as caught:
+        endpoints[("PUT", path)](body=body, request=_request(csrf=""), user=_user())
+    assert caught.value.status_code == 403
+    assert saved == []
+    result = endpoints[("PUT", path)](body=body, request=_request(), user=_user())
+    assert result["revision"] == 3
+    assert saved[0]["expected_revision"] == 2
+
+
 def test_refusals_are_code_and_blockers():
     from tybot.console.bot_profile_routes import ActiveBody
 

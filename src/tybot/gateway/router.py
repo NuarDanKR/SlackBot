@@ -191,6 +191,7 @@ class Router:
         on_spend: Callable[[str, float], None] | None = None,
         total_limit_label: str = "전체",
         total_limit_source: str = "DAILY_COST_LIMIT_USD",
+        total_limit_provider: Callable[[], float] | None = None,
     ) -> Router:
         """기본 레지스트리로 라우터 생성.
 
@@ -224,6 +225,7 @@ class Router:
                 on_record=on_spend,
                 total_limit_label=total_limit_label,
                 total_limit_source=total_limit_source,
+                total_limit_provider=total_limit_provider,
             ),
             default_model=default_model,
             fallback_models=fallback_models,
