@@ -39,6 +39,12 @@
 - 질문에 기준월이 없고 「가장 최근·최신·마지막」 이면 같은 점수 후보 중 **기준월이 가장 늦은 것**을
   고른다. 그 기준월 후보가 둘 이상이면 고르지 않고 되묻는다(`clarify.ask`). 기준월을 모르는 후보는
   「최근」 판정에서 빠진다 — 업로드 날짜로 대신하지 않는다
+- **최근 한 달 먼저**(2026-12-15 사용자 지시). 「최근」 의 체감은 사람마다 다르다. 「가장 최근·최신·
+  요즘」 은 질문 시점(KST) 기준 `RECENT_WINDOW_DAYS` 안의 자료(기준월이 있으면 기준월, 없으면 올린
+  날)에서 먼저 고른다. 그 안에 없으면 더 오래된 것을 조용히 고르지도, 「자료 없음」 으로 끝내지도
+  않고 「더 이전 자료까지 찾아볼까요?」 라고 되묻는다(`clarify.ask`). 사람이 동의해 질문에
+  「이전 자료까지」 가 붙으면(`_EXPAND`) 전체 기간에서 고른다. 「최근」 이 없는 질문은 처음부터
+  전체 기간이다 — 과거 자료 찾기가 목적인 질문을 좁히지 않는다
 - 「지난달·전월·금년도 3월」 같은 상대 표현은 **질문 시점 KST**(`kst.relative_month`)로 바꾼다.
   파일명·본문의 「전월」 은 상대 표현으로 읽지 않는다(그 글이 쓰인 때를 모른다)
 """
@@ -168,7 +174,15 @@ _WORD = re.compile(r"[가-힣]+|[a-z]+")
 #: 여러 문서를 원하는 질문 — 한 파일을 지목하지 않는다.
 _MANY = re.compile(r"전체|모두|전부|모든|비교|목록|리스트|각\s*현장|현장별|파일들|자료들")
 #: 「가장 최근」 — 업로드가 아니라 **기준월**이 가장 늦은 문서를 원한다.
-_LATEST = re.compile(r"가장\s*최근|제일\s*최근|최신|마지막|최근")
+_LATEST = re.compile(r"가장\s*최근|제일\s*최근|최신|마지막|최근|요즘")
+#: 「최근」 질문이 먼저 보는 기간(일, KST). **한 곳**에서만 정한다 — 경로마다 두면 갈린다.
+#: 기준월이 있는 문서는 이 기간의 시작 달 이후 기준월, 없는 문서는 이 기간 안에 올린 것.
+RECENT_WINDOW_DAYS = 30
+#: 「최근 한 달 밖도 찾아 달라」 는 동의 — 되물음에 대한 사람의 답이 원래 질문에 붙은 모양.
+_EXPAND = re.compile(
+    r"이전\s*자료(?:까지|도)|더\s*이전|더\s*오래된|예전\s*(?:것|자료)(?:까지|도)|"
+    r"전체\s*기간|기간\s*(?:상관\s*없이|무관)|오래된\s*(?:것|자료)(?:까지|도)"
+)
 #: 본문 첫머리 중 제목으로 볼 줄 수(식별어·문서 종류). 표·본문 줄까지 보면 낱말이 너무 많다.
 TITLE_LINES = 1
 #: 관측(`fileTrace`)에 남길 파일 ID 상한.
@@ -225,6 +239,27 @@ def doc_types(text: str) -> frozenset[str]:
     hits = [t for t in DOC_TYPES if t in compact]
     kept = (t for t in hits if not any(t != o and t in o for o in hits))
     return frozenset(_TYPE_CANON.get(t, t) for t in kept)
+
+
+def widened(question: str) -> bool:
+    """「최근 한 달 밖도 찾아 달라」 는 동의가 질문에 있나(되물음 재개)."""
+    return bool(_EXPAND.search(_nfc(question)))
+
+
+def _recent_start(at=None):
+    from datetime import timedelta as _td
+
+    from . import kst
+
+    return kst.today(at) - _td(days=RECENT_WINDOW_DAYS)
+
+
+def _in_recent(cand: FileCandidate, found, start) -> bool:
+    """최근 창 안인가 — 기준월이 있으면 기준월(창 시작 달 이후), 없으면 올린 날."""
+    period = _latest_period(found)
+    if period is not None:
+        return period >= (start.year, start.month)
+    return bool(cand.uploaded) and cand.uploaded >= start.isoformat()
 
 
 def wants_latest(question: str) -> bool:
@@ -337,6 +372,8 @@ class CueMatch:
     considered: tuple[str, ...] = ()
     #: 후보였지만 고르지 않은 파일 ID → 고정 사유 코드(`EXCLUDE_CODES`).
     excluded: dict = field(default_factory=dict)
+    #: 「최근」 질문인데 최근 창 안에 맞는 파일이 없다 — 더 이전까지 찾을지 되묻는다.
+    recent_miss: bool = False
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -349,7 +386,7 @@ class CueMatch:
 
     @property
     def ambiguous(self) -> bool:
-        return bool(self.choices or self.narrow)
+        return bool(self.choices or self.narrow or self.recent_miss)
 
 
 def worth_trying(question: str, at=None) -> bool:
@@ -365,8 +402,10 @@ EXCLUDE_LOWER_SCORE = "lower_score"
 EXCLUDE_NOT_LATEST = "not_latest_period"
 EXCLUDE_AMBIGUOUS = "ambiguous_asked"
 EXCLUDE_SAME_NAME = "same_name_other_identity"
+EXCLUDE_OUTSIDE_RECENT = "outside_recent_window"
 EXCLUDE_CODES = frozenset(
     {
+        EXCLUDE_OUTSIDE_RECENT,
         EXCLUDE_PERIOD_MISMATCH,
         EXCLUDE_LOWER_SCORE,
         EXCLUDE_NOT_LATEST,
@@ -451,6 +490,21 @@ def match(question: str, candidates, *, at=None) -> CueMatch:
             best.setdefault(cand.key, (cand, notes, found))
         else:
             _trace(excluded, cand.file_id, EXCLUDE_LOWER_SCORE)
+    if latest and not widened(q):
+        # 「최근」 = 먼저 최근 창(기준월 우선, 없으면 올린 날). 창 밖 후보는 조용히 고르지 않는다.
+        start = _recent_start(at)
+        recent = {k: v for k, v in best.items() if _in_recent(v[0], v[2], start)}
+        if not recent:
+            for cand, _n, _f in best.values():
+                _trace(excluded, cand.file_id, EXCLUDE_OUTSIDE_RECENT)
+            stats["cueRecentMiss"] = len(best)
+            return CueMatch(
+                recent_miss=True, stats=stats, considered=considered, excluded=excluded
+            )
+        for key, (cand, _n, _f) in best.items():
+            if key not in recent:
+                _trace(excluded, cand.file_id, EXCLUDE_OUTSIDE_RECENT)
+        best = recent
     if latest and len(best) > 1:
         # 「가장 최근」 = 기준월이 가장 늦은 보고서(업로드 날짜가 아니다). 기준월을 모르는
         # 후보는 이 판정에서 빠진다. 모두 모르면 고르지 않는다(아래 되물음).
@@ -492,6 +546,11 @@ AMBIGUOUS_LEAD = (
     "질문에 맞는 파일이 여럿이라 임의로 고르지 않고 여쭙니다. 볼 수 있는 후보는 다음과 같습니다."
 )
 AMBIGUOUS_QUESTION = "어느 파일을 말씀하시는지 파일 이름이나 날짜를 알려 주세요."
+RECENT_MISS_LEAD = (
+    f"최근 한 달({RECENT_WINDOW_DAYS}일, 문서 기준월 또는 올린 날 기준) 자료에서는 "
+    "질문에 맞는 파일을 찾지 못했습니다. 더 오래된 자료를 임의로 고르지 않고 여쭙니다."
+)
+RECENT_MISS_QUESTION = "더 이전 자료까지 찾아볼까요? 원하시면 「이전 자료까지」 라고 답해 주세요."
 
 
 def _labels(choices) -> list[str]:
@@ -508,6 +567,8 @@ def clarify_text(result: CueMatch) -> str:
     """모호할 때의 되물음 — 공통 `clarify.ask`. 후보가 많으면 목록 대신 부족한 단서를 묻는다."""
     from . import clarify
 
+    if result.recent_miss:
+        return clarify.ask(RECENT_MISS_LEAD, (), RECENT_MISS_QUESTION)
     if result.narrow:
         wanted = "·".join(result.narrow)
         return clarify.ask(
@@ -533,5 +594,6 @@ __all__ = [
     "question_periods",
     "uploaded_day",
     "wants_latest",
+    "widened",
     "worth_trying",
 ]

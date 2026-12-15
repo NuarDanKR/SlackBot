@@ -207,6 +207,14 @@ def test_relative_months_follow_the_kst_question_time():
 # --- 2. 「가장 최근」 은 기준월 -----------------------------------------------------------------
 
 SITE = "가상동해"
+#: 「가장 최근」 시험의 질문 시각 — 2026-11-05 KST. 최근 한 달 창은 10월 6일부터라 26.10월
+#: 가정산서가 창 안이고, 26.08월·25.12월·9월(본문 기준월)은 창 밖이다.
+NOV05 = datetime(2026, 11, 5, 1, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def in_november(monkeypatch):
+    monkeypatch.setattr(kst, "now", lambda at=None: (at or NOV05).astimezone(kst.KST))
 LATEST = f"{SITE} 가정산서(26.10월).pdf"
 LATEST_GOLD = "| 공사원가 | 812억 | 26.10 기준 |"
 OLD_REVISION_GOLD = "| 공사원가 | 790억 | 26.10 기준 |"
@@ -312,7 +320,9 @@ def _assert_latest_reached_the_model(ans, lines) -> None:
 
 @pytest.mark.parametrize("kind", ["search", "summary"])
 @pytest.mark.parametrize("config", lane_eval.CONFIGS)
-def test_most_recent_settlement_is_chosen_by_reference_month(tmp_path, monkeypatch, config, kind):
+def test_most_recent_settlement_is_chosen_by_reference_month(
+    tmp_path, monkeypatch, in_november, config, kind
+):
     store, ctx = lane_eval.build_archive(tmp_path, lane_eval.load_cases(), _latest_case())
     # 기본 업로드 기간(7일) 창이 모든 PDF 를 벗어난 상황.
     monkeypatch.setattr(kst, "period_cutoff", lambda *_a, **_k: "2099-01-01")
@@ -327,9 +337,9 @@ def test_most_recent_settlement_is_chosen_by_reference_month(tmp_path, monkeypat
     _assert_latest_reached_the_model(ans, lane_eval._evidence_lines(capture))
     trace = evidence_lanes.lane_trail()[-1]["fileTrace"]
     assert trace["modelInput"][0] == "F0LT2610001" and "F0LT2610001" in trace["cited"]
-    assert trace["excluded"]["F0LT2608001"] == file_cues.EXCLUDE_NOT_LATEST
-    assert trace["excluded"]["F0LT2512001"] == file_cues.EXCLUDE_NOT_LATEST
-    assert trace["excluded"]["F0LTSAME001"] == file_cues.EXCLUDE_NOT_LATEST
+    # 2026-11-05 KST 의 최근 한 달 창(10월~) 밖 — 창 밖은 조용히 고르지도, 근거로 싣지도 않는다.
+    for older in ("F0LT2608001", "F0LT2512001", "F0LTSAME001"):
+        assert trace["excluded"][older] == file_cues.EXCLUDE_OUTSIDE_RECENT
     for hidden in ("F0LTPRIV001", "F0LTDEL0001"):
         assert hidden not in trace["candidates"] and hidden not in trace["excluded"]
 
@@ -359,7 +369,7 @@ def test_settlement_cues_are_recognized():
 
 
 @pytest.mark.parametrize("config", lane_eval.CONFIGS)
-def test_same_reference_month_twice_asks(tmp_path, config):
+def test_same_reference_month_twice_asks(tmp_path, in_november, config):
     store, ctx = lane_eval.build_archive(
         tmp_path, lane_eval.load_cases(), _latest_case(twin_month=True)
     )
@@ -376,7 +386,7 @@ def test_same_reference_month_twice_asks(tmp_path, config):
     assert capture.calls == []  # 고르기 전에 모델을 부르지 않는다
 
 
-def test_explicit_month_beats_latest_and_same_name_uses_body_month(tmp_path):
+def test_explicit_month_beats_latest_and_same_name_uses_body_month(tmp_path, in_november):
     store, ctx = lane_eval.build_archive(tmp_path, lane_eval.load_cases(), _latest_case())
     files = store.attachment_files(ctx)
     assert file_cues.match(f"{SITE} 26년 8월 가정산서", files).names == (
@@ -388,3 +398,74 @@ def test_explicit_month_beats_latest_and_same_name_uses_body_month(tmp_path):
     mine = [c for c in files if SITE in c.name or SITE in " ".join(c.opening[:1])]
     assert max(mine, key=lambda c: c.uploaded).file_id != "F0LT2610001"
     assert file_cues.match(f"{SITE}의 가장 최근 가정산", files).names == (LATEST,)
+
+
+# --- 3. 「최근」 은 최근 한 달 먼저 — 없으면 되묻고, 동의하면 전체 기간 -------------------------
+
+RECENT_Q = f"{SITE}의 가장 최근 가정산"
+
+
+def test_recent_window_constant_is_one_place():
+    assert file_cues.RECENT_WINDOW_DAYS == 30
+    assert file_cues.wants_latest("요즘 가정산") and file_cues.wants_latest("최신 가정산서")
+    assert file_cues.widened(f"{RECENT_Q} 이전 자료까지")
+    assert not file_cues.widened(RECENT_Q)
+
+
+@pytest.mark.parametrize("config", lane_eval.CONFIGS)
+def test_recent_miss_asks_then_consent_reaches_the_older_report(tmp_path, monkeypatch, config):
+    """2026-12-15 KST: 최근 한 달(11-15~) 안에 맞는 가정산서가 없다 → 조용히 고르지 않고 되묻는다.
+    사람이 「이전 자료까지」 로 동의하면 전체 기간에서 기준월 최신(26.10월) 정본이 모델에 간다."""
+    from tybot.audit import QALog, QARecord
+
+    store, ctx = lane_eval.build_archive(tmp_path / "a", lane_eval.load_cases(), _latest_case())
+    monkeypatch.setattr(kst, "period_cutoff", lambda *_a, **_k: "2099-01-01")
+    engine, capture = lane_eval._engine(store, config)
+
+    asked = engine.respond(RECENT_Q, ctx, Intent("summary", question=RECENT_Q, days=7))
+
+    assert asked.reason == "clarify" and asked.awaiting_clarification
+    line = clarify.clarification_line(asked.text)
+    assert line.startswith(clarify.CONFIRM_MARK) and "이전 자료까지" in line
+    assert "찾지 못했습니다" in asked.text and LATEST not in asked.text  # 조용히 고르지 않는다
+    assert capture.calls == []
+    log = QALog(tmp_path / "qa", write_md=False)
+    log.write(QARecord.build(
+        workspace="tyit", channel="#c", channel_id="C1", user="U1", user_name="u",
+        intent_kind="summary", intent_source="llm", hits=0, scope="", citations=[], model=None,
+        cost_usd=0.0, elapsed_ms=1, thread_ts="222.2", question=RECENT_Q,
+        reason=asked.reason, answer=asked.text,
+        awaiting_clarification=asked.awaiting_clarification,
+    ))
+    (turn,) = log.context_for_thread("tyit", "C1", "222.2")
+    assert turn["awaiting_clarification"] is True
+
+    # 분해기가 짧은 동의(「네, 이전 자료까지」)를 원래 질문의 범위 보충으로 합친 질문.
+    evidence_lanes.begin_lane_trail()
+    resumed_q = f"{RECENT_Q} 이전 자료까지"
+    resumed = engine.respond(resumed_q, ctx, Intent("summary", question=resumed_q, days=7))
+
+    _assert_latest_reached_the_model(resumed, lane_eval._evidence_lines(capture))
+    trace = evidence_lanes.lane_trail()[-1]["fileTrace"]
+    assert "F0LT2610001" in trace["modelInput"] and "F0LT2610001" in trace["cited"]
+
+
+def test_recent_miss_is_traced_with_a_fixed_code(tmp_path):
+    store, ctx = lane_eval.build_archive(tmp_path, lane_eval.load_cases(), _latest_case())
+    got = file_cues.match(RECENT_Q, store.attachment_files(ctx))
+    assert got.recent_miss and got.ambiguous and got.selected == ()
+    assert got.excluded["F0LT2610001"] == file_cues.EXCLUDE_OUTSIDE_RECENT
+
+
+@pytest.mark.parametrize("config", lane_eval.CONFIGS)
+def test_question_without_recent_finds_old_reports_directly(tmp_path, config):
+    """「최근」 이 없는 질문은 과거 자료 찾기다 — 한 달 창으로 좁히지 않는다(2026-12-15 KST)."""
+    store, ctx = lane_eval.build_archive(tmp_path, lane_eval.load_cases(), _latest_case())
+    engine, capture = lane_eval._engine(store, config)
+
+    ans = engine.answer(f"{SITE} 25년 12월 가정산서 정리해", ctx)
+
+    lines = lane_eval._evidence_lines(capture)
+    assert ans.reason == "answered"
+    assert any("| 공사원가 | 655억 | 25.12 기준 |" in ln for ln in lines)
+    assert any("/attachments/F0LT2512001/" in r.document_path for r in ans.evidence_refs)

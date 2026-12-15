@@ -4102,7 +4102,12 @@ class AnswerEngine:
             other_month = {
                 file_id
                 for file_id, code in (chosen.excluded or {}).items()
-                if code in (file_cues.EXCLUDE_NOT_LATEST, file_cues.EXCLUDE_PERIOD_MISMATCH)
+                if code
+                in (
+                    file_cues.EXCLUDE_NOT_LATEST,
+                    file_cues.EXCLUDE_PERIOD_MISMATCH,
+                    file_cues.EXCLUDE_OUTSIDE_RECENT,
+                )
             }
 
             def _twin(hit) -> bool:
