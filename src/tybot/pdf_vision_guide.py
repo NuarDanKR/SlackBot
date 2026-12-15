@@ -281,6 +281,79 @@ def active_entries(scopes: set[tuple[str, str]], *, tokens, conn) -> list[PageEn
     return [e for e in _latest_per_page([*picked, *siblings]) if e.page_key in matched_keys]
 
 
+def _candidate_file_keys(scopes, tokens, *, conn) -> set[tuple[str, str, str]]:
+    """Uncertain page text may locate a file, but can never become answer evidence."""
+    keyword_sql, keyword_params = keyword_filter(tokens)
+    if not scopes or not keyword_sql:
+        return set()
+    pairs = sorted(scopes)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT e.workspace, e.channel_id, e.file_id "
+            "FROM pdf_page_search_entry e "
+            "WHERE (e.workspace, e.channel_id) IN "
+            "(SELECT * FROM unnest(%(scope_ws)s::text[], %(scope_ch)s::text[])) "
+            f"AND e.status IN ('extracted', 'uncertain') {keyword_sql} "
+            "LIMIT %(lim)s",
+            {"scope_ws": [ws for ws, _ in pairs], "scope_ch": [ch for _, ch in pairs],
+             "lim": CANDIDATE_LIMIT, **keyword_params},
+        )
+        return {
+            (str(row["workspace"]), str(row["channel_id"]), str(row["file_id"]))
+            for row in cur.fetchall()
+        }
+
+
+def _named_file_key(store, ctx, query: str, scopes, candidate_keys) -> tuple[str, str, str] | None:
+    """Use a visible PDF title as a discovery hint only when two distinct cues agree."""
+    from . import file_cues, search_index
+    from .archive import attachment_reader
+
+    if not candidate_keys or not hasattr(store, "_inventory"):
+        return None
+    words = set(search_index.tokens_of(query)) - file_cues.GENERIC
+    compact = re.sub(r"\s+", "", query.lower())
+    candidates = set()
+    permitted = store.visible_predicate(ctx)
+    for key, paths in store._inventory.families(scopes).items():
+        if key not in candidate_keys:
+            continue
+        docs = [
+            doc for doc in (
+                attachment_reader.load_checked(Path(path), store.root, cache=store._attachments)
+                for path, _relative in paths
+            ) if doc is not None
+        ]
+        current = attachment_reader.current_by_file(docs)
+        if len(current) != 1:
+            continue
+        doc = current[0]
+        if not doc.name.lower().endswith(".pdf"):
+            continue
+        identifiers = file_cues._identifiers(doc.name)
+        matched = {
+            identifier for identifier in identifiers
+            if any(len(word) >= 3 and word in identifier for word in words)
+            or (len(identifier) >= 3 and identifier in compact)
+        }
+        if len(matched) >= 2 and permitted(attachment_reader.as_archive_doc(doc, store.root)):
+            candidates.add(key)
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def _file_entries(key: tuple[str, str, str], *, conn) -> list[PageEntry]:
+    """Fetch current projected pages of one visible file; the title is never evidence."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {_COLUMNS} FROM pdf_page_search_entry e "
+            "WHERE e.workspace=%(ws)s AND e.channel_id=%(ch)s AND e.file_id=%(file_id)s "
+            "ORDER BY e.created_at DESC LIMIT %(lim)s",
+            {"ws": key[0], "ch": key[1], "file_id": key[2], "lim": CANDIDATE_LIMIT},
+        )
+        rows = cur.fetchall()
+    return _latest_per_page(e for e in (_entry(r) for r in rows) if e is not None)
+
+
 def entries_by_revision(revision_ids: list[str], *, conn) -> dict[str, PageEntry]:
     """후속 질문 — revision_id 로 투영을 다시 읽고, 그 쪽의 최신 revision 과 견준다."""
     if not revision_ids:
@@ -575,6 +648,20 @@ def expand(store, ctx, query: str, *, conn=None, limit: int = MAX_PAGES) -> list
     try:
         scopes = _visible_scopes(store, ctx)
         entries = active_entries(scopes, tokens=tokens, conn=handle) if scopes else []
+        ranked = _matched(query, entries)
+        if scopes:
+            candidate_keys = _candidate_file_keys(scopes, tokens, conn=handle)
+            key = _named_file_key(store, ctx, query, scopes, candidate_keys)
+            if key is not None:
+                named = _file_entries(key, conn=handle)
+                named_ranked = _matched(query, named)
+                if not named_ranked:
+                    named_ranked = [(1, entry) for entry in sorted(named, key=lambda e: e.page_number)]
+                named_keys = {entry.page_key for _score, entry in named_ranked}
+                ranked = named_ranked + [
+                    item for item in ranked if item[1].page_key not in named_keys
+                ]
+                entries = [*named, *entries]
     except Exception as exc:  # noqa: BLE001 - DB 장애는 길잡이 없음으로 닫는다
         logger.warning("PDF 전사 투영을 읽지 못했습니다: %s", type(exc).__name__)
         return []
@@ -583,7 +670,7 @@ def expand(store, ctx, query: str, *, conn=None, limit: int = MAX_PAGES) -> list
             _close(handle)
     dropped: list[str] = []
     hits: list[VisionPageHit] = []
-    for score, entry in _matched(query, entries):
+    for score, entry in ranked:
         if len(hits) >= limit:
             break
         try:

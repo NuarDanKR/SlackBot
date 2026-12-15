@@ -2690,7 +2690,7 @@ class AnswerEngine:
                 [*(terms or []), *wanted_docs],
                 ctx,
                 workspace_filter=workspace_filter,
-                cutoff=cutoff,
+                cutoff="" if re.search(r"가장\s*최근|최신", question or "") else cutoff,
             )
             if vision_hits:
                 v_blocks, v_citations, v_parts, v_total = _blocks_from_hits(vision_hits, ctx)

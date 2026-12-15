@@ -43,20 +43,20 @@ REV = "rev-page3-0001"
 
 def _archive(root: Path, *, sha: str = SHA, with_object: bool = True, pdf: bytes = PDF,
              state: str = attachment_doc.PARTIAL, channel: str = CHANNEL,
-             channel_id: str = CH, human: bool = True) -> None:
+             channel_id: str = CH, human: bool = True, pdf_name: str = PDF_NAME) -> None:
     """채널 원문(첨부 줄) + 부분 변환 첨부 정본 + 원본 PDF."""
     writer.ingest(
         root, workspace=WS, channel=channel, channel_id=channel_id, acl=[channel],
         messages=[
             writer.IncomingMessage(
                 datetime(2026, 11, 12, 1, 0, tzinfo=UTC), "김현장",
-                f"[첨부:자동변환] {PDF_NAME} (pdf, 1MB) · id:{FID}",
+                f"[첨부:자동변환] {pdf_name} (pdf, 1MB) · id:{FID}",
                 source_ts="1794000000.000100",
             )
         ],
     )
     doc = attachment_doc.AttachmentDoc(
-        workspace=WS, channel_id=channel_id, channel=channel, file_id=FID, name=PDF_NAME,
+        workspace=WS, channel_id=channel_id, channel=channel, file_id=FID, name=pdf_name,
         revision="rev0000000001", visibility="private", acl=frozenset({channel}),
         text="1쪽 표지 하도급계약서", conversion_state=state,
         message_ts="1794000000.000100", filetype="pdf", sha256=sha,
@@ -68,7 +68,7 @@ def _archive(root: Path, *, sha: str = SHA, with_object: bool = True, pdf: bytes
     if with_object:
         objects = attachment_storage(root, WS, channel_id).objects_dir / FID
         objects.mkdir(parents=True, exist_ok=True)
-        (objects / PDF_NAME).write_bytes(pdf)
+        (objects / pdf_name).write_bytes(pdf)
 
 
 def _row(**over) -> dict:
@@ -111,6 +111,12 @@ class _PageConn:
                 conn.sql.append((sql, params))
                 if "ids" in params:
                     self.rows = [r for r in conn.rows if r["revision_id"] in params["ids"]]
+                elif "file_id" in params:
+                    self.rows = [
+                        r for r in conn.rows
+                        if (r["workspace"], r["channel_id"], r["file_id"])
+                        == (params["ws"], params["ch"], params["file_id"])
+                    ]
                 elif "fid" in params:
                     keys = set(zip(params["ws"], params["ch"], params["fid"], params["pg"],
                                    strict=True))
@@ -170,6 +176,42 @@ def test_first_question_finds_the_page_and_labels_it_as_a_derived_transcript(sto
     assert (hit.revision_id, hit.file_id, hit.page_number, hit.original_sha256) == (
         REV, FID, 3, SHA)
     assert hit.line.message_ts == "1794000000.000100"  # 출처가 원본 첨부 메시지로 간다
+
+
+def test_named_pdf_reaches_extracted_siblings_when_title_page_is_uncertain(tmp_path):
+    root = tmp_path / "archive"
+    _archive(root, pdf_name="2.가정산서(포항안동)26.10월말 기준.pdf")
+    store = ArchiveStore(root)
+    rows = [
+        _row(revision_id="cover", page_number=1, status="uncertain",
+             body="포항안동 가정산 표지"),
+        _row(revision_id="figures", page_number=2, body="손익 51억원"),
+        _row(revision_id="more", page_number=3, body="추정금액 300억원"),
+    ]
+    assert guide._named_file_key(store, _ctx(), "포항안동 현장의 최근 가정산 내용을 정리해", {(WS, CH)}, {(WS, CH, FID)}) == (WS, CH, FID)
+    hits = guide.expand(store, _ctx(), "포항안동 현장의 최근 가정산 내용을 정리해", conn=_PageConn(rows))
+    assert [h.page_number for h in hits] == [2, 3]
+    assert "손익 51억원" in hits[0].line.text
+    assert all(h.file_id == FID for h in hits)
+
+
+def test_latest_named_pdf_summary_keeps_older_report_date(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    _archive(root, pdf_name="2.가정산서(포항안동)26.10월말 기준.pdf")
+    store = ArchiveStore(root)
+    rows = [
+        _row(revision_id="cover", page_number=1, status="uncertain",
+             body="포항안동 가정산 표지"),
+        _row(revision_id="figures", page_number=2, body="손익 51억원"),
+    ]
+    monkeypatch.setattr(guide, "_connect", lambda: _PageConn(rows))
+    engine, provider = _engine(store)
+    result = engine.summarize(
+        _ctx(), days=1, question="포항안동 현장의 가장 최근 가정산 내용을 정리해",
+        terms=["포항안동", "가정산"],
+    )
+    assert result.reason == "answered"
+    assert any("손익 51억원" in m.content for call in provider.calls for m in call)
 
 
 def test_only_visible_channels_are_queried(store):
