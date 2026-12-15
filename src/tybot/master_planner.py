@@ -220,7 +220,9 @@ def _fallback_title(question: str, *, layout: str = "auto") -> str:
     return defaults.get(layout, "업무 답변")
 
 
-def artifact_for(task: Intent, *, canvas_requested: bool = False) -> ArtifactRequest:
+def artifact_for(
+    task: Intent, *, canvas_requested: bool = False, table_requested: bool = False
+) -> ArtifactRequest:
     """planner 제안 → 검증된 표시 요청.
 
     `canvas_requested` 는 사용자가 「캔버스로 답변해줘」 라고 **명시한** 경우다.
@@ -244,6 +246,11 @@ def artifact_for(task: Intent, *, canvas_requested: bool = False) -> ArtifactReq
     layout = (task.artifact_layout or "").strip().lower()
     if layout not in LAYOUTS:
         layout = "auto"
+    if table_requested and layout in ("auto", "report"):
+        # 사용자가 「표로」 라고 **명시한** 경우(2026-12-15). Canvas 지시를 질문에서 지우면
+        # 「캔버스로 표로 정리해줘」 의 「표로」 도 함께 사라져, 판정이 auto 면 답변 모델이
+        # 표 요청을 모른다. 명시 요청은 판정보다 세다 — timeline·calendar_grid 는 그대로.
+        layout = "table"
 
     question = task.question or task.standalone_question or ""
     title, source = _clean_title(task.artifact_title, question=question)
@@ -397,6 +404,7 @@ def from_intents(
     planner_model: str = "",
     decision_id: str = "",
     canvas_requested: bool = False,
+    table_requested: bool = False,
 ) -> MasterDecision:
     """분해 결과를 오케스트레이션 판정으로 옮긴다.
 
@@ -425,7 +433,9 @@ def from_intents(
                 original_fragment=fragment,
                 standalone_question=standalone,
                 research_question=_research_question(task, standalone),
-                artifact=artifact_for(task, canvas_requested=canvas_requested),
+                artifact=artifact_for(
+                    task, canvas_requested=canvas_requested, table_requested=table_requested
+                ),
                 required_capability=capability_for(kind, task.required_capability),
                 suggested_specialist=(task.suggested_specialist or "").strip().lower(),
                 routing_confidence=float(task.routing_confidence or 0.0),

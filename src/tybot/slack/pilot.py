@@ -83,6 +83,7 @@ from ..attachment_trace import confirm_archived
 from ..audit import DM_CONTEXT_MINUTES, THREAD_TURNS, QALog, QARecord
 from ..autojoin import on_channel_event, sweep
 from ..bot_access import DENY_MESSAGE
+from ..canvas_answer import TABLE_REQUEST_RE
 from ..canvas_answer import create as create_answer_canvas
 from ..canvas_answer import grant_channel as grant_canvas_channel
 from ..canvas_answer import grant_user as grant_canvas_user
@@ -4158,6 +4159,8 @@ class WorkspaceBot:
             # 「캔버스로 답변해줘」 라는 **명시 요청**은 LLM 판정보다 세다.
             # 분류기가 죽어도 사용자가 말한 것은 살아 있어야 한다(설계 §3.1 B).
             canvas_requested=canvas_requested,
+            # 「표로」 는 Canvas 지시와 함께 질문에서 지워질 수 있다 — 원문으로 본다.
+            table_requested=bool(TABLE_REQUEST_RE.search(raw_text)),
         )
         planner_model = decision.planner_model
         # 표시 요청은 **첫 작업의 것**을 쓴다. 복합 질문이라도 산출물은 하나이고,

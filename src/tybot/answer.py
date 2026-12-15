@@ -1857,6 +1857,12 @@ def _live_period_hits(doc, messages, *, cutoff: str, terms, limit: int = LIVE_SU
     return out
 
 
+def _with_table_directive(prompt: str, question: str, task) -> str:
+    from .canvas_answer import with_table_directive
+
+    return with_table_directive(prompt, question, task)
+
+
 def _evidence_block(hits: list[SearchHit]) -> str:
     return "\n".join(
         f"[{h.line.ts}] ({h.doc.channel}) {h.line.speaker}: {h.line.text}" for h in hits
@@ -3021,6 +3027,7 @@ class AnswerEngine:
             "[[SOURCE_번호]]를 붙이세요. 사용하지 않은 블록은 표시하지 마세요. "
             "번호는 위 원문에 있는 것만 사용하세요."
         )
+        summary_prompt = _with_table_directive(summary_prompt, question or "", task)
         messages = [
             Message("system", _with_user_memory(self._prompts.summary, ctx)),
             Message("user", summary_prompt),
@@ -3396,6 +3403,87 @@ class AnswerEngine:
         return self._router
 
     def respond(
+        self,
+        question: str,
+        ctx: RequestContext,
+        intent: Intent | None = None,
+        *,
+        followup=None,
+        task=None,
+        seed_hits=(),
+    ) -> Answer:
+        """아카이브로 답할 수 있는 의도를 처리한다. 표를 요청받았으면 표인지 확인한다.
+
+        TYBot·VIPBot·전문 봇 경로가 모두 여기를 지난다 — 표 확인을 한 곳에 둔다.
+        """
+        ans = self._respond(
+            question, ctx, intent, followup=followup, task=task, seed_hits=seed_hits
+        )
+        return self._ensure_table(ans, question, task)
+
+    def _ensure_table(self, ans: Answer, question: str, task) -> Answer:
+        """표를 요청받은 답이 Markdown 표가 아니면 **형식만** 한 번 다시 맡긴다.
+
+        - 근거 원문은 다시 보내지 않는다. 입력은 이미 쓴 답(상한 3,000자 안팎)뿐이라
+          추가 비용은 답변 1회의 일부다(근거 40줄을 다시 보내는 재질문보다 훨씬 작다)
+        - 다시 쓴 글의 숫자·날짜 묶음이 원래 답과 **똑같을 때만** 받는다
+          (`_specialist_render_is_safe`). 합계를 계산해 넣었거나 값이 바뀌면 버린다
+        - 실패하면 원래 답을 그대로 두고 「표로 정리하지 못했다」 고 밝힌다
+        """
+        from .canvas_answer import (
+            TABLE_NOT_MADE,
+            TABLE_REFORMAT_PROMPT,
+            has_markdown_table,
+            table_requested,
+        )
+
+        if ans.reason != "answered" or not table_requested(question, task):
+            return ans
+        original = str(ans.text or "")
+        if not original.strip() or has_markdown_table(original) or TABLE_NOT_MADE in original:
+            # 이미 표이거나 이번 요청에서 한 번 판정했다(재귀 경로가 두 번 맡기지 않게).
+            return ans
+        retries = int(getattr(ans, "format_retry_count", 0) or 0) + 1
+        try:
+            resp = self._router.complete(
+                [
+                    Message("system", TABLE_REFORMAT_PROMPT),
+                    Message(
+                        "user",
+                        f"<question>\n{question}\n</question>\n\n<answer>\n{original}\n</answer>",
+                    ),
+                ],
+                model=ans.model or None,
+                sensitivity=self._sensitivity,
+                max_tokens=self._output_limit(1800),
+            )
+            rendered = str(resp.text or "").strip()
+        except Exception as exc:  # noqa: BLE001 - 원래 답이 남는다
+            logger.warning("표 형식 재작성 실패: %s", type(exc).__name__)
+            resp, rendered = None, ""
+        if (
+            resp is not None
+            and rendered
+            and has_markdown_table(rendered)
+            and _specialist_render_is_safe(original, rendered)
+        ):
+            logger.info("표 형식 재작성 1회 적용 cost=$%.4f", resp.cost_usd)
+            return replace(
+                ans,
+                text=rendered,
+                cost_usd=ans.cost_usd + resp.cost_usd,
+                format_retry_count=retries,
+            )
+        extra = resp.cost_usd if resp is not None else 0.0
+        logger.info("표 형식 재작성 거절(원래 답 유지)")
+        return replace(
+            ans,
+            text=f"{original}\n\n{TABLE_NOT_MADE}",
+            cost_usd=ans.cost_usd + extra,
+            format_retry_count=retries,
+        )
+
+    def _respond(
         self,
         question: str,
         ctx: RequestContext,
@@ -4617,6 +4705,9 @@ class AnswerEngine:
         partial = _partial_attachments(self._store.root, hits)
         visual = _visual_originals(self._store.root, hits)
         prompt = with_prior_answer(f"<원문>\n{_evidence_block(hits)}\n</원문>\n\n질문: {q}", task)
+        # 「표로」·`artifact.layout=table` 은 답변 모델에도 닿아야 한다. Canvas 선택만 바꾸면
+        # 모델은 Slack 목록 규칙대로 글머리표를 쓰고 Canvas 는 그것을 옮길 뿐이다.
+        prompt = _with_table_directive(prompt, q, task)
         note_block = _attachment_note_block(attachment_notes)
         if note_block:
             prompt = f"{prompt}\n\n{note_block}"
