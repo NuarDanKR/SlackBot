@@ -207,7 +207,15 @@ def conversion_stamp(filetype: str, coverage=None, *, produced: bool) -> dict:
 
 
 class ConvertError(RuntimeError):
-    """변환 실패. 목록 줄은 남기고 경고로 올린다."""
+    """변환 실패. 목록 줄은 남기고 경고로 올린다.
+
+    `detail_code` 는 세부 원인 고정 코드(`external_convert.DETAIL_CODES`)다. 큐 재시도 정책의
+    열쇠(`error_code`)는 바꾸지 않고 진단에만 쓴다(B-113 야간 점검).
+    """
+
+    def __init__(self, *args, detail_code: str = "") -> None:
+        super().__init__(*args)
+        self.detail_code = detail_code
 
 
 def _clip(s: object) -> str:
@@ -432,7 +440,9 @@ def _xlsx_basic(data: bytes) -> list[str]:
     try:
         from openpyxl import load_workbook
     except ImportError as e:
-        raise ConvertError("openpyxl 미설치 - pip install openpyxl") from e
+        raise ConvertError(
+            "openpyxl 미설치 - pip install openpyxl", detail_code="dependency_missing"
+        ) from e
 
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     try:
@@ -513,7 +523,9 @@ def _docx_basic(data: bytes) -> list[str]:
     try:
         import docx
     except ImportError as e:
-        raise ConvertError("python-docx 미설치 - pip install python-docx") from e
+        raise ConvertError(
+            "python-docx 미설치 - pip install python-docx", detail_code="dependency_missing"
+        ) from e
 
     d = docx.Document(io.BytesIO(data))
     out = [_clip(p.text) for p in d.paragraphs if p.text.strip()]
@@ -528,7 +540,9 @@ def _pptx_basic(data: bytes) -> list[str]:
     try:
         from pptx import Presentation
     except ImportError as e:
-        raise ConvertError("python-pptx 미설치 - pip install python-pptx") from e
+        raise ConvertError(
+            "python-pptx 미설치 - pip install python-pptx", detail_code="dependency_missing"
+        ) from e
 
     prs = Presentation(io.BytesIO(data))
     out: list[str] = []
@@ -635,11 +649,14 @@ def _pdf(data: bytes) -> list[str]:
     try:
         from pypdf import PdfReader
     except ImportError as e:
-        raise ConvertError("pypdf 미설치 - pip install pypdf") from e
+        raise ConvertError("pypdf 미설치 - pip install pypdf", detail_code="dependency_missing") from e
 
-    reader = PdfReader(io.BytesIO(data))
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception as e:
+        raise ConvertError("PDF 구조를 읽지 못했다", detail_code="pdf_unreadable") from e
     if getattr(reader, "is_encrypted", False):
-        raise ConvertError("암호가 걸린 PDF - 변환하지 않음")
+        raise ConvertError("암호가 걸린 PDF - 변환하지 않음", detail_code="pdf_encrypted")
 
     total_pages = len(reader.pages)
     text, unread = _pdf_text_layer(reader)
@@ -727,8 +744,13 @@ def _pdf(data: bytes) -> list[str]:
 
     if not out:
         if ocr_unavailable:
-            raise ConvertError(f"텍스트 레이어 없음 - OCR 변환기 미설치: {ocr_unavailable}")
-        raise ConvertError("스캔 PDF OCR 실패: 어느 쪽에서도 본문을 얻지 못했다")
+            raise ConvertError(
+                f"텍스트 레이어 없음 - OCR 변환기 미설치: {ocr_unavailable}",
+                detail_code="ocr_unavailable",
+            )
+        raise ConvertError(
+            "스캔 PDF OCR 실패: 어느 쪽에서도 본문을 얻지 못했다", detail_code="no_text_extracted"
+        )
 
     # 안내 줄은 본문이 있을 때만 붙인다 — 안내만 남으면 그것이 본문으로 보인다.
     if over_limit:
@@ -757,7 +779,8 @@ def _hwpx_basic(data: bytes) -> list[str]:
         from defusedxml.ElementTree import ParseError, fromstring
     except ImportError as e:
         raise ConvertError(
-            "defusedxml 미설치 - 사용자 XML 을 표준 파서로 열지 않는다. pip install defusedxml"
+            "defusedxml 미설치 - 사용자 XML 을 표준 파서로 열지 않는다. pip install defusedxml",
+            detail_code="dependency_missing",
         ) from e
 
     out: list[str] = []
@@ -765,7 +788,7 @@ def _hwpx_basic(data: bytes) -> list[str]:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             names = [n for n in z.namelist() if n.startswith("Contents/") and n.endswith(".xml")]
             if not names:
-                raise ConvertError("hwpx 구조가 예상과 다르다")
+                raise ConvertError("hwpx 구조가 예상과 다르다", detail_code="structure_invalid")
             for name in sorted(names):
                 try:
                     root = fromstring(z.read(name))
@@ -774,7 +797,10 @@ def _hwpx_basic(data: bytes) -> list[str]:
                 except DefusedXmlException as e:
                     # 외부 엔티티·엔티티 폭탄 등. 방어했다는 사실을 남기고 파일 전체를 거부한다.
                     logger.warning("악성 XML 구조 감지 - 변환 거부: %s", e)
-                    raise ConvertError(f"안전하지 않은 XML 구조: {e.__class__.__name__}") from e
+                    raise ConvertError(
+                        f"안전하지 않은 XML 구조: {e.__class__.__name__}",
+                        detail_code="structure_invalid",
+                    ) from e
                 buf: list[str] = []
                 for el in root.iter():
                     tag = el.tag.rsplit("}", 1)[-1]
@@ -784,9 +810,11 @@ def _hwpx_basic(data: bytes) -> list[str]:
                     joined = re.sub(r"\s{2,}", " ", " ".join(buf))
                     out.extend(_clip(ln) for ln in joined.split("\n"))
     except zipfile.BadZipFile as e:
-        raise ConvertError("hwpx 파일이 손상됐거나 구형 hwp 형식") from e
+        raise ConvertError(
+            "hwpx 파일이 손상됐거나 구형 hwp 형식", detail_code="structure_invalid"
+        ) from e
     if not out:
-        raise ConvertError("hwpx 에서 텍스트를 찾지 못했다")
+        raise ConvertError("hwpx 에서 텍스트를 찾지 못했다", detail_code="no_text_extracted")
     return _finish(out)
 
 
@@ -1079,17 +1107,19 @@ def _require_direct_conversion(filetype: str) -> None:
         "변환 앱(rhwp)에 위임된 형식이라 직접 변환하지 않습니다"
         if on else "변환 정책(rhwp 위임 여부)을 확인할 수 없어 직접 변환하지 않습니다"
     )
-    raise ConvertError(detail) from ExternalConversionError(detail, code=code, retryable=False)
+    raise ConvertError(detail, detail_code="hwp_excluded") from ExternalConversionError(
+        detail, code=code, retryable=False
+    )
 
 
 def convert(filetype: str, data: bytes) -> list[str]:
     """확장자별 변환. 실패는 ConvertError 로 올린다."""
     fn = _HANDLERS.get(filetype.lower())
     if fn is None:
-        raise ConvertError(f"'{filetype}' 은 변환 대상이 아니다")
+        raise ConvertError(f"'{filetype}' 은 변환 대상이 아니다", detail_code="unsupported_type")
     _require_direct_conversion(filetype)
     if not data:
-        raise ConvertError("빈 파일")
+        raise ConvertError("빈 파일", detail_code="empty_file")
     if os.getenv("TYBOT_CONVERT_SPOOL"):
         from pathlib import Path
 
@@ -1106,5 +1136,8 @@ def convert_local(filetype: str, data: bytes) -> list[str]:
     """Worker entry point; never routes back into the spool client."""
     fn = _HANDLERS.get(filetype.lower())
     if fn is None or not data:
-        raise ConvertError("Unsupported or empty document")
+        raise ConvertError(
+            "Unsupported or empty document",
+            detail_code="unsupported_type" if fn is None else "empty_file",
+        )
     return fn(data)

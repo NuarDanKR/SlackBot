@@ -111,6 +111,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="B-80 PDF 페이지 Vision 소급 (기본 dry-run)")
     ap.add_argument("--workspace", default="")
     ap.add_argument("--file", action="append", default=[], help="Slack 파일 ID 로 좁히기")
+    ap.add_argument(
+        "--from-nightly",
+        action="store_true",
+        help="야간 변환 재점검이 남긴 부분 변환 PDF 좌표(vision-handoff-last.json)로 좁히기. "
+        "좁히기일 뿐 전송 허가가 아니다 — 기본 dry-run, apply 조건은 그대로",
+    )
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--project", action="store_true",
                     help="이미 저장된 전사(실패·보류는 본문 없는 묘비)를 검색 투영에 소급(멱등, 모델 호출 없음)")
@@ -129,6 +135,15 @@ def main(argv: list[str] | None = None) -> int:
     if not archive or not Path(archive).is_dir():
         print("ARCHIVE_DIR 이 없거나 디렉터리가 아닙니다.", file=sys.stderr)
         return EXIT_INPUT
+
+    if args.from_nightly:
+        from tybot.conversion_recheck import read_vision_handoff
+
+        handed = [str(f["file_id"]) for f in read_vision_handoff(archive)]
+        if not handed:
+            print("야간 재점검이 남긴 Vision 소급 계획이 없습니다.", file=sys.stderr)
+            return EXIT_OK
+        args.file = [f for f in args.file if f in handed] if args.file else handed
 
     if args.project:
         import psycopg

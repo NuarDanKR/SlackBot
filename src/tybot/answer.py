@@ -289,6 +289,35 @@ def _identity(doc) -> tuple[str, str, str]:
     return (str(doc.workspace or ""), str(doc.channel_id or ""), Path(doc.path).parent.name)
 
 
+#: `lane_stats.fileTrace` 의 파일 ID 목록 상한(QA 기록 크기를 묶는다).
+FILE_TRACE_MAX = 20
+
+
+def _attachment_ids(hits) -> list[str]:
+    """근거 줄의 첨부 파일 ID(정본 경로의 파일 ID 폴더), 처음 나온 순서."""
+    out: list[str] = []
+    for hit in hits or ():
+        if evidence_lanes.hit_kind(hit) != "attachment":
+            continue
+        file_id = _identity(hit.doc)[2]
+        if file_id and file_id not in out:
+            out.append(file_id)
+    return out[:FILE_TRACE_MAX]
+
+
+def _file_trace(cue, hits, extra_excluded=None) -> dict:
+    """후보·모델 입력·제외 사유를 B-113 파일 추적 계약으로 기록한다."""
+    excluded = [*(getattr(cue, "excluded", None) or {}).items(), *(extra_excluded or {}).items()]
+    model_input = _attachment_ids(hits)
+    candidates = [*(getattr(cue, "considered", None) or ()), *model_input]
+    candidates += [file_id for file_id, _code in excluded]
+    return evidence_lanes.file_trace(
+        candidates=candidates[: 3 * FILE_TRACE_MAX],
+        inputs=model_input,
+        excluded=excluded[:FILE_TRACE_MAX],
+    )
+
+
 def _stem_identities(names, hits):
     """이름 줄기로 지목한 파일의 정체성. 같은 이름이 둘 이상의 문서면 고르지 않고 되묻는다."""
     found: dict[tuple[str, str, str], file_cues.FileCandidate] = {}
@@ -3419,6 +3448,12 @@ class AnswerEngine:
                 context_resolution=followup.resolution,
             )
 
+        refocused = self._refocus_followup(
+            q, ctx, intent, followup, model=model, task=task, seed_hits=seed_hits
+        )
+        if refocused is not None:
+            return refocused
+
         followup_hits = list(followup.evidence_hits or ())
         scoped_hits = _filter_scoped_hits(followup_hits, ctx)
         scope_rejected = len(scoped_hits) != len(followup_hits)
@@ -3559,6 +3594,52 @@ class AnswerEngine:
             ctx.channel_id or "-",
             followup.log_line(),
         )
+        return ans
+
+    def _refocus_followup(
+        self, q: str, ctx, intent, followup, *, model=None, task=None, seed_hits=()
+    ) -> Answer | None:
+        """후속 질문이 **다른 문서**(문서 종류·기준월 변경)를 원하면 새로 찾는다(`followup_refocus`).
+
+        B-108 「좁힌 후속은 넓히지 않는다」 는 같은 문서를 다시 보는 후속의 규칙이다. 「해당 현장의
+        금년도 지난월 업무보고」 는 같은 대상의 다른 문서라, 이전 좌표 안에서 찾으면 「없다」 가
+        정답처럼 보인다. 이전 질문은 대상 식별에만 쓰고, 검색은 현재 권한으로 처음부터 한다.
+        형식 변경(「표로」)·되물음 대기는 여기 오지 않는다.
+        """
+        from dataclasses import replace as _replace
+
+        from . import followup_refocus
+
+        if intent.format_only or getattr(followup, "needs_clarification", False):
+            return None
+        decision = followup_refocus.decide(
+            q,
+            prior_questions=list(getattr(followup, "prior_questions", None) or ()),
+            prior_hits=list(getattr(followup, "target_hits", None) or followup.evidence_hits or ()),
+        )
+        if decision is None:
+            return None
+        logger.info(
+            "followup 다른 문서 -> 새 검색 ws=%s reason=%s target=%d period=%s",
+            ctx.workspace,
+            decision.reason,
+            len(decision.target),
+            "yes" if decision.period else "no",
+        )
+        fresh = _replace(
+            intent,
+            question=decision.question,
+            terms=decision.terms,
+            reference_mode="none",
+            reference_turn=0,
+            topic_terms=[],
+            referenced_record_ids=[],
+        )
+        flag = f"@{model} " if model else ""
+        ans = self.respond(f"{flag}{decision.question}", ctx, fresh, task=task, seed_hits=seed_hits)
+        ans.text = f"{decision.lead()}\n\n{ans.text}"
+        ans.context_parent_ids = list(followup.parent_record_ids)
+        ans.context_resolution = followup_refocus.RESOLUTION
         return ans
 
     @staticmethod
@@ -4029,23 +4110,40 @@ class AnswerEngine:
         trace_candidates: list[str] = [
             c.file_id for c in (*getattr(chosen, "selected", ()), *getattr(chosen, "choices", ()))
         ]
-        trace_excluded: list[tuple[str, str]] = []
+        trace_excluded: list[tuple[str, str]] = list(
+            (getattr(chosen, "excluded", None) or {}).items()
+        )
         if chosen is not None and chosen.selected:
             # 지목한 문서와 **이름만 같은** 다른 문서(다른 달·다른 채널)는 근거에서 뺀다. 모델은
             # 이름으로 둘을 구분할 수 없어 다른 문서의 숫자를 지목 문서의 것으로 읽는다.
             same_name = set(chosen.names)
 
-            def _twin(hit) -> bool:
-                return (
-                    evidence_lanes.hit_kind(hit) == "attachment"
-                    and evidence_lanes.file_name(hit) in same_name
-                    and _identity(hit.doc) not in chosen.keys
+            # 단서 판정이 **다른 기준월**이라 뺀 같은 대상의 보고서(「가장 최근」 의 옛 달, 질문과
+            # 다른 달)도 뺀다. 사람은 어느 달의 문서인지 정했다 — 다른 달 숫자가 같은 자리에 오면
+            # 모델이 그 숫자를 지목 문서의 것으로 읽는다.
+            other_month = {
+                file_id
+                for file_id, code in (chosen.excluded or {}).items()
+                if code
+                in (
+                    file_cues.EXCLUDE_NOT_LATEST,
+                    file_cues.EXCLUDE_PERIOD_MISMATCH,
+                    file_cues.EXCLUDE_OUTSIDE_RECENT,
                 )
+            }
+
+            def _twin(hit) -> bool:
+                if evidence_lanes.hit_kind(hit) != "attachment":
+                    return False
+                identity = _identity(hit.doc)
+                if identity in chosen.keys:
+                    return False
+                return evidence_lanes.file_name(hit) in same_name or identity[2] in other_month
 
             trace_excluded += [
                 (_attachment_file_id(h), evidence_lanes.EXCLUDED_SAME_NAME)
                 for h in [*hits, *semantic_hits]
-                if _twin(h)
+                if _twin(h) and _identity(h.doc)[2] not in other_month
             ]
             hits = [h for h in hits if not _twin(h)]
             semantic_hits = tuple(h for h in semantic_hits if not _twin(h))
@@ -4216,7 +4314,10 @@ class AnswerEngine:
             reopen=True,
             path=path,
         )
-        evidence_lanes.note_lanes(_lane_stats(None, None, arranged.stats, started=started))
+        evidence_lanes.note_lanes(_lane_stats(
+            None, None, {**arranged.stats, evidence_lanes.FILE_TRACE: _file_trace(None, arranged.hits)},
+            started=started,
+        ))
         return arranged.hits
 
     def answer(
@@ -4505,6 +4606,7 @@ class AnswerEngine:
         # API 가 붙인 구조화된 인용(페이지 포함). 모델이 쓴 문장이 아니라서
         # 우리가 지어낸 출처가 아니라는 점이 중요하다.
         citations += documents.citation_lines(getattr(resp.raw, "content", None))
+        evidence_refs = refs_from_hits(hits, self._store.root)
         return Answer(
             answer_text,
             citations,
@@ -4516,7 +4618,7 @@ class AnswerEngine:
             withheld=withheld,
             attachment_notes=attachment_notes,
             partial_attachments=partial,
-            evidence_refs=refs_from_hits(hits, self._store.root),
+            evidence_refs=evidence_refs,
             attachment_refs=_attachment_refs(self._store.root, hits),
             subject_terms=list(terms or []),
             context_resolution="transmitted_evidence",

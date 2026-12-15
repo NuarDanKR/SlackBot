@@ -305,7 +305,7 @@ def _candidate_file_keys(scopes, tokens, *, conn) -> set[tuple[str, str, str]]:
 
 
 def _named_file_key(store, ctx, query: str, scopes, candidate_keys) -> tuple[str, str, str] | None:
-    """Use a visible PDF title as a discovery hint only when two distinct cues agree."""
+    """Use a visible PDF title when an identifier and document type agree."""
     from . import file_cues, search_index
     from .archive import attachment_reader
 
@@ -336,7 +336,10 @@ def _named_file_key(store, ctx, query: str, scopes, candidate_keys) -> tuple[str
             if any(len(word) >= 3 and word in identifier for word in words)
             or (len(identifier) >= 3 and identifier in compact)
         }
-        if len(matched) >= 2 and permitted(attachment_reader.as_archive_doc(doc, store.root)):
+        type_match = bool(file_cues.doc_types(query) & file_cues.doc_types(doc.name))
+        if (len(matched) >= 2 or (matched and type_match)) and permitted(
+            attachment_reader.as_archive_doc(doc, store.root)
+        ):
             candidates.add(key)
     return next(iter(candidates)) if len(candidates) == 1 else None
 
