@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from tybot.failures import failure_message
+from tybot.gateway.cost import CostLimitExceeded
 from tybot.intent import PlanningUnavailable, plan
 
 
@@ -67,6 +68,28 @@ def test_vip_planner_recovers_from_invalid_primary_output():
     assert router.models == ["claude-sonnet-5-5", "claude-haiku-4-5-20251001"]
     assert tasks[0].kind == "summary"
     assert tasks[0].planner_model == "claude-haiku-4-5-20251001"
+
+
+def test_budget_exhaustion_is_not_reported_as_planning_failure():
+    class ExhaustedRouter:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, *args, **kwargs):
+            self.calls += 1
+            raise CostLimitExceeded("전체 일별 비용 상한 초과")
+
+    router = ExhaustedRouter()
+    with pytest.raises(CostLimitExceeded) as error:
+        plan(
+            "최근 1주일간 경영 핵심 사안 10개를 알려줘",
+            router,
+            planner_model="claude-sonnet-5-5",
+            allow_rule_fallback=False,
+        )
+
+    assert router.calls == 1
+    assert "일별 비용 상한 초과" in failure_message(error.value)
 
 
 def test_master_v2_does_not_use_rules_without_a_router():

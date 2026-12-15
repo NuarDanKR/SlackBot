@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from time import monotonic as _monotonic
 
 from .gateway.base import Message, Sensitivity
+from .gateway.cost import CostLimitExceeded
 from .gateway.router import ModelNotAllowed, Router, UnknownModel
 
 logger = logging.getLogger("tybot.intent")
@@ -1256,6 +1257,8 @@ def _planner_json(router: Router, messages, resp, *, cap: int, clock, ends_at: f
                 max_tokens=PLANNER_RETRY_MAX_TOKENS,
                 timeout_seconds=left,
             )
+        except CostLimitExceeded:
+            raise
         except Exception as exc:
             # 재시도 자체가 막혔다(비용 상한·모델 장애·시간 초과). **첫 실패를
             # 올린다** — 사람이 봐야 할 것은 「잘렸다」 이지 「재시도가 안 됐다」 가
@@ -1346,6 +1349,10 @@ def plan(
         except (UnknownModel, ModelNotAllowed) as e:
             last_error = e
             logger.info("분류 모델 %s 사용 불가(%s) - 다음 후보 시도", model, type(e).__name__)
+        except CostLimitExceeded:
+            # 전체 비용 상한은 모델을 바꿔도 우회할 수 없다. 원인을 그대로
+            # 전달해야 사용자가 분류 장애로 오해하고 재시도하지 않는다.
+            raise
         except Exception as e:
             last_error = e
             logger.warning("분해 호출 실패 model=%s error=%s - 다음 후보 시도", model, type(e).__name__)
@@ -1441,6 +1448,8 @@ def plan(
             )
         if not tasks:
             raise PlannerOutputError("유효한 task 없음")
+    except CostLimitExceeded:
+        raise
     except Exception as e:
         # **실제로 읽은 응답**으로 찍는다. 재시도의 파싱이 실패하면 바깥 `resp` 는
         # 아직 첫 응답이라, 그대로 찍으면 옛 `stop_reason` 과 옛 토큰 수가 남는다.
