@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tybot import workspaces
@@ -343,7 +345,12 @@ class _Fake:
         from tybot.gateway.base import LLMResponse
 
         self.calls.append(list(messages))
-        return LLMResponse("정리 결과", spec.model, self.name, 200, 40, 0.001)
+        text = "정리 결과"
+        prompt = messages[-1].content
+        if "SOURCE_번호" in prompt:
+            match = re.search(r"\[pilot\] 채널[^\n]*\[SOURCE_(\d+)\]", prompt)
+            text += f" [[SOURCE_{match.group(1) if match else 1}]]"
+        return LLMResponse(text, spec.model, self.name, 200, 40, 0.001)
 
 
 def _engine(tmp_path):

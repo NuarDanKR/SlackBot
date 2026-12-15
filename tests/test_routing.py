@@ -53,7 +53,10 @@ class FakeProvider:
             )
             return LLMResponse(payload, spec.model, self.name, 200, 30, 0.0002)
         self.calls.append(list(messages))
-        return LLMResponse("정리 결과", spec.model, self.name, 300, 60, 0.002)
+        text = "정리 결과"
+        if "SOURCE_번호" in messages[-1].content:
+            text += " [[SOURCE_1]]"
+        return LLMResponse(text, spec.model, self.name, 300, 60, 0.002)
 
 
 @pytest.fixture

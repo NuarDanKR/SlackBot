@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -254,7 +255,16 @@ class _Provider:
 
     def complete(self, spec, messages, *, max_tokens=1024, temperature=0.0):
         self.calls.append(list(messages))
-        return LLMResponse("계약금액은 3억 2천만원입니다.", spec.model, self.name, 10, 5, 0.0)
+        text = "계약금액은 3억 2천만원입니다."
+        prompt = messages[-1].content
+        if "SOURCE_번호" in prompt:
+            markers = list(re.finditer(r"\[SOURCE_(\d+)\]", prompt))
+            for index, marker in enumerate(markers):
+                end = markers[index + 1].start() if index + 1 < len(markers) else len(prompt)
+                if "[AI 문서 전사·파생 · PDF 3쪽]" in prompt[marker.end():end]:
+                    text += f" [[SOURCE_{marker.group(1)}]]"
+                    break
+        return LLMResponse(text, spec.model, self.name, 10, 5, 0.0)
 
 
 def _engine(store):
