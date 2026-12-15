@@ -213,6 +213,24 @@ def test_indexed_sources_include_withheld_revisions_and_can_be_channel_scoped() 
     )
 
 
+def test_indexed_sources_count_equivalent_old_revisions_as_done() -> None:
+    """판을 올려도 옛 판으로 끝난 사진을 전부 다시 보내지 않는다(2026-12-15 표 전사)."""
+    connection = ScriptedConnection([[]])
+
+    ImageDescriptionStore(connection).indexed_sources(
+        "tyit", prompt_revision="prompt-v3", equivalent=("prompt-v2", "prompt-v3")
+    )
+
+    query = next(event for event in connection.events if isinstance(event, tuple))
+    assert "workspace=%s AND prompt_revision = ANY(%s)" in query[0]
+    assert query[1] == (
+        "tyit",
+        ["prompt-v3", "prompt-v2"],
+        "tyit",
+        ["prompt-v3", "prompt-v2"],
+    )
+
+
 def test_indexed_sources_require_a_workspace() -> None:
     with pytest.raises(ImageDescriptionDenied, match="workspace_required"):
         ImageDescriptionStore(ScriptedConnection([])).indexed_sources(

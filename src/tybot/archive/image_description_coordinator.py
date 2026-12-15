@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .image_description import (
+    EQUIVALENT_PROMPT_REVISIONS,
     ERROR_MODEL_ERROR,
     ERROR_MODEL_TIMEOUT,
     PROMPT_REVISION,
@@ -143,7 +144,9 @@ def run_approved_batch(
     봇 생성 여부를 제공한다. 어느 콜백도 실패 본문을 결과에 싣지 않는다.
     """
     current = tuple(doc for doc in docs if doc.workspace == workspace)
-    indexed = store.indexed_sources(workspace, prompt_revision=PROMPT_REVISION)
+    indexed = store.indexed_sources(
+        workspace, prompt_revision=PROMPT_REVISION, equivalent=EQUIVALENT_PROMPT_REVISIONS
+    )
     human = confirmed_human_file_ids(current)
     selection = select_image_candidates(
         current,
@@ -154,10 +157,17 @@ def run_approved_batch(
     candidates = list(selection.candidates)
     if retries:
         # 사람이 요청한 재처리는 한도 뒤로 밀리지 않게 앞에 세운다. 전체 수는 한도 그대로.
+        asked_docs = tuple(doc for doc in current if (doc.channel_id, doc.file_id) in retries)
+        # 사람이 지목한 재처리는 「이미 처리함」 이어도 보낸다 — 표가 섞인 옛 전사를 새 판으로
+        # 다시 받는 경로다(`image_table_reprocess`). 그 밖의 사진의 판정은 그대로다.
+        asked_keys = {
+            (doc.workspace or "", doc.channel_id or "", (doc.sha256 or "").strip().lower())
+            for doc in asked_docs
+        }
         asked = select_image_candidates(
-            tuple(doc for doc in current if (doc.channel_id, doc.file_id) in retries),
+            asked_docs,
             human_file_ids=human,
-            already_indexed=indexed,
+            already_indexed=frozenset(indexed) - asked_keys,
             limit=limit,
         ).candidates
         keys = {(c.channel_id, c.file_id) for c in asked}

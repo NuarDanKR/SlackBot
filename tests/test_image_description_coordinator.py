@@ -5,7 +5,12 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from tybot.archive.attachment_doc import AttachmentDoc
-from tybot.archive.image_description import ERROR_MODEL_ERROR, PROMPT_REVISION, ImageInput
+from tybot.archive.image_description import (
+    EQUIVALENT_PROMPT_REVISIONS,
+    ERROR_MODEL_ERROR,
+    PROMPT_REVISION,
+    ImageInput,
+)
 from tybot.archive.image_description_clearance import SafetyAssessment
 from tybot.archive.image_description_coordinator import (
     run_approved_batch,
@@ -54,9 +59,11 @@ class Store:
         self.indexed = frozenset(indexed)
         self.reserved = []
 
-    def indexed_sources(self, workspace, *, prompt_revision):
+    def indexed_sources(self, workspace, *, prompt_revision, equivalent=()):
         assert workspace == "tyit"
         assert prompt_revision == PROMPT_REVISION
+        # 판을 올려도 옛 판으로 끝난 사진을 다시 보내지 않는다(2026-12-15 표 전사).
+        assert equivalent == EQUIVALENT_PROMPT_REVISIONS
         return self.indexed
 
     def reserve(self, image, **kwargs):
@@ -191,6 +198,18 @@ def test_an_existing_revision_is_not_loaded_or_reserved(monkeypatch):
     assert batch.skip_counts == {"already_indexed": 1}
     assert not loaded
     assert not store.reserved
+
+
+def test_a_requested_table_reprocess_sends_only_that_indexed_image(monkeypatch):
+    """옛 판으로 끝난 사진은 자동 후보가 아니다. 사람이 지목한 사진만 다시 간다(2026-12-15)."""
+    other_sha = "b" * 64
+    docs = [_doc(), _doc(file_id="F87654321", sha256=other_sha, name="다른.png")]
+    store = Store({("tyit", "C12345678", SHA), ("tyit", "C12345678", other_sha)})
+    batch = _run(monkeypatch, docs=docs, store=store, retries={("C12345678", "F12345678"): 1})
+
+    assert [image.file_id for image, _ in store.reserved] == ["F12345678"]
+    assert store.reserved[0][1]["retry_generation"] == 1
+    assert batch.skip_counts == {"already_indexed": 2}  # 일반 선별은 둘 다 「처리함」
 
 
 def test_a_bot_generated_file_never_reaches_the_loader(monkeypatch):

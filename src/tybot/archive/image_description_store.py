@@ -337,6 +337,7 @@ class ImageDescriptionStore:
         *,
         prompt_revision: str,
         channel_id: str = "",
+        equivalent: tuple[str, ...] = (),
     ) -> frozenset[tuple[str, str, str]]:
         """현재 프롬프트로 파생 revision이 생긴 원본 좌표.
 
@@ -346,15 +347,24 @@ class ImageDescriptionStore:
         프롬프트 판이 바뀌면 과거 좌표는 완료로 보지 않는다. 그렇지 않으면 표 전사
         규칙을 고쳐도 이미 처리된 사진은 영원히 옛 전사에 머문다. 새 판은 별도
         revision으로 쌓이며 원문과 옛 감사 기록을 덮어쓰지 않는다.
+
+        `equivalent` 는 이 판과 같은 일을 끝낸 것으로 보는 옛 판이다(2026-12-15 표 전사).
+        판을 올렸다고 아카이브 전체를 다시 보내지 않게 한다 — 다시 볼 사진은 사람이
+        범위를 정해 재처리 요청으로 보낸다(`image_table_reprocess`).
         """
         if not workspace or not prompt_revision:
             raise ImageDescriptionDenied("workspace_required")
         with self._transaction(), self.connection.cursor() as cur:
-            params: tuple[str, ...] = (workspace, prompt_revision)
-            where = "workspace=%s AND prompt_revision=%s"
+            revisions = tuple(dict.fromkeys((prompt_revision, *(equivalent or ()))))
+            if len(revisions) == 1:
+                params: tuple = (workspace, prompt_revision)
+                where = "workspace=%s AND prompt_revision=%s"
+            else:
+                params = (workspace, list(revisions))
+                where = "workspace=%s AND prompt_revision = ANY(%s)"
             if channel_id:
                 where += " AND channel_id=%s"
-                params = (workspace, prompt_revision, channel_id)
+                params = (*params, channel_id)
             # 전사 revision 만 생긴 원본도 「이미 처리함」 이다 (B-81 후속). 한쪽 표만 보면
             # 전사만 남은 사진을 자동 배치가 다시 모델에 보낸다.
             cur.execute(

@@ -126,12 +126,13 @@ def test_prompt_revision_is_bumped_and_the_prompt_separates_the_two_fields():
 
 def test_prompt_preserves_table_headers_rows_and_exact_printed_numbers():
     prompt = idesc.SYSTEM_PROMPT
-    assert "표는 행과 열의 관계를 보존합니다" in prompt
-    assert "모든 최종 열 이름을 ` | `로 연결" in prompt
-    assert "한 행을 한 줄" in prompt
+    assert "표는 표마다 따로, 행과 열의 관계를 보존합니다" in prompt
+    assert "**최종 열 이름** 목록을 `header` 에" in prompt
+    assert "헤더와 **같은 수·같은 순서**의 셀 목록" in prompt
     assert "표에 인쇄된 정확한 값" in prompt
-    assert "빈 셀·`-`·`0`·괄호·부호·소수점·쉼표·퍼센트·단위" in prompt
+    assert "`-`·`0`·괄호·부호·소수점·쉼표·퍼센트·단위는 보이는 그대로" in prompt
     assert "[읽을 수 없음]" in prompt
+    assert "합계·소계를 **계산해 채우지 마십시오.**" in prompt
 
 
 def test_a_profit_rank_question_selects_a_structured_vision_table_transcript():
