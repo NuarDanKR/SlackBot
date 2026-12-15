@@ -205,6 +205,8 @@ sudo -u tybot /opt/tybot/.venv/bin/python /opt/tybot/scripts/check_env.py  # 스
 - 언어: Python (봇/파이프라인), LLM 게이트웨이는 프로바이더 추상화(LiteLLM 등 검토).
 - 테스트: `pytest`(154). 린트: `ruff check src tests scripts`(0건 유지, 규칙은 pyproject 에 고정).
 - 커밋 가드: `git config core.hooksPath .githooks` — 도구와 무관하게 시크릿·PII·원문 커밋을 차단.
+  전체 pytest 는 커밋 때 돌리지 않는다 — 배포(`deploy/update.sh`)가 돌리고 실패하면 배포를 멈춘다
+  (2026-12-15 오너 결정). 변경한 부분의 관련 시험은 커밋 전에 직접 돌린다.
 - 절대 하지 말 것: 봇 프로세스 2곳에서 동시 기동(중복 답변·비용 2배), 중앙 저장소 force push.
 
 ## 하위 에이전트 / 스킬 (이 저장소 `.claude/`)

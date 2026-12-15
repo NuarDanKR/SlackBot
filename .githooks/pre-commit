@@ -107,20 +107,8 @@ if echo "$staged" | grep -qE '^(archive|qa-log|subbots/hermes/(archive|qa-log|do
   block "아카이브·감사기록·Hermes 운영 자료는 코드 저장소 금지"
 fi
 
-# 5) 테스트 (tests/ 가 있고 pytest 가 설치돼 있을 때만)
-if [[ -d tests ]]; then
-  if [[ -x .venv/bin/python ]]; then PY=.venv/bin/python
-  elif [[ -x .venv/Scripts/python.exe ]]; then PY=.venv/Scripts/python.exe
-  else PY=$(command -v python3 || command -v python || true); fi
-  if [[ -n "${PY:-}" ]] && "$PY" -c "import pytest" 2>/dev/null; then
-    "$PY" -m pytest -q --no-header -x >/tmp/tybot-pretest.log 2>&1
-    rc=$?
-    # 5 = 수집된 테스트 없음(빈 저장소). 실패로 보지 않는다.
-    if [[ $rc -ne 0 && $rc -ne 5 ]]; then
-      tail -20 /tmp/tybot-pretest.log >&2
-      block "테스트 실패 — 커밋 전에 고친다"
-    fi
-  fi
-fi
+# 5) 테스트는 여기서 돌리지 않는다(2026-12-15 오너 결정). 커밋마다 전체 pytest 가
+#    10~15분 걸렸고, 배포(deploy/update.sh)가 같은 전체 테스트를 돌려 실패하면 배포를
+#    멈춘다. 위 1~4 검사(시크릿·PII·원문)는 push 전에만 막을 수 있어 남긴다.
 
 exit $fail
