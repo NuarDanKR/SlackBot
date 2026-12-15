@@ -5680,19 +5680,10 @@ def specialist_hook(
             return specialist_router.SpecialistOutcome(
                 specialist_router.UNAVAILABLE, error_code="hook-error"
             )
-        if internal_document_answers and task.required_capability not in (
-            INTERNAL_QA, INTERNAL_SUMMARY
-        ) and (
-            outcome.error_code in {
-                "evidence_insufficient", "no-specialist-registered"
-            }
-            or outcome.error_code.startswith("no-specialist-for:")
-        ):
-            # Enabling internal QA must not authorize the bot to impersonate a
-            # missing legal, tax or construction specialist.
-            outcome = replace(
-                outcome, error_code=f"specialist-required:{task.required_capability}"
-            )
+        # Keep the router's precise "no specialist" outcome.  AnswerEngine
+        # allows the shared bot to answer from its ACL-filtered evidence when a
+        # capable specialist is absent.  Transport, registry and source-policy
+        # failures retain their failure codes and do not take that fallback.
         log.info("[%s] %s", workspace, outcome.log_line())
         return outcome
 

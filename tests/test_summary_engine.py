@@ -101,6 +101,46 @@ def test_internal_summary_never_calls_the_specialist(tmp_path):
     assert "출처:" in answer.to_slack()
 
 
+def test_empty_model_output_is_not_reported_as_an_answer_or_canvas(tmp_path):
+    engine, fake, _ = _engine(tmp_path, summary_engine="internal")
+    calls = []
+
+    def empty_response(spec, messages, *, max_tokens=1024, temperature=0.0):
+        calls.append(messages)
+        return LLMResponse("", spec.model, fake.name, 500, max_tokens, 0.005,
+                           stop_reason="max_tokens")
+
+    fake.complete = empty_response
+
+    answer = engine.summarize(_exec(), days=7, question="핵심 사안 10건을 정리해줘")
+
+    assert answer.reason == "error"
+    assert "본문을 생성하지 못했습니다" in answer.text
+    assert not answer.citations
+    assert len(calls) == 2
+
+
+def test_empty_summary_output_retries_once_with_the_same_sources(tmp_path):
+    engine, fake, _ = _engine(tmp_path, summary_engine="internal")
+    prompts = []
+
+    def reply_after_empty(spec, messages, *, max_tokens=1024, temperature=0.0):
+        prompts.append(messages[-1].content)
+        text = "" if len(prompts) == 1 else "근거에 있는 기성금 3억 2천만원"
+        return LLMResponse(text, spec.model, fake.name, 500, 100, 0.005)
+
+    fake.complete = reply_after_empty
+
+    answer = engine.summarize(_exec(), days=7, question="핵심 사안을 정리해줘")
+
+    assert answer.reason == "answered"
+    assert "기성금 3억 2천만원" in answer.text
+    assert answer.cost_usd == pytest.approx(0.01)
+    assert len(prompts) == 2
+    assert "기성금 3억 2천만원" in prompts[0]
+    assert prompts[1].startswith(prompts[0])
+
+
 def test_internal_summary_does_not_wait_for_the_master_rollout_gate(tmp_path):
     """옛 관문(TYBOT_MASTER_V2_WORKSPACES)은 전문 봇 실패 뒤의 길이었다. internal 은 정해진 길이다."""
     engine, fake, _ = _engine(
@@ -284,6 +324,44 @@ def test_shared_bots_answer_internal_questions_without_hermes(
     assert fake.models, "the bot's own model must produce the answer"
 
 
+def test_vip_ceo_priorities_reach_its_internal_summary_without_a_specialist(
+    tmp_path, monkeypatch
+):
+    from tybot import specialist_router
+    from tybot.intent import Intent
+    from tybot.master_planner import CONSTRUCTION, from_intents
+    from tybot.slack import pilot
+
+    question = (
+        "슬랙에 최근 1주일간 등록된 자료들에서 태영건설의 현재 문제점을 "
+        "CEO관점에서 반드시 해결할 사안 top 10으로 정리해줘"
+    )
+    intent = Intent("summary", question=question,
+                    required_capability="construction_analysis", days=7)
+    task = from_intents([intent], text=question).tasks[0]
+    assert task.required_capability == CONSTRUCTION
+    engine, fake, _ = _engine(
+        tmp_path, summary_engine="internal", summary_model="claude-sonnet-5-5",
+        allow_master_business_answers=True,
+    )
+    monkeypatch.setattr(
+        specialist_router, "serve",
+        lambda *args, **kwargs: specialist_router.SpecialistOutcome(
+            specialist_router.NO_CAPABILITY,
+            error_code="no-specialist-for:construction_analysis",
+        ),
+    )
+    engine._specialist = pilot.specialist_hook(
+        engine._router, store=engine._store, internal_document_answers=True,
+    )
+
+    answer = engine.respond(question, _exec(), intent, task=task)
+
+    assert answer.reason == "answered"
+    assert "정리 결과" in answer.text
+    assert fake.models == ["claude-sonnet-5-5"]
+
+
 def test_shared_runtime_never_selects_retired_hermes_but_keeps_other_specialists(
     monkeypatch,
 ):
@@ -358,7 +436,7 @@ def test_planner_roster_hides_retired_hermes(monkeypatch):
     assert [item.key for item in bot._specialist_roster()] == ["legal"]
 
 
-def test_internal_qa_permission_does_not_bypass_missing_legal_specialist(monkeypatch):
+def test_missing_legal_specialist_keeps_fallback_code(monkeypatch):
     from types import SimpleNamespace
 
     from tybot import specialist_router as sr
@@ -377,4 +455,63 @@ def test_internal_qa_permission_does_not_bypass_missing_legal_specialist(monkeyp
     outcome = pilot.specialist_hook(None, internal_document_answers=True)(
         task, ctx, ""
     )
-    assert outcome.error_code == f"specialist-required:{LEGAL}"
+    assert outcome.error_code == f"no-specialist-for:{LEGAL}"
+
+
+@pytest.mark.parametrize("error_code", [
+    "no-specialist-registered", "no-specialist-for:construction_analysis",
+])
+def test_missing_specialist_falls_back_to_grounded_shared_answer(
+    tmp_path, monkeypatch, error_code
+):
+    from types import SimpleNamespace
+
+    from tybot import specialist_router as sr
+    from tybot.slack import pilot
+
+    engine, fake, _ = _engine(
+        tmp_path, summary_engine="internal", allow_master_business_answers=True,
+    )
+    monkeypatch.setattr(
+        sr, "serve", lambda *args, **kwargs: sr.SpecialistOutcome(
+            sr.NO_CAPABILITY, error_code=error_code,
+        ),
+    )
+    engine._specialist = pilot.specialist_hook(
+        engine._router, store=engine._store, internal_document_answers=True,
+    )
+    task = SimpleNamespace(required_capability="construction_analysis", decision_id="")
+    answer = engine.answer("기성금은 얼마야?", _exec(), terms=["기성금"], task=task)
+
+    assert answer.reason == "answered"
+    assert answer.citations
+    assert fake.models
+
+
+@pytest.mark.parametrize("error_code", [
+    "transport", "registry-unavailable", "acl-source-violation",
+])
+def test_specialist_failure_does_not_fall_back_to_shared_answer(
+    tmp_path, monkeypatch, error_code
+):
+    from types import SimpleNamespace
+
+    from tybot import specialist_router as sr
+    from tybot.slack import pilot
+
+    engine, fake, _ = _engine(
+        tmp_path, summary_engine="internal", allow_master_business_answers=True,
+    )
+    monkeypatch.setattr(
+        sr, "serve", lambda *args, **kwargs: sr.SpecialistOutcome(
+            sr.UNAVAILABLE, error_code=error_code,
+        ),
+    )
+    engine._specialist = pilot.specialist_hook(
+        engine._router, store=engine._store, internal_document_answers=True,
+    )
+    task = SimpleNamespace(required_capability="construction_analysis", decision_id="")
+    answer = engine.answer("기성금은 얼마야?", _exec(), terms=["기성금"], task=task)
+
+    assert answer.reason != "answered"
+    assert not fake.models

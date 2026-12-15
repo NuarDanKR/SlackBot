@@ -3023,6 +3023,41 @@ class AnswerEngine:
                 f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, total, "error"
             )
 
+        generation_cost = resp.cost_usd
+        if not resp.text.strip():
+            # Retry once with the same authorized sources and a shorter output
+            # target.  This changes the cache key and can recover a response
+            # whose first output budget was consumed before visible text.
+            logger.warning(
+                "summary empty output ws=%s model=%s stop=%s lines=%d; retrying once",
+                ctx.workspace, resp.model, resp.stop_reason, total,
+            )
+            retry_messages = [
+                messages[0],
+                Message(
+                    "user",
+                    summary_prompt + "\n\n답변 본문을 간결하게 작성하세요. 요청한 항목을 "
+                    "원문에서 확인된 범위만큼 제시하고, 출처에 없는 내용은 추가하지 마세요.",
+                ),
+            ]
+            try:
+                resp = self._router.complete(
+                    retry_messages,
+                    model=model or self._summary_model or None,
+                    sensitivity=self._sensitivity,
+                    max_tokens=self._output_limit(2048),
+                    cache_scope=_response_cache_scope(
+                        ctx, summary_hits, self._store.root,
+                        namespace=self._response_cache_namespace,
+                    ),
+                )
+                generation_cost += resp.cost_usd
+            except (UnknownModel, ModelNotAllowed, CostLimitExceeded) as exc:
+                logger.warning("summary empty-output retry failed: %s", type(exc).__name__)
+                return Answer(
+                    "요약 모델이 본문을 생성하지 못했습니다. 범위를 좁혀 다시 요청해 주세요.",
+                    [], model, generation_cost, total, "error",
+                )
         logger.info(
             "summary ws=%s engine=%s days=%d channels=%d lines=%d model=%s cost=$%.4f",
             ctx.workspace,
@@ -3031,13 +3066,26 @@ class AnswerEngine:
             len(blocks),
             total,
             resp.model,
-            resp.cost_usd,
+            generation_cost,
         )
+        if not resp.text.strip():
+            # A model can return zero visible text after consuming its output
+            # budget.  This is an unsuccessful answer: sending citations alone
+            # creates an apparently valid but empty Canvas.
+            logger.warning(
+                "summary empty output ws=%s model=%s stop=%s lines=%d",
+                ctx.workspace, resp.model, resp.stop_reason, total,
+            )
+            return Answer(
+                "요약 모델이 본문을 생성하지 못했습니다. 원문은 읽었지만 답변을 완료하지 "
+                "못했으므로, 범위를 좁혀 다시 요청해 주세요.",
+                [], resp.model, generation_cost, total, "error",
+            )
         return Answer(
             _with_coverage(resp.text.strip(), coverage),
             citations,
             resp.model,
-            resp.cost_usd,
+            generation_cost,
             total,
             "answered",
             withheld=withheld,

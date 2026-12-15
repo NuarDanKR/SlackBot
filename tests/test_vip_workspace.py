@@ -88,6 +88,11 @@ def test_vip_engine_is_the_common_answer_engine_with_no_model_fallback(
         "mgmt": "경영본부",
         "civil": "토목본부",
     }
+    policy = kwargs["allow_master_business_answers"]
+    assert policy(RequestContext(
+        workspace="tyit", evidence_sources=frozenset({("mgmt", "C1")}),
+    ))
+    assert not policy(RequestContext(workspace="tyit", evidence_sources=frozenset()))
 
 
 def test_specialist_must_have_one_owner() -> None:
