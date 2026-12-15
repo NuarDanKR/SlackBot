@@ -1284,6 +1284,7 @@ def plan(
     specialists=None,
     allow_rule_fallback: bool = True,
     planner_model: str = "",
+    _deadline: float | None = None,
 ) -> list[Intent]:
     """확정 명령은 규칙으로, 나머지는 LLM으로 하위질문 목록을 분해한다.
 
@@ -1319,27 +1320,42 @@ def plan(
     # **시계를 한 번만 만든다.** 모델 폴백 후보도, 잘림 재시도도 같은 경계를 본다 —
     # 후보마다 새 시간을 주면 후보 수만큼 느려진다.
     clock = _monotonic
-    ends_at = clock() + PLANNER_DEADLINE_SECONDS
-    for model in (planner_model or CLASSIFIER_MODEL, None):
+    ends_at = _deadline if _deadline is not None else clock() + PLANNER_DEADLINE_SECONDS
+    # VIP 판단 모델이 일시적으로 실패해도 같은 기밀 등급을 지원하는 저가
+    # 분류기로 재시도한다. 모든 후보는 위의 동일한 시간 경계와 비용 원장을 쓴다.
+    models = list(dict.fromkeys((
+        planner_model or CLASSIFIER_MODEL,
+        CLASSIFIER_MODEL if not allow_rule_fallback else None,
+        None,
+    )))
+    last_error: Exception | None = None
+    resp = None
+    for model in models:
+        remaining = ends_at - clock()
+        if remaining <= 0:
+            break
         try:
             resp = router.complete(
                 messages,
                 model=model,
                 sensitivity=Sensitivity.CONFIDENTIAL,
                 max_tokens=PLANNER_MAX_TOKENS,
-                timeout_seconds=max(0.0, ends_at - clock()),
+                timeout_seconds=remaining,
             )
             break
         except (UnknownModel, ModelNotAllowed) as e:
-            logger.info("분류 모델 %s 사용 불가(%s) - 다음 후보 시도", model, e)
+            last_error = e
+            logger.info("분류 모델 %s 사용 불가(%s) - 다음 후보 시도", model, type(e).__name__)
         except Exception as e:
-            logger.warning("분해 호출 실패(%s) - 규칙 기반으로 폴백", e)
-            if not allow_rule_fallback:
-                raise PlanningUnavailable("LLM planner call failed") from e
-            return _context_fallback(text, conversation_context, thread_has_refs=thread_has_refs)
-    else:
+            last_error = e
+            logger.warning("분해 호출 실패 model=%s error=%s - 다음 후보 시도", model, type(e).__name__)
+            if allow_rule_fallback:
+                return _context_fallback(
+                    text, conversation_context, thread_has_refs=thread_has_refs
+                )
+    if resp is None:
         if not allow_rule_fallback:
-            raise PlanningUnavailable("no configured model can run the LLM planner")
+            raise PlanningUnavailable("no configured model can run the LLM planner") from last_error
         return _context_fallback(text, conversation_context, thread_has_refs=thread_has_refs)
 
     try:
@@ -1430,6 +1446,23 @@ def plan(
         # 아직 첫 응답이라, 그대로 찍으면 옛 `stop_reason` 과 옛 토큰 수가 남는다.
         _log_planner_failure(e, getattr(e, "response", None) or resp)
         if not allow_rule_fallback:
+            # VIP 판단 모델의 응답 형식이 깨져도 남은 시간 안에서 저가
+            # 분류기를 한 번 시도한다. 첫 호출의 시간 경계를 그대로 쓴다.
+            if (
+                planner_model
+                and planner_model != CLASSIFIER_MODEL
+                and ends_at - clock() >= PLANNER_RETRY_MIN_SECONDS
+            ):
+                return plan(
+                    text,
+                    router,
+                    conversation_context=conversation_context,
+                    thread_has_refs=thread_has_refs,
+                    specialists=specialists,
+                    allow_rule_fallback=False,
+                    planner_model=CLASSIFIER_MODEL,
+                    _deadline=ends_at,
+                )
             # Master v2 는 정규식으로 내려가지 않는다. 못 판단했으면 못 판단한 것이다.
             raise PlanningUnavailable("LLM planner returned invalid output") from e
         return _context_fallback(text, conversation_context, thread_has_refs=thread_has_refs)

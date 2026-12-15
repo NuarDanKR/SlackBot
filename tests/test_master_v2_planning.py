@@ -16,6 +16,59 @@ class InvalidRouter:
         return SimpleNamespace(text="not json", model="test", cost_usd=0.0)
 
 
+class RecoveringVipRouter:
+    def __init__(self):
+        self.models = []
+
+    def complete(self, *args, model=None, **kwargs):
+        self.models.append(model)
+        if model == "claude-sonnet-5-5":
+            raise RuntimeError("provider unavailable")
+        return SimpleNamespace(
+            text='{"tasks":[{"kind":"summary","question":"최근 1주일 경영 핵심 사안 10개"}]}',
+            model=model,
+            cost_usd=0.0,
+        )
+
+
+def test_vip_planner_recovers_with_cheaper_model_without_rule_fallback():
+    router = RecoveringVipRouter()
+
+    tasks = plan(
+        "최근 1주일간 슬랙에 올라온 경영 핵심 사안 10가지를 뽑아서 알려줘",
+        router,
+        planner_model="claude-sonnet-5-5",
+        allow_rule_fallback=False,
+    )
+
+    assert router.models == ["claude-sonnet-5-5", "claude-haiku-4-5-20251001"]
+    assert len(tasks) == 1
+    assert tasks[0].kind == "summary"
+    assert tasks[0].source == "llm"
+    assert tasks[0].planner_model == "claude-haiku-4-5-20251001"
+
+
+def test_vip_planner_recovers_from_invalid_primary_output():
+    class InvalidPrimary(RecoveringVipRouter):
+        def complete(self, *args, model=None, **kwargs):
+            if model == "claude-sonnet-5-5":
+                self.models.append(model)
+                return SimpleNamespace(text="not json", model=model, cost_usd=0.0)
+            return super().complete(*args, model=model, **kwargs)
+
+    router = InvalidPrimary()
+    tasks = plan(
+        "최근 1주일간 슬랙에 올라온 경영 핵심 사안 10가지를 뽑아서 알려줘",
+        router,
+        planner_model="claude-sonnet-5-5",
+        allow_rule_fallback=False,
+    )
+
+    assert router.models == ["claude-sonnet-5-5", "claude-haiku-4-5-20251001"]
+    assert tasks[0].kind == "summary"
+    assert tasks[0].planner_model == "claude-haiku-4-5-20251001"
+
+
 def test_master_v2_does_not_use_rules_without_a_router():
     with pytest.raises(PlanningUnavailable):
         plan("이번주 요약해줘", None, allow_rule_fallback=False)
