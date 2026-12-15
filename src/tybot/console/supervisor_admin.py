@@ -178,7 +178,62 @@ def runtime_detail(
         "gatedModes": [],
         # 저장이 곧 적용이 아니다. 성공처럼 보이는 표시를 하지 않게 화면에 넘긴다.
         "runtimeEffect": RUNTIME_EFFECT,
+        "fileRecheck": _file_recheck_view(store, workspace),
     }
+
+
+def _file_recheck_view(store, workspace: str) -> dict:
+    """파일 탭 복구본 야간 재확인 정책·마지막 관측(B-113). 행·열이 없으면 기본값(켬·30일)."""
+    from ..archive.file_recheck_policy import from_row
+
+    reader = getattr(store, "file_recheck_policy", None)
+    row = None
+    if callable(reader):
+        try:
+            row = reader(workspace)
+        except Exception:  # noqa: BLE001 - 화면 한 칸이 전체 상세를 막지 않는다
+            row = None
+    policy = from_row(row)
+    return {
+        "enabled": policy.enabled,
+        "freshnessDays": policy.freshness_days,
+        "lastRunAt": (row or {}).get("file_recheck_at"),
+        "lastCode": str((row or {}).get("file_recheck_code") or ""),
+        "costNote": "파일 목록만 조회합니다(내려받기·LLM 없음).",
+    }
+
+
+def set_file_recheck(
+    workspace: str,
+    enabled: bool,
+    freshness_days: int,
+    actor: Actor,
+    repo: SupervisorRepo | None = None,
+    *,
+    audit_repo=None,
+) -> dict:
+    """파일 탭 복구본 야간 재확인 정책을 적는다(B-113). 기본은 켬·30일."""
+    from ..archive.file_recheck_policy import FRESHNESS_RANGE
+
+    low, high = FRESHNESS_RANGE
+    try:
+        days = int(freshness_days)
+    except (TypeError, ValueError) as exc:
+        raise AdminRefused("확인 주기(일)는 정수여야 합니다.") from exc
+    if not low <= days <= high:
+        raise AdminRefused(f"확인 주기(일)는 {low}~{high} 사이여야 합니다.")
+    store = repo or default_repo()
+    with store.transaction() as tx:
+        before = tx.file_recheck_policy(workspace) or {}
+        if tx.save_file_recheck(workspace, bool(enabled), days, actor.name) != 1:
+            raise AdminRefused("이 워크스페이스의 수집 상태 행이 없습니다. 수집 상태를 먼저 저장하세요.")
+        _audit(
+            audit_repo, actor, SUBJECT_DESIRED, workspace, "",
+            field="file_recheck",
+            old=f"{before.get('file_recheck_enabled', True)}/{before.get('file_freshness_days', 30)}",
+            new=f"{bool(enabled)}/{days}",
+        )
+    return runtime_detail(workspace, store)
 
 
 def set_desired_mode(

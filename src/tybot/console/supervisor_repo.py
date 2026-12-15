@@ -124,6 +124,47 @@ class PostgresSupervisorRepo:
             )
             return [dict(row) for row in cur.fetchall()]
 
+    # -- 파일 탭 복구본 재확인 정책(B-113) ----------------------------------
+    def file_recheck_policy(self, workspace: str) -> dict | None:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                SELECT file_recheck_enabled, file_freshness_days,
+                       file_recheck_at, file_recheck_code
+                  FROM archiver_workspace_runtime
+                 WHERE workspace = %s
+                """,
+                (workspace,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def save_file_recheck(self, workspace: str, enabled: bool, days: int, actor: str) -> int:
+        """사람이 정한 재확인 정책. 행이 없으면 바꾸지 않는다(0 을 돌려준다)."""
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                UPDATE archiver_workspace_runtime
+                   SET file_recheck_enabled = %s, file_freshness_days = %s,
+                       updated_at = now(), updated_by = %s
+                 WHERE workspace = %s
+                """,
+                (bool(enabled), int(days), actor, workspace),
+            )
+            return cur.rowcount
+
+    def note_file_recheck(self, workspace: str, code: str) -> None:
+        """Archiver 관측 — 마지막 재확인 시각과 고정 코드."""
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                UPDATE archiver_workspace_runtime
+                   SET file_recheck_at = now(), file_recheck_code = %s
+                 WHERE workspace = %s
+                """,
+                (code, workspace),
+            )
+
     # -- 소급 작업 -----------------------------------------------------------
     def jobs(self, workspace: str, limit: int = RECENT_JOBS) -> list[dict]:
         with self._cursor() as cur:

@@ -2748,6 +2748,12 @@ class BackfillRequestBody(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class FileRecheckBody(BaseModel):
+    enabled: bool = True
+    freshnessDays: int = 30
+    reason: str = Field(min_length=1)
+
+
 class BackfillCancelBody(BaseModel):
     reason: str = Field(min_length=1)
 
@@ -2846,6 +2852,45 @@ def post_archiver_backfill(
         },
     )
     return result
+
+
+@app.put("/api/workspaces/{key}/archiver/file-recheck")
+def put_archiver_file_recheck(
+    key: str,
+    body: FileRecheckBody,
+    request: Request,
+    user: User,
+) -> dict:
+    """파일 탭 복구본 야간 재확인(B-113) — 켬/끔과 확인 주기(일). 파일 목록만 조회한다."""
+    _require_admin(user)
+    _check_write_request(request)
+    workspace = key.strip().lower()
+    try:
+        detail = supervisor_admin.set_file_recheck(
+            workspace,
+            body.enabled,
+            body.freshnessDays,
+            supervisor_admin.Actor(user.email, body.reason),
+        )
+    except supervisor_admin.AdminRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except workspace_store.WorkspaceStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    _audit_event(
+        actor=user.email,
+        category="workspace",
+        action="archiver_file_recheck",
+        target_type="workspace",
+        target_id=workspace,
+        workspace=workspace,
+        outcome="succeeded",
+        metadata={
+            "enabled": body.enabled,
+            "freshnessDays": body.freshnessDays,
+            "reason": body.reason,
+        },
+    )
+    return detail
 
 
 @app.put("/api/workspaces/{key}/archiver/backfill/{job_id}/cancel")

@@ -494,27 +494,66 @@ def _channel_message(env, base):  # noqa: F811
     )
 
 
+def _input_and_trace(env, config):  # noqa: F811
+    """모델 입력·EvidenceRef 와 QA `fileTrace` 를 함께 본다."""
+    from tybot import evidence_lanes
+
+    evidence_lanes.begin_lane_trail()
+    _store, _ctx, ans, lines = _answer(env, config)
+    trail = evidence_lanes.with_file_sources(evidence_lanes.lane_trail(), ans.evidence_refs)
+    traces = [t[evidence_lanes.FILE_TRACE] for t in trail if evidence_lanes.FILE_TRACE in t]
+    return ans, lines, traces[-1] if traces else {}
+
+
 @pytest.mark.parametrize("config", lane_eval.CONFIGS)
-def test_a_recovered_file_not_rechecked_for_too_long_is_not_evidence(env, config, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("record", ["missing", "stale"])
+def test_an_unconfirmed_recovered_file_stays_evidence_and_is_only_flagged(env, config, record):  # noqa: F811
+    """배포 직후(최신성 기록 0개)·재확인 실패로 오래된 복구본도 **근거에 남는다**(2026-12-15 지시).
+
+    확인 못 한 것을 지운 것으로 다루지 않는다. 답변 본문에 경고를 붙이지 않고, QA 「주의」
+    (`fileTrace.unverified`)로만 남긴다.
+    """
     _run(env, Tab([_file("F0KEEP0001", name="합성 F0KEEP0001 공정보고.pdf")]), kind="channel_files")
     base = next(env.root.glob(f"mgmt/{CHANNEL}__*"))
-    _channel_message(env, base)
-    old = (datetime.now(UTC) - timedelta(days=30)).isoformat(timespec="seconds")
+    if record == "missing":
+        file_freshness.record_path(base, "F0KEEP0001").unlink()  # 이번 변경 전 복구본의 모양
+        assert not list(base.glob("file-inventory/freshness/*.json"))
+    else:
+        old = (datetime.now(UTC) - timedelta(days=31)).isoformat(timespec="seconds")
+        file_freshness.write(base, "F0KEEP0001", CHANNEL, file_freshness.PRESENT, checked_at=old)
+
+    ans, lines, trace = _input_and_trace(env, config)
+
+    assert any("| 골조 | 45.0% | 43.2% |" in ln for ln in lines)
+    assert any("F0KEEP0001" in p for p in _paths(ans))
+    assert "확인 안 됨" not in ans.text and "공유 상태" not in ans.text
+    assert trace["unverified"] == ["F0KEEP0001"]
+    assert all(row["fileId"] != "F0KEEP0001" for row in trace["excluded"])
+
+
+def test_a_fresh_recovered_file_is_not_flagged(env):  # noqa: F811
+    _run(env, Tab([_file("F0KEEP0001", name="합성 F0KEEP0001 공정보고.pdf")]), kind="channel_files")
+
+    _ans, _lines, trace = _input_and_trace(env, "tybot")
+
+    assert "F0KEEP0001" in trace["input"] and trace["unverified"] == []
+
+
+def test_the_check_period_comes_from_the_db_policy_not_env(env, monkeypatch):  # noqa: F811
+    from tybot.archive import file_recheck_policy as policy
+
+    monkeypatch.setenv("TYBOT_FILE_FRESHNESS_DAYS", "1")  # 더는 읽지 않는다
+    _run(env, Tab([_file("F0KEEP0001", name="합성 F0KEEP0001 공정보고.pdf")]), kind="channel_files")
+    base = next(env.root.glob(f"mgmt/{CHANNEL}__*"))
+    old = (datetime.now(UTC) - timedelta(days=20)).isoformat(timespec="seconds")
     file_freshness.write(base, "F0KEEP0001", CHANNEL, file_freshness.PRESENT, checked_at=old)
 
-    store, ctx, ans, _lines = _answer(env, config)
-
-    assert not any("F0KEEP0001" in p for p in _paths(ans))
-    assert store.attachment_files(ctx) == []
-    # 「자료 없음」 이 아니라 「확인 안 됨」 으로 보인다.
-    candidates, reasons = store.unready_files(ctx)
-    assert [c.file_id for c in candidates] == ["F0KEEP0001"]
-    assert reasons(["합성 F0KEEP0001 공정보고.pdf"])[0][1].startswith("공유 상태 확인 안 됨")
-
-    # 다시 확인하면 돌아온다.
-    _run(env, Tab([_file("F0KEEP0001", name="합성 F0KEEP0001 공정보고.pdf")]), kind="channel_files")
-    _store, _ctx, ans, _lines = _answer(env, config)
-    assert any("F0KEEP0001" in p for p in _paths(ans))
+    assert file_freshness.verdict(base, "F0KEEP0001") == ""  # 기본 30일 안
+    policy.set_override({"mgmt": policy.FileRecheckPolicy(freshness_days=7, source="db")})
+    try:
+        assert file_freshness.verdict(base, "F0KEEP0001") == file_freshness.REJECT_UNVERIFIED
+    finally:
+        policy.set_override(None)
 
 
 def test_a_ranged_sweep_does_not_tombstone_files_outside_its_range(env):  # noqa: F811

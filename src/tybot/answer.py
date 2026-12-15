@@ -1370,6 +1370,28 @@ def _partial_attachments(root: Path, hits: list[SearchHit]) -> list[str]:
     return out
 
 
+def _unverified_recoveries(hits) -> list[str]:
+    """입력에 든 파일 탭 복구본 중 공유 상태 확인이 없거나 오래된 것(QA 「주의」, B-113).
+
+    근거에서 빼지 않는다 — 빼는 것은 확인된 삭제·철회뿐이다(`file_freshness.gate`).
+    """
+    from .archive import file_freshness
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for hit in hits or ():
+        file_id = _attachment_file_id(hit)
+        if not file_id or file_id in seen:
+            continue
+        seen.add(file_id)
+        try:
+            if file_freshness.status(hit.doc) == file_freshness.REJECT_UNVERIFIED:
+                out.append(file_id)
+        except Exception:
+            logger.debug("복구본 최신성 확인 실패 file=%s", file_id, exc_info=True)
+    return out
+
+
 def _attachment_file_id(hit) -> str:
     """근거 줄이 첨부 정본(`…/attachments/<F>/…`)의 것이면 그 file ID, 아니면 빈 값."""
     parts = (hit.line.source_path or hit.doc.path).parts
@@ -4034,8 +4056,9 @@ class AnswerEngine:
         # 읽힌 파일은 읽힌 줄을 근거로 싣고 못 읽은 쪽을 밝힌다(3-3).
         unready_notes: list[tuple[str, str]] = []
         partial_hits: list[SearchHit] = []
+        partial_coverage: dict = {}
         if chosen is not None and not chosen.selected and not chosen.ambiguous and not named.hits:
-            unready_notes, partial_hits, unready_trace = self._unready_status(
+            unready_notes, partial_hits, unready_trace, partial_coverage = self._unready_status(
                 q, ctx, query=query, digest=bool(plan.digest)
             )
             trace_candidates += [file_id for file_id, _code in unready_trace]
@@ -4051,8 +4074,17 @@ class AnswerEngine:
             hits = self._with_live(
                 query, hits, ctx, facts_only=plan.priority != evidence_lanes.PRIORITY_CHAT
             )
+        partial_vision: list[SearchHit] = []
         if partial_hits:
             plan = replace(plan, priority=evidence_lanes.PRIORITY_ATTACHMENT)
+            # 지목한 부분 변환 파일의 PDF Vision 전사 쪽(B-80)은 그 파일 본문과 같은 자리에 선다 —
+            # 못 읽은 쪽의 유일한 본문이다.
+            partial_ids = {file_id for file_id, _cov in partial_coverage.values()}
+            partial_vision = [
+                h for h in hits
+                if int(getattr(h, "page_number", 0) or 0) > 0
+                and str(getattr(h, "file_id", "") or "") in partial_ids
+            ]
         # 근거 자리 수는 예전과 같다(검색 상한 + 길잡이가 더한 줄). 구조 구간은 그 위에 붙는다.
         arranged = evidence_lanes.arrange(
             q,
@@ -4061,7 +4093,7 @@ class AnswerEngine:
             plan=plan,
             seed=seed,
             lanes=lanes,
-            named_hits=[*named.hits, *partial_hits],
+            named_hits=[*named.hits, *partial_hits, *partial_vision],
             semantic_hits=semantic_hits,
             digest_keys=digest_keys,
             per_document=self._per_document_hits,
@@ -4071,6 +4103,7 @@ class AnswerEngine:
         cue = _LAST_FILE_CUES.get()
         cue_stats = dict(getattr(cue, "stats", None) or {})
         inputs = [f for f in map(_attachment_file_id, arranged.hits) if f]
+        unverified = _unverified_recoveries(arranged.hits)
         trace_candidates += inputs
         # 기준월 표기가 파일명과 본문에서 다르면 답 끝 `미확인 항목:` 에 밝힌다(B-113).
         notes = list(getattr(cue, "notes", None) or ()) if cue is not None and cue.selected else []
@@ -4082,16 +4115,35 @@ class AnswerEngine:
                 if cand.key not in reached:
                     notes.append((cand.name, evidence_lanes.UNRESOLVED_LABELS["indexed_miss"]))
                     trace_excluded.append((cand.file_id, "indexed_miss"))
-        notes += unready_notes
+        notes += self._partial_notes(unready_notes, arranged.hits, partial_coverage)
         evidence_lanes.note_lanes(_lane_stats(
             lanes, named, {
                 **arranged.stats, **semantic_stats, **cue_stats,
                 evidence_lanes.FILE_TRACE: evidence_lanes.file_trace(
-                    trace_candidates, inputs, trace_excluded
+                    trace_candidates, inputs, trace_excluded, unverified
                 ),
             }, started=lane_started
         ))
         return arranged.hits, [*named.unresolved, *notes]
+
+    @staticmethod
+    def _partial_notes(notes, hits, coverage) -> list[tuple[str, str]]:
+        """부분 변환 표시에서 **이번 근거에 붙은** PDF Vision 전사 쪽을 미확인 목록에서 뺀다."""
+        if not coverage:
+            return list(notes)
+        pages: dict[str, set[int]] = {}
+        for hit in hits or ():
+            page = int(getattr(hit, "page_number", 0) or 0)
+            file_id = str(getattr(hit, "file_id", "") or "")
+            if page > 0 and file_id:
+                pages.setdefault(file_id, set()).add(page)
+        out = []
+        for name, label in notes:
+            found = coverage.get(name)
+            if found is not None and pages.get(found[0]):
+                label = evidence_lanes.partial_label(found[1], pages[found[0]])
+            out.append((name, label))
+        return out
 
     def _unready_status(self, question: str, ctx, *, query: str = "", digest: bool = False):
         """질문 단서에 맞는, 아직 근거가 아닌 첨부와 그 상태(B-113 3-3).
@@ -4102,23 +4154,28 @@ class AnswerEngine:
         """
         lister = getattr(self._store, "unready_files", None)
         if lister is None or not file_cues.worth_trying(question):
-            return [], [], []
+            return [], [], [], {}
         try:
             candidates, reasons = lister(ctx)
             found = file_cues.match(question, candidates)
             if not found.selected:
-                return [], [], []
+                return [], [], [], {}
             status = getattr(reasons, "status", None)
             if status is None:
-                return list(reasons(found.names)), [], []
+                return list(reasons(found.names)), [], [], {}
             rows = status(found.selected)
         except Exception:
             logger.warning("미수집·변환 대기 파일 확인 실패", exc_info=True)
             label = evidence_lanes.UNRESOLVED_LABELS["status_unknown"]
-            return [("질문에 맞는 첨부", label)], [], []
-        notes = [(cand.name, label) for cand, _code, label in rows]
-        trace = [(cand.file_id, code) for cand, code, _label in rows]
-        partial_keys = {cand.key for cand, code, _label in rows if code == "partial"}
+            return [("질문에 맞는 첨부", label)], [], [], {}
+        notes = [(cand.name, label) for cand, _code, label, _cov in rows]
+        trace = [(cand.file_id, code) for cand, code, _label, _cov in rows]
+        partial_keys = {cand.key for cand, code, _label, _cov in rows if code == "partial"}
+        # 부분 변환 범위 — 근거를 고른 뒤 Vision 전사 쪽을 빼고 표시를 다시 쓴다(`_partial_notes`).
+        coverage = {
+            cand.name: (cand.file_id, cov) for cand, code, _label, cov in rows
+            if code == "partial" and cov
+        }
         partial_hits: list[SearchHit] = []
         opener = getattr(self._store, "partial_attachment_hits", None)
         if partial_keys and opener is not None:
@@ -4130,7 +4187,7 @@ class AnswerEngine:
                 ))
             except Exception:
                 logger.warning("부분 변환본을 열지 못했습니다", exc_info=True)
-        return notes, partial_hits, trace
+        return notes, partial_hits, trace, coverage
 
     def _unready_file_notes(self, question: str, ctx) -> list[tuple[str, str]]:
         """질문 단서에 맞는, 아직 근거가 아닌 첨부와 그 상태(변환 대기·실패·rhwp 대기)."""

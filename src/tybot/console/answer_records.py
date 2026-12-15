@@ -287,7 +287,7 @@ _TRACE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 def _file_trace(raw: dict) -> dict:
     """`fileTrace`(B-113 3-3) — 파일 ID 와 고정 코드만 남긴다. 이름·본문 모양의 값은 버린다."""
     out: dict = {}
-    for name in ("candidates", "input", "sources"):
+    for name in ("candidates", "input", "sources", "unverified"):
         values = raw.get(name)
         out[name] = [
             v for v in (values if isinstance(values, list) else [])[:50]

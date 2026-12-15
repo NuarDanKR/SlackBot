@@ -927,6 +927,39 @@ _FAILED_STATES = frozenset(
 _PENDING_STATES = frozenset({"pending", "pending_review", "unknown", ""})
 
 
+def partial_label(coverage: dict, transcribed=()) -> str:
+    """부분 변환 표시 — 「일부만 변환 — 확인 3/4쪽 · 미확인 4쪽」(B-113 3-3).
+
+    `transcribed` 는 **이번 근거에 붙은** PDF Vision 전사 쪽 번호다(`pdf_vision_guide`). 그 쪽은
+    읽은 쪽으로 세고 미확인·그림 미해독 목록에서 뺀다 — 근거에 그 쪽 본문이 있는데 「미확인」 이라
+    말하면 사람은 그 쪽을 다시 열어 본다. 모르는 값이면 기본 낱말만.
+    """
+    head = UNRESOLVED_LABELS["partial"]
+    total, converted = coverage.get("total"), coverage.get("converted")
+    if total is None or converted is None:
+        return head
+    unit = {"page": "쪽", "sheet": "시트"}.get(str(coverage.get("unit") or ""), "개")
+    done = {int(p) for p in transcribed or ()}
+    missing = [n for n in coverage.get("missing") or () if n not in done]
+    unverified = [n for n in coverage.get("unverified") or () if n not in done]
+    gained = len(done & {*(coverage.get("missing") or ()), *(coverage.get("unverified") or ())})
+    read = min(int(total), int(converted) + gained)
+
+    def _pages(values) -> str:
+        shown = ", ".join(str(n) for n in values[:8])
+        return shown + (f" 외 {len(values) - 8}" if len(values) > 8 else "")
+
+    note = f"확인 {read}/{total}{unit}"
+    if missing:
+        note += f" · 미확인 {_pages(missing)}{unit}"
+    if unverified:
+        note += f" · 그림 미해독 {_pages(unverified)}{unit}"
+    used = sorted(done & {*(coverage.get("missing") or ()), *(coverage.get("unverified") or ())})
+    if used:
+        note += f" · AI 문서 전사 {_pages(used)}{unit}"
+    return f"{head} — {note}"
+
+
 def unresolved_code(state: str) -> str:
     state = str(state or "")
     if state in _FAILED_STATES:
@@ -1050,13 +1083,15 @@ def note_lanes(stats: dict) -> None:
 #   input      : 이번 모델 입력(`<원문>`)에 줄이 들어간 첨부 파일 ID(들어간 순서)
 #   sources    : 최종 답변 출처(EvidenceRef)의 첨부 파일 ID — 답이 나간 뒤 `with_file_sources`
 #   excluded   : [{"fileId": ID, "code": 고정 코드}] — 후보였지만 입력에 못 든 이유
-#                (`UNRESOLVED_LABELS` 키 · `same_name_other_file` · `freshness_unverified`)
+#                (`UNRESOLVED_LABELS` 키 · `same_name_other_file`)
+#   unverified : 「주의」 — 입력에 **들어간** 파일 탭 복구본 중 공유 상태 확인이 없거나 오래된 것
+#                (`file_freshness`). 제외가 아니다. 답변 본문에는 아무것도 붙이지 않는다
 FILE_TRACE = "fileTrace"
 EXCLUDED_SAME_NAME = "same_name_other_file"
-EXCLUDED_FRESHNESS = "freshness_unverified"
+CAUTION_FRESHNESS = "freshness_unverified"
 
 
-def file_trace(candidates=(), inputs=(), excluded=()) -> dict:
+def file_trace(candidates=(), inputs=(), excluded=(), unverified=()) -> dict:
     """`fileTrace` 한 건. 중복은 첫 자리만 남긴다."""
     seen: set[tuple[str, str]] = set()
     rows = []
@@ -1069,6 +1104,7 @@ def file_trace(candidates=(), inputs=(), excluded=()) -> dict:
         "input": list(dict.fromkeys(str(f) for f in inputs or () if f)),
         "sources": [],
         "excluded": rows,
+        "unverified": list(dict.fromkeys(str(f) for f in unverified or () if f)),
     }
 
 

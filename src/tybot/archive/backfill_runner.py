@@ -18,6 +18,10 @@ KIND_CHANNEL_FILES = "channel_files"
 KINDS = frozenset({KIND_MESSAGES, KIND_CHANNEL_FILES})
 
 
+def json_counts(result: dict) -> str:
+    return " ".join(f"{k}={v}" for k, v in sorted(result.items()))
+
+
 class BackfillRunner:
     def __init__(self, workspace: str, client, collector, job_repo, membership_repo):
         self.workspace = workspace
@@ -146,6 +150,36 @@ class BackfillRunner:
             self.client, self.membership, self.collector, self.workspace, targets,
             scope or file_sweep.FileScope(), apply=apply, indexer=indexer,
         )
+
+    def recheck_files(self, *, now=None) -> dict:
+        """대기열이 비었을 때 — 파일 탭 복구본의 야간 재확인 한 회차(`file_recheck.tick`, B-113).
+
+        파일 목록만 읽는다(내려받기·LLM 없음). 정책은 DB(`file_recheck_policy`)가 정본이다.
+        """
+        from . import file_recheck, file_recheck_policy
+
+        reader = getattr(self.jobs, "file_recheck_policy", None)
+        try:
+            policy = (
+                file_recheck_policy.from_row(reader(self.workspace)) if callable(reader)
+                else file_recheck_policy.current(self.workspace)
+            )
+        except Exception:  # noqa: BLE001 - 정책을 못 읽으면 기본값(켬·30일)
+            log.warning("[%s] file recheck policy unavailable", self.workspace)
+            policy = file_recheck_policy.FileRecheckPolicy(source="unknown")
+        result = file_recheck.tick(
+            self.client, self.membership, self.collector, self.workspace, policy=policy, now=now,
+        )
+        code = file_recheck.code_of(result)
+        note = getattr(self.jobs, "note_file_recheck", None)
+        if code and callable(note):
+            try:
+                note(self.workspace, code)
+            except Exception:  # noqa: BLE001 - 관측 칸 실패가 재확인을 막지 않는다
+                log.warning("[%s] file recheck observation write failed", self.workspace)
+        if result.get("channels"):
+            log.info("[%s] file recheck %s", self.workspace, json_counts(result))
+        return result
 
     def _targets(self, channel_id: str) -> list[backfill.Target]:
         rows = [

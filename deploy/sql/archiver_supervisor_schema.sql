@@ -53,9 +53,30 @@ CREATE TABLE IF NOT EXISTS archiver_workspace_runtime (
     -- 사람이 읽을 사유와 기계가 분류할 코드. **본문·토큰은 넣지 않는다.**
     error_code      text NOT NULL DEFAULT '',
     error_note      text NOT NULL DEFAULT '',
+    -- 파일 탭 복구본의 야간 재확인(B-113). 파일 목록만 읽는다 — 내려받기·LLM 없음, 그래서
+    -- 기본 켬. 사람이 콘솔에서 끈다. `file_freshness_days` 는 확인이 이보다 오래되면 QA 에
+    -- 「미확인」 으로 표시하는 기준이다(근거에서 빼지는 않는다 — 빼는 것은 확인된 삭제·철회뿐).
+    file_recheck_enabled boolean NOT NULL DEFAULT true,
+    file_freshness_days  integer NOT NULL DEFAULT 30,
+    -- 마지막 재확인 관측(Archiver 가 쓴다). 코드만, 본문 없음.
+    file_recheck_at      timestamptz,
+    file_recheck_code    text NOT NULL DEFAULT '',
     updated_at      timestamptz NOT NULL DEFAULT now(),
     updated_by      text NOT NULL DEFAULT ''
 );
+
+-- B-113: 기존 표에 열을 붙인다(최초 설치는 위 CREATE 가 만든다).
+ALTER TABLE archiver_workspace_runtime
+    ADD COLUMN IF NOT EXISTS file_recheck_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE archiver_workspace_runtime
+    ADD COLUMN IF NOT EXISTS file_freshness_days integer NOT NULL DEFAULT 30;
+ALTER TABLE archiver_workspace_runtime ADD COLUMN IF NOT EXISTS file_recheck_at timestamptz;
+ALTER TABLE archiver_workspace_runtime
+    ADD COLUMN IF NOT EXISTS file_recheck_code text NOT NULL DEFAULT '';
+ALTER TABLE archiver_workspace_runtime
+    DROP CONSTRAINT IF EXISTS archiver_runtime_file_freshness_days;
+ALTER TABLE archiver_workspace_runtime ADD CONSTRAINT archiver_runtime_file_freshness_days
+    CHECK (file_freshness_days BETWEEN 1 AND 365);
 
 -- `shadow` 를 desired_mode CHECK 에서 뺀다 — **남은 행이 0 일 때만**(B-99 2단계 D5).
 -- 남아 있으면 NOTICE 만 남기고 그대로 둔다. 콘솔에서 그 워크스페이스를 `live`(또는
@@ -241,8 +262,10 @@ BEGIN
         EXECUTE 'REVOKE UPDATE ON TABLE archiver_workspace_runtime,'
                 ' archive_channel_cursor, archive_backfill_job FROM tybot_archiver';
         EXECUTE 'GRANT SELECT ON TABLE archiver_workspace_runtime TO tybot_archiver';
+        -- 재확인 정책(file_recheck_enabled·file_freshness_days)은 사람이 정한다 — 읽기만.
         EXECUTE 'GRANT UPDATE (observed_state, heartbeat_at, last_event_at,'
-                ' last_write_at, error_code, error_note, updated_at, updated_by)'
+                ' last_write_at, error_code, error_note, updated_at, updated_by,'
+                ' file_recheck_at, file_recheck_code)'
                 ' ON TABLE archiver_workspace_runtime TO tybot_archiver';
         EXECUTE 'GRANT SELECT, INSERT ON TABLE archive_channel_cursor'
                 ' TO tybot_archiver';

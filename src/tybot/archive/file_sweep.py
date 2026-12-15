@@ -310,7 +310,7 @@ def _apply_results(report: dict, base: Path, counts: FileCounts, policy) -> None
             _write_ledger(base, file_id, reason, attempt=reason not in _TERMINAL, policy=policy)
 
 
-def _refresh_freshness(
+def refresh_freshness(
     scan, base: Path, channel_id: str, scope: FileScope, counts: FileCounts, *, apply: bool
 ) -> None:
     """복구본마다 「끝까지 읽은 목록에 아직 있나」 를 본다. 미리보기는 세기만 한다."""
@@ -440,7 +440,7 @@ def sweep(
             # 실제 실행과 같은 자리 수를 센다. 변환 앱 판정 실패는 사유로 따로 보인다.
             counts.selected += len(queue.selected)
             _preview_converters(client, channel_id, queue.selected, counts)
-            _refresh_freshness(scan, base, channel_id, scope, counts, apply=False)
+            refresh_freshness(scan, base, channel_id, scope, counts, apply=False)
             continue
         ids = [str(raw["id"]) for raw, _kind in queue.selected]
         counts.selected += len(ids)
@@ -464,5 +464,5 @@ def sweep(
                 counts.count(file_tab.reason_of(exc), len(ids))
             else:
                 _apply_results(report, base, counts, policy)
-        _refresh_freshness(scan, base, channel_id, scope, counts, apply=True)
+        refresh_freshness(scan, base, channel_id, scope, counts, apply=True)
     return counts

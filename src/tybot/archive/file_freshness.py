@@ -28,16 +28,20 @@
 
 | 기록 | 판정 |
 |---|---|
-| 없음·깨짐 | 근거 아님(`file_freshness_unverified`) |
-| `gone` | 근거 아님(`file_unshared_or_deleted`) |
-| `present` 이고 `checked_at` 이 `max_age` 보다 오래됨 | 근거 아님(`file_freshness_unverified`) |
+| `gone` | **근거 아님**(`file_unshared_or_deleted`) — 확인된 삭제·공유 철회뿐이다 |
+| 없음·깨짐 | 근거(QA 에 `freshness_unverified` 「주의」) |
+| `present` 이고 확인이 정책 일수(`file_freshness_days`, 기본 30)보다 오래됨 | 근거(같은 「주의」) |
 | `present` 이고 최근 | 근거 |
+
+**확인 못 한 것을 지운 것으로 다루지 않는다**(2026-12-15 사용자 지시). 과거 자료를 쉽게 찾는
+것이 Slack 을 쓰는 이유다 — 배포 직후 기록이 없는 옛 복구본이 근거에서 빠지면 안 된다.
+확인은 Archiver 가 매일 밤 파일 목록만 읽어 따라잡는다(`file_recheck`). 「오래됨」 은 그 자동
+재확인이 실패하고 있다는 신호일 뿐이다.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -51,21 +55,15 @@ STATES = frozenset({PRESENT, GONE})
 REJECT_GONE = "file_unshared_or_deleted"
 REJECT_UNVERIFIED = "file_freshness_unverified"
 
-#: 확인이 이보다 오래되면 「확인 안 됨」. 콘솔의 채널 파일 복구(또는 파일 탭을 포함한 소급)를
-#: 다시 돌리면 갱신된다.
-DEFAULT_MAX_AGE_DAYS = 14
-MAX_AGE_ENV = "TYBOT_FILE_FRESHNESS_DAYS"
-
+#: 확인이 정책 일수보다 오래되면 「주의」(근거에서 빼지 않는다). 일수는 DB 정책이 정본이다
+#: (`file_recheck_policy`, 기본 30일).
 _FILE_ID = re.compile(r"F[A-Z0-9]+")
 
 
-def max_age() -> timedelta:
-    raw = (os.environ.get(MAX_AGE_ENV) or "").strip()
-    try:
-        days = float(raw) if raw else DEFAULT_MAX_AGE_DAYS
-    except ValueError:
-        days = DEFAULT_MAX_AGE_DAYS
-    return timedelta(days=max(0.0, days))
+def max_age(workspace: str = "") -> timedelta:
+    from .file_recheck_policy import current
+
+    return timedelta(days=current(workspace).freshness_days)
 
 
 def inventory_dir(base: Path) -> Path:
@@ -188,22 +186,36 @@ def is_recovered(base: Path | None, file_id: str) -> bool:
 
 
 def verdict(base: Path, file_id: str, *, now: datetime | None = None) -> str:
-    """복구 정본 하나의 판정 — 빈 문자열이면 근거로 써도 된다."""
+    """복구본 하나의 상태 — `gone` 이면 `REJECT_GONE`, 확인 없음·오래됨이면 `REJECT_UNVERIFIED`
+    (「주의」 일 뿐 근거에서 빼는 사유가 아니다), 최근 확인이면 빈 문자열."""
     record = read(base, file_id)
     if record is None:
         return REJECT_UNVERIFIED
     if record["state"] == GONE:
         return REJECT_GONE
     checked = _parse(str(record.get("checked_at") or ""))
-    if checked is None or (now or datetime.now(UTC)) - checked > max_age():
+    workspace = Path(base).parent.name
+    if checked is None or (now or datetime.now(UTC)) - checked > max_age(workspace):
         return REJECT_UNVERIFIED
     return ""
 
 
+def status(doc, *, now: datetime | None = None) -> str:
+    """첨부 정본(`AttachmentDoc`·`ArchiveDoc`)이 복구본이면 `verdict`, 아니면 빈 문자열."""
+    base = channel_base(getattr(doc, "source_path", None) or getattr(doc, "path", None))
+    file_id = str(getattr(doc, "file_id", "") or "")
+    if not file_id and base is not None:
+        file_id = Path(getattr(doc, "source_path", None) or doc.path).parent.name
+    if not is_recovered(base, file_id):
+        return ""
+    return verdict(base, file_id, now=now)
+
+
 def gate(doc, *, now: datetime | None = None) -> str:
-    """첨부 정본(`AttachmentDoc`)이 복구본이면 최신성 판정, 아니면 빈 문자열."""
+    """근거에서 뺄 사유 — **확인된 삭제·공유 철회만**(`REJECT_GONE`). 확인 없음·오래됨은 빼지 않는다."""
     base = channel_base(getattr(doc, "source_path", None))
     file_id = str(getattr(doc, "file_id", "") or "")
     if not is_recovered(base, file_id):
         return ""
-    return verdict(base, file_id, now=now)
+    record = read(base, file_id)
+    return REJECT_GONE if record is not None and record["state"] == GONE else ""

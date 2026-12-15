@@ -3151,9 +3151,16 @@ API가 새 배치나 외부 호출을 시작하지 않는다. 409는 revision �
 `unknown_job_kind`. 대기·실패·상한 초과가 있으면 상태는 `partial` 이다(`succeeded` 아님).
 의도적 제외만 있으면 `succeeded` 다. 화면은 제외와 실패를 다른 색으로 보여 준다.
 
-복구본은 파일 ID 로 최신성을 확인한다. 확인이 `TYBOT_FILE_FRESHNESS_DAYS`(기본 14일)보다
-오래되면 근거에서 빠지고 답변에 「공유 상태 확인 안 됨」 으로 보인다 — 화면에 「채널 파일 복구
-(미리보기 → 실행)를 주기적으로 다시 돌리라」 는 안내를 둔다.
+복구본(파일 탭에서 받은 파일)은 파일 ID 로 최신성을 확인한다. **확인된 삭제·공유 철회만**
+근거에서 빠진다. 확인 기록이 없거나 오래된 복구본은 근거에 남고 QA `fileTrace.unverified` 에만
+「주의」 로 보인다(답변 본문 경고 없음).
+
+야간 자동 재확인(Archiver 가 대기열이 빌 때 KST 02시 뒤 하루 한 번, 파일 목록만 조회·내려받기 없음)이
+최신성을 따라잡는다. 정책은 DB 다 — `GET .../archiver/runtime` 응답의 `fileRecheck`
+(`enabled`·`freshnessDays`·`lastRunAt`·`lastCode`·`costNote`)를 보여 주고,
+`PUT /api/workspaces/{key}/archiver/file-recheck` (`enabled`, `freshnessDays` 1~365 기본 30,
+`reason` 필수; admin·CSRF)로 바꾼다. `lastCode` 가 `partial` 이면 목록을 끝까지 못 읽은 채널이
+있었다는 뜻이다.
 
 # 99. 새 요청 — 여기에 적어 주세요
 

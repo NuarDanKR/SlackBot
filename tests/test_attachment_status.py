@@ -249,5 +249,47 @@ def test_the_console_keeps_only_ids_and_codes_from_the_file_trace():
         "input": ["F0STPART001"],
         "sources": ["F0STPART001"],
         "excluded": [{"fileId": "F0STHWPX001", "code": "rhwp_pending"}],
+        "unverified": [],
     }
     assert CHANNEL_ID  # 시험 자료 채널(합성)
+
+
+@pytest.mark.parametrize("config", lane_eval.CONFIGS)
+def test_a_page_transcribed_by_pdf_vision_is_not_called_unread(
+    tmp_path, partial_convert, monkeypatch, config
+):
+    """4쪽을 PDF Vision 이 전사해 근거에 붙였으면 「미확인 4쪽」 이라 말하지 않는다(f1dace3 이후)."""
+    from tybot import pdf_vision_guide
+    from tybot.archive import attachment_reader
+    from tybot.archive.store import RawLine
+
+    archive = _live(tmp_path, _with(_events()))
+    (doc,) = attachment_reader.iter_partial(archive, [], {("tyit", CHANNEL_ID, PARTIAL_ID)})
+    page_doc = attachment_reader.as_archive_doc(doc, archive)
+    vision_line = "[AI 문서 전사·파생 · PDF 4쪽] | 흙막이 | 20.0% | 19.5% |"
+    vision = pdf_vision_guide.VisionPageHit(
+        doc=page_doc,
+        line=RawLine(ts="2026-12-07 10:00", speaker=PARTIAL_NAME, text=vision_line,
+                     lineno=9001, source_path=page_doc.path),
+        score=1.0, file_id=PARTIAL_ID, page_number=4, pdf_name=PARTIAL_NAME,
+        revision_id="rev-synthetic",
+    )
+    monkeypatch.setattr(pdf_vision_guide, "expand", lambda *_a, **_k: [vision])
+
+    ans, lines, _trail = _ask(archive, config, PARTIAL_Q)
+
+    assert any(vision_line in ln for ln in lines)
+    assert any(PARTIAL_GOLD[0] in ln for ln in lines)
+    assert "일부만 변환 — 확인 4/4쪽 · AI 문서 전사 4쪽" in ans.text
+    assert "미확인 4쪽" not in ans.text
+
+
+def test_the_partial_label_counts_transcribed_pages_as_read():
+    coverage = {"total": 4, "converted": 2, "unit": "page", "missing": [3, 4], "unverified": [2]}
+
+    assert evidence_lanes.partial_label(coverage) == (
+        "일부만 변환 — 확인 2/4쪽 · 미확인 3, 4쪽 · 그림 미해독 2쪽"
+    )
+    assert evidence_lanes.partial_label(coverage, {4, 9}) == (
+        "일부만 변환 — 확인 3/4쪽 · 미확인 3쪽 · 그림 미해독 2쪽 · AI 문서 전사 4쪽"
+    )

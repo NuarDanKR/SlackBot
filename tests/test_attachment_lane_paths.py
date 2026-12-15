@@ -377,7 +377,7 @@ def test_lane_stats_on_every_path_are_numbers_and_fixed_words(tmp_path):
                 # 파일 추적(B-113 3-3) — 파일 ID 문자열과 {fileId, code} 뿐이다.
                 assert all(
                     isinstance(v, str) and v.startswith("F")
-                    for name in ("candidates", "input", "sources") for v in value[name]
+                    for name in ("candidates", "input", "sources", "unverified") for v in value[name]
                 )
                 assert all(set(row) == {"fileId", "code"} for row in value["excluded"])
                 continue

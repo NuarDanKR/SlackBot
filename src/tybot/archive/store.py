@@ -806,25 +806,6 @@ def _rhwp_aliases(root, scopes, removed) -> tuple[list | None, dict[tuple[str, s
     return staged, relations.source_names()
 
 
-#: 파일 탭 복구본의 최신성 확인이 오래돼 근거에서 뺀 파일의 표시(B-113, `file_freshness`).
-FRESHNESS_UNVERIFIED_LABEL = "공유 상태 확인 안 됨(콘솔 파일 복구로 다시 확인)"
-
-
-def _recovered_unverified(item) -> bool:
-    """staging 항목이 파일 탭 복구본이고 최신성이 「확인 안 됨」 인가."""
-    from . import file_freshness
-
-    meta_path = getattr(item, "meta_path", None)
-    if meta_path is None or Path(meta_path).parent.parent.name != "staging":
-        return False
-    base = Path(meta_path).parents[2]
-    file_id = str(getattr(item, "file_id", "") or "")
-    return (
-        file_freshness.is_recovered(base, file_id)
-        and file_freshness.verdict(base, file_id) == file_freshness.REJECT_UNVERIFIED
-    )
-
-
 class ArchiveStore:
     """v1/v2 원문 MD 파일을 논리 채널 단위로 합쳐 제공한다.
 
@@ -1944,15 +1925,6 @@ class ArchiveStore:
             item for item in visible
             if str(getattr(item, "conversion_state", "") or "") != "succeeded"
         ]
-        # 파일 탭 복구본인데 최신성 확인이 오래된 것(B-113). 근거에서는 빠졌으니 「자료 없음」 이
-        # 아니라 「확인 안 됨」 으로 보인다. 삭제·공유 철회(`gone`)는 이름도 다시 꺼내지 않는다.
-        stale = [
-            item for item in visible
-            if str(getattr(item, "conversion_state", "") or "") == "succeeded"
-            and _recovered_unverified(item)
-        ]
-        stale_names = {str(item.name or "") for item in stale}
-        items.extend(stale)
         candidates = [
             FileCandidate(
                 name=str(item.name or ""),
@@ -1966,18 +1938,16 @@ class ArchiveStore:
         ]
 
         def reasons(names) -> list[tuple[str, str]]:
-            names = list(names)
-            out = [(name, FRESHNESS_UNVERIFIED_LABEL) for name in names if name in stale_names]
             codes = unresolved_named_codes(
-                self.root, [n for n in names if n not in stale_names], [], scopes,
-                removed=removed, staged=staged,
+                self.root, list(names), [], scopes, removed=removed, staged=staged,
             )
-            return out + [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
+            return [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
 
-        def status(selected) -> list[tuple[FileCandidate, str, str]]:
-            """지목한 후보마다 `(후보, 고정 코드, 사람 낱말)` — **정체성**으로 고른 staging 항목의
-            상태다(이름으로 다시 찾지 않는다). 부분 변환은 읽은·못 읽은 쪽을 함께 밝힌다."""
-            from ..evidence_lanes import EXCLUDED_FRESHNESS, _effective_code
+        def status(selected) -> list[tuple[FileCandidate, str, str, dict | None]]:
+            """지목한 후보마다 `(후보, 고정 코드, 사람 낱말, 부분 변환 범위)` — **정체성**으로 고른
+            staging 항목의 상태다(이름으로 다시 찾지 않는다). 부분 변환은 읽은·못 읽은 쪽을
+            함께 밝힌다(범위는 호출부가 이번 근거의 Vision 전사 쪽을 빼고 다시 쓸 수 있게 넘긴다)."""
+            from ..evidence_lanes import _effective_code, partial_label
 
             by_key = {
                 (str(i.workspace or ""), str(i.channel_id or ""), str(i.file_id or "")): i
@@ -1989,15 +1959,19 @@ class ArchiveStore:
                 item = by_key.get(cand.key)
                 if item is None:
                     continue
-                if item in stale:
-                    out.append((cand, EXCLUDED_FRESHNESS, FRESHNESS_UNVERIFIED_LABEL))
-                    continue
                 code = _effective_code(item, relations)
                 label = UNRESOLVED_LABELS[code]
-                note = str(getattr(item, "coverage_note", "") or "")
-                if code == "partial" and note:
-                    label = f"{label} — {note}"
-                out.append((cand, code, label))
+                coverage = None
+                if code == "partial":
+                    coverage = {
+                        "total": getattr(item, "coverage_total", None),
+                        "converted": getattr(item, "coverage_converted", None),
+                        "unit": getattr(item, "coverage_unit", ""),
+                        "missing": list(getattr(item, "missing_units", ()) or ()),
+                        "unverified": list(getattr(item, "unverified_units", ()) or ()),
+                    }
+                    label = partial_label(coverage)
+                out.append((cand, code, label, coverage))
             return out
 
         reasons.status = status  # type: ignore[attr-defined]
