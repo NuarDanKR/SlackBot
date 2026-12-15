@@ -46,7 +46,7 @@ class _Fake:
     name = "anthropic"
 
     def complete(self, spec, messages, *, max_tokens=1024, temperature=0.0):
-        return LLMResponse("정리 결과", spec.model, self.name, 200, 40, 0.001)
+        return LLMResponse("정리 결과 [[SOURCE_1]]", spec.model, self.name, 200, 40, 0.001)
 
 
 def _engine(root: Path, **kw) -> AnswerEngine:

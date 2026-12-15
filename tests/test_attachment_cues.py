@@ -287,6 +287,7 @@ def test_summary_intent_is_not_cut_by_the_upload_window(tmp_path, monkeypatch, c
     ans = engine.respond(QUESTION, _ctx(), intent)
 
     _assert_pdf_reached_the_model(ans, _model_input(capture))
+    assert "사용자가 요청한 형식으로 정리한다" in capture.calls[-1][0].content
 
 
 def test_summary_method_pins_the_identified_file(tmp_path, monkeypatch):

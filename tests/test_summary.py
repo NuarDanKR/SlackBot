@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 import pytest
 
@@ -40,7 +41,9 @@ class FakeProvider:
 
     def complete(self, spec, messages, *, max_tokens=1024, temperature=0.0):
         self.calls.append(list(messages))
-        return LLMResponse("정리 결과", spec.model, self.name, 500, 100, 0.005)
+        ids = re.findall(r"\[SOURCE_(\d+)\]", messages[-1].content)
+        cited = " ".join(f"[[SOURCE_{i}]]" for i in ids)
+        return LLMResponse(f"정리 결과 {cited}", spec.model, self.name, 500, 100, 0.005)
 
 
 @pytest.fixture

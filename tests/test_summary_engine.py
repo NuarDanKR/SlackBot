@@ -47,7 +47,7 @@ class FakeProvider:
 
     def complete(self, spec, messages, *, max_tokens=1024, temperature=0.0):
         self.models.append(spec.model)
-        return LLMResponse("정리 결과", spec.model, self.name, 500, 100, 0.005)
+        return LLMResponse("정리 결과 [[SOURCE_1]]", spec.model, self.name, 500, 100, 0.005)
 
 
 class Hermes:
@@ -101,6 +101,93 @@ def test_internal_summary_never_calls_the_specialist(tmp_path):
     assert "출처:" in answer.to_slack()
 
 
+def test_internal_summary_lists_only_sources_used_in_answer(tmp_path):
+    engine, fake, _ = _engine(tmp_path, summary_engine="internal")
+    base = tmp_path / "channels" / "pilot"
+    (base / "second.md").write_text(
+        _doc("#다른팀_회의", "다른 보고서의 별도 내용"), encoding="utf-8"
+    )
+    prompts = []
+
+    def cited_reply(spec, messages, *, max_tokens=1024, temperature=0.0):
+        prompts.append(messages[-1].content)
+        return LLMResponse(
+            "김해외동 기성금 3억 2천만원 회수 완료 [[SOURCE_1]]",
+            spec.model, fake.name, 500, 100, 0.005,
+        )
+
+    fake.complete = cited_reply
+    answer = engine.summarize(_exec(), days=7)
+
+    assert answer.reason == "answered"
+    assert "[[SOURCE_" not in answer.to_slack()
+    assert len(answer.citations) == 1
+    assert "second.md" in answer.citations[0]
+    assert "주간보고" not in answer.to_slack()
+    assert "[SOURCE_1]" in prompts[0] and "[SOURCE_2]" in prompts[0]
+
+
+def test_summary_without_source_markers_keeps_the_answer_but_omits_sources(tmp_path):
+    engine, fake, _ = _engine(tmp_path, summary_engine="internal")
+    fake.complete = lambda spec, messages, **kw: LLMResponse(
+        "확인된 진행 상황입니다.", spec.model, fake.name, 500, 100, 0.005
+    )
+
+    answer = engine.summarize(_exec(), days=7)
+
+    assert answer.reason == "answered"
+    assert answer.text == "확인된 진행 상황입니다."
+    assert answer.citations == []
+
+
+def test_vip_summary_has_room_for_ten_items_and_follows_requested_order(tmp_path):
+    engine, fake, _ = _engine(
+        tmp_path, summary_engine="internal", max_output_tokens=1800,
+    )
+    calls = []
+
+    def reply(spec, messages, *, max_tokens=1024, temperature=0.0):
+        calls.append((messages, max_tokens))
+        return LLMResponse(
+            "확인된 핵심 사안 [[SOURCE_1]]", spec.model, fake.name, 500, 100, 0.005
+        )
+
+    fake.complete = reply
+    answer = engine.summarize(
+        _exec(), days=7, question="경영 핵심 사안 10건을 중요도순으로 정리해줘"
+    )
+
+    assert answer.reason == "answered"
+    assert calls[0][1] >= 4096
+    assert "채널별 정리를 요청한 경우에만" in calls[0][0][0].content
+    assert "금액·기한" in calls[0][0][0].content
+
+
+def test_nonempty_truncated_summary_retries_for_a_complete_answer(tmp_path):
+    engine, fake, _ = _engine(tmp_path, summary_engine="internal")
+    calls = []
+
+    def reply(spec, messages, *, max_tokens=1024, temperature=0.0):
+        calls.append(messages[-1].content)
+        if len(calls) == 1:
+            return LLMResponse(
+                "1. 진행 중인", spec.model, fake.name, 500, max_tokens, 0.005,
+                stop_reason="max_tokens",
+            )
+        return LLMResponse(
+            "1. 진행 중인 현장은 3건입니다. [[SOURCE_1]]",
+            spec.model, fake.name, 500, 100, 0.005,
+        )
+
+    fake.complete = reply
+    answer = engine.summarize(_exec(), days=7, question="핵심 현장 10건 정리해줘")
+
+    assert answer.reason == "answered"
+    assert answer.text == "1. 진행 중인 현장은 3건입니다."
+    assert len(calls) == 2
+    assert answer.cost_usd == pytest.approx(0.01)
+
+
 def test_empty_model_output_is_not_reported_as_an_answer_or_canvas(tmp_path):
     engine, fake, _ = _engine(tmp_path, summary_engine="internal")
     calls = []
@@ -126,7 +213,7 @@ def test_empty_summary_output_retries_once_with_the_same_sources(tmp_path):
 
     def reply_after_empty(spec, messages, *, max_tokens=1024, temperature=0.0):
         prompts.append(messages[-1].content)
-        text = "" if len(prompts) == 1 else "근거에 있는 기성금 3억 2천만원"
+        text = "" if len(prompts) == 1 else "근거에 있는 기성금 3억 2천만원 [[SOURCE_1]]"
         return LLMResponse(text, spec.model, fake.name, 500, 100, 0.005)
 
     fake.complete = reply_after_empty

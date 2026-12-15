@@ -166,7 +166,10 @@ class _Fake:
         from tybot.gateway.base import LLMResponse
 
         self.calls.append(list(messages))
-        return LLMResponse("기성금은 12억입니다.", spec.model, self.name, 200, 40, 0.001)
+        text = "기성금은 12억입니다."
+        if "SOURCE_번호" in messages[-1].content:
+            text += " [[SOURCE_1]]"
+        return LLMResponse(text, spec.model, self.name, 200, 40, 0.001)
 
 
 def _engine(tmp_path, live_reader):

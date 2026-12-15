@@ -75,7 +75,7 @@ class FakeProvider:
                 spec.model, self.name, 200, 30, 0.0002,
             )
         self.calls.append(list(messages))
-        return LLMResponse("종합 결과", spec.model, self.name, 300, 60, 0.002)
+        return LLMResponse("종합 결과 [[SOURCE_1]]", spec.model, self.name, 300, 60, 0.002)
 
 
 @pytest.fixture
@@ -181,7 +181,7 @@ def test_coverage_is_written_by_code_not_the_model(engine):
         lines += [_listed(name), *_body(name, 8)]
     eng, fake = engine(lines)
     ans = eng.respond(QUESTION, _ctx())
-    # 모델은 "종합 결과" 만 돌려준다. 범위 줄은 그 뒤에 코드가 붙인다.
+    # 모델은 종합 결과와 사용한 원문 ID만 돌려준다. 범위 줄은 코드가 붙인다.
     assert fake.calls
     assert ans.text.startswith("종합 결과")
     assert "대상 3건" in ans.text

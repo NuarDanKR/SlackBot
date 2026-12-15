@@ -229,7 +229,10 @@ class _Capture:
         from .gateway.base import LLMResponse
 
         self.calls.append(list(messages))
-        return LLMResponse("평가용 답변", spec.model, self.name, 10, 5, 0.0)
+        body = "평가용 답변"
+        if "[SOURCE_1]" in messages[-1].content:
+            body += " [[SOURCE_1]]"
+        return LLMResponse(body, spec.model, self.name, 10, 5, 0.0)
 
 
 def _engine(store, config: str):

@@ -103,16 +103,17 @@ SUMMARY_PROMPT = """그럴듯하게 지어내는 것은 모른다고 하는 것�
 규칙:
 1. <원문>에 없는 사실·추측·전망을 절대 추가하지 않는다. 진척률·완료 여부를 임의 판단하지 않는다.
 2. 금액·날짜·기관명·사람 이름은 원문 그대로. 반올림·환산 금지.
-3. **채널별로 묶어서** 정리한다. 각 항목은 `- 내용 (발언자, 날짜)` 형식.
-   특히 평가·의견·판단은 발언자와 날짜를 생략하지 않는다.
+3. 사용자가 요청한 형식으로 정리한다. 채널별 정리를 요청한 경우에만 채널별로 묶는다.
+   평가·의견·판단은 발언자와 날짜를 생략하지 않는다.
 4. 결정된 것 / 진행 중 / 미해결·대기 를 구분한다. 원문에서 판단이 안 되면 그 구분을 비운다.
 5. 원문이 빈약하면 "이 기간 원문이 N줄뿐이라 정리가 제한적입니다"를 먼저 밝힌다.
 6. 한국어, 간결. 출처 줄은 시스템이 붙이므로 쓰지 않는다.
 7. 출력은 Slack 메시지다. `#` 제목·`**굵게**`·`---` 구분선은 Slack에서 글자 그대로 보이니 금지.
    채널 이름은 `*#채널명*`, 하위 항목은 `• `, 들여쓰기는 공백 2칸으로만 표현한다.
 8. **주관적인 요청도 원문으로 답한다.** "중요한 내용", "핵심만" 같은 요청에
-   "판단할 수 없다"고 답하지 않는다. 중요도를 임의로 매기지 말고, 원문에 있는 것을
-   그대로 정리해 보인다 — 무엇이 중요한지는 읽는 사람이 정한다.
+    "판단할 수 없다"고 답하지 않는다. 우선순위를 요청하면 원문에 나타난 금액·기한·
+    미해결 위험·결정 필요 여부를 기준으로 정렬하고, 그 기준을 한 줄로 밝힌다.
+    요청한 개수까지 확인된 사안을 제시한다. 근거가 부족하면 확인된 개수만 제시한다.
 9. 정리를 거부하는 것은 **원문이 이 기간에 하나도 없을 때뿐**이다. 그때는 5번을 따른다.
 10. 숫자·날짜는 **읽은 그대로**, 단위와 기준 시점을 함께 적는다.
 11. 표에 소계와 합계가 함께 있으면 **합계(총계) 행의 값**을 쓴다. 소계를 쓸 때는
@@ -1918,14 +1919,15 @@ def _blocks_from_hits(hits: list[SearchHit], ctx) -> tuple[list, list, list, int
     다른 프롬프트를 받게 되고, 그 차이는 답변 품질 차이로 나타나면서 원인을
     찾기 어렵다.
     """
-    grouped: dict[tuple[str, str], list[SearchHit]] = {}
+    grouped: dict[tuple[str, str, str], list[SearchHit]] = {}
     for hit in hits:
-        grouped.setdefault((hit.doc.workspace, hit.doc.channel), []).append(hit)
+        source_key = str(hit.doc.path) if is_attachment_doc(hit.doc) else ""
+        grouped.setdefault((hit.doc.workspace, hit.doc.channel, source_key), []).append(hit)
     blocks: list[str] = []
     citations: list[str] = []
     parts: list[tuple[str, list[str], list[SearchHit]]] = []
     total = 0
-    for (workspace, channel), group in grouped.items():
+    for (workspace, channel, _source_key), group in grouped.items():
         group = sorted(group, key=lambda h: (h.line.ts or "", h.line.lineno))
         ws_tag = "" if workspace == ctx.workspace else f"[{workspace}] "
         # 출처에서는 **조직 이름이 앞자리**라, 워크스페이스는 뒤로 민다(원칙 4).
@@ -2584,6 +2586,7 @@ class AnswerEngine:
         task=None,
         document_query: list[str] | None = None,
         all_time: bool = False,
+        file_cue=None,
     ) -> Answer:
         """기간 요약 — 권한 내 전 채널의 최근 원문을 정리한다.
 
@@ -2867,6 +2870,13 @@ class AnswerEngine:
             "attachmentBlocks": part_kinds.count("attachment"),
             "chatBlocks": part_kinds.count("chat"),
         }
+        if file_cue is not None:
+            lane_stats[evidence_lanes.FILE_TRACE] = evidence_lanes.file_trace(
+                file_cue.considered,
+                (file_id for hit in summary_hits if (file_id := _attachment_file_id(hit))),
+                file_cue.excluded.items(),
+                _unverified_recoveries(summary_hits),
+            )
 
         # 원본 바이트는 외부 LLM에 보내지 않는다. 수집 단계에서 자동 변환하고 PII
         # 검사를 통과한 텍스트만 근거가 된다.
@@ -2994,10 +3004,18 @@ class AnswerEngine:
             omitted_kinds=[],
             ms=lane_ms,
         )
+        source_parts = list(specialist_parts)
+        source_blocks = [
+            block.replace("\n", f" [SOURCE_{i}]\n", 1)
+            for i, (block, _, _) in enumerate(source_parts, 1)
+        ]
         summary_prompt = (
             "<원문>\n"
-            + "\n\n".join(blocks)
+            + "\n\n".join(source_blocks)
             + f"\n</원문>\n\n질문: {question or f'최근 {days}일 진행 상황을 정리해 주세요.'}"
+            + "\n\n답변에 실제로 사용한 원문 블록마다 해당 문장 끝에 "
+            "[[SOURCE_번호]]를 붙이세요. 사용하지 않은 블록은 표시하지 마세요. "
+            "번호는 위 원문에 있는 것만 사용하세요."
         )
         messages = [
             Message("system", _with_user_memory(self._prompts.summary, ctx)),
@@ -3008,7 +3026,7 @@ class AnswerEngine:
                 messages,
                 model=model or self._summary_model or None,
                 sensitivity=self._sensitivity,
-                max_tokens=self._output_limit(2048),
+                max_tokens=max(self._output_limit(2048), 4096),
                 cache_scope=_response_cache_scope(
                     ctx,
                     summary_hits,
@@ -3024,6 +3042,7 @@ class AnswerEngine:
             )
 
         generation_cost = resp.cost_usd
+        retried_summary = False
         if not resp.text.strip():
             # Retry once with the same authorized sources and a shorter output
             # target.  This changes the cache key and can recover a response
@@ -3045,19 +3064,47 @@ class AnswerEngine:
                     retry_messages,
                     model=model or self._summary_model or None,
                     sensitivity=self._sensitivity,
-                    max_tokens=self._output_limit(2048),
+                    max_tokens=max(self._output_limit(2048), 4096),
                     cache_scope=_response_cache_scope(
                         ctx, summary_hits, self._store.root,
                         namespace=self._response_cache_namespace,
                     ),
                 )
                 generation_cost += resp.cost_usd
+                retried_summary = True
             except (UnknownModel, ModelNotAllowed, CostLimitExceeded) as exc:
                 logger.warning("summary empty-output retry failed: %s", type(exc).__name__)
                 return Answer(
                     "요약 모델이 본문을 생성하지 못했습니다. 범위를 좁혀 다시 요청해 주세요.",
                     [], model, generation_cost, total, "error",
                 )
+        if resp.text.strip() and resp.stop_reason == "max_tokens" and not retried_summary:
+            # A nonempty response can still end mid-sentence. Give the model one
+            # chance to fit the requested items into the available output budget.
+            try:
+                shorter = self._router.complete(
+                    [
+                        messages[0],
+                        Message(
+                            "user",
+                            summary_prompt + "\n\n직전 응답이 길이 한도로 잘렸습니다. "
+                            "요청한 항목을 빠짐없이 담되 각 항목을 두 문장 이내로 줄이고 "
+                            "마지막 문장까지 완결하세요. 사용한 원문 ID도 표시하세요.",
+                        ),
+                    ],
+                    model=model or self._summary_model or None,
+                    sensitivity=self._sensitivity,
+                    max_tokens=max(self._output_limit(2048), 4096),
+                    cache_scope=_response_cache_scope(
+                        ctx, summary_hits, self._store.root,
+                        namespace=self._response_cache_namespace,
+                    ),
+                )
+                generation_cost += shorter.cost_usd
+                if shorter.text.strip():
+                    resp = shorter
+            except (UnknownModel, ModelNotAllowed, CostLimitExceeded) as exc:
+                logger.warning("summary truncated-output retry failed: %s", type(exc).__name__)
         logger.info(
             "summary ws=%s engine=%s days=%d channels=%d lines=%d model=%s cost=$%.4f",
             ctx.workspace,
@@ -3081,17 +3128,35 @@ class AnswerEngine:
                 "못했으므로, 범위를 좁혀 다시 요청해 주세요.",
                 [], resp.model, generation_cost, total, "error",
             )
+        marker = re.compile(r"\[\[SOURCE_(\d+)\]\]")
+        used_indexes = {
+            int(match.group(1)) - 1 for match in marker.finditer(resp.text)
+            if 1 <= int(match.group(1)) <= len(source_parts)
+        }
+        if not used_indexes:
+            logger.info("summary sources omitted ws=%s parts=%d", ctx.workspace, len(source_parts))
+        used_citations = list(dict.fromkeys(
+            citation for i in sorted(used_indexes) for citation in source_parts[i][1]
+        ))
+        used_hits = [hit for i in sorted(used_indexes) for hit in source_parts[i][2]]
+        used_citations.extend(_attachment_source_links(used_hits))
+        # The model may omit display citations. Keep authorized source coordinates
+        # for follow-up search even then; they are not added to the visible list.
+        context_hits = used_hits or summary_hits
+        summary_text = marker.sub("", resp.text).strip()
+        if resp.stop_reason == "max_tokens":
+            summary_text += "\n\n답변 길이 한도로 일부 항목이 생략됐을 수 있습니다."
         return Answer(
-            _with_coverage(resp.text.strip(), coverage),
-            citations,
+            _with_coverage(summary_text, coverage),
+            used_citations,
             resp.model,
             generation_cost,
             total,
             "answered",
             withheld=withheld,
             attachment_notes=attachment_notes,
-            evidence_refs=refs_from_hits(summary_hits, self._store.root),
-            attachment_refs=_attachment_refs(self._store.root, summary_hits),
+            evidence_refs=refs_from_hits(context_hits, self._store.root),
+            attachment_refs=_attachment_refs(self._store.root, context_hits),
             subject_terms=list(terms or []),
             context_resolution="transmitted_evidence",
         )
@@ -3380,14 +3445,30 @@ class AnswerEngine:
             if cue.ambiguous:
                 return self._file_choice_answer(cue, intent.terms)
             if cue.selected:
-                logger.info("summary -> 지목 파일 답변 경로 ws=%s files=%d", ctx.workspace, len(cue.names))
+                finder = getattr(self._store, "named_attachment_hits", None)
+                if finder is not None:
+                    try:
+                        named = finder(
+                            cue.names, q, ctx, targets=cue.keys,
+                            per_document=80, include_opening=True,
+                            digest_opening_lines=80,
+                        )
+                    except Exception:
+                        logger.warning("지목 파일 요약 본문을 열지 못했습니다", exc_info=True)
+                        named = None
+                    if named is not None and named.hits:
+                        logger.info(
+                            "summary -> 지목 파일 내부 요약 ws=%s files=%d lines=%d",
+                            ctx.workspace, len(cue.names), len(named.hits),
+                        )
+                        return self.summarize(
+                            ctx, days=intent.days or DEFAULT_DAYS, model=model,
+                            question=q, evidence_hits=named.hits, task=task,
+                            file_cue=cue,
+                        )
                 return self.answer(
-                    question,
-                    ctx,
-                    terms=intent.terms,
-                    task=task,
-                    extra_hits=seed,
-                    lane_path=evidence_lanes.PATH_SUMMARIZE,
+                    question, ctx, terms=intent.terms, task=task,
+                    extra_hits=seed, lane_path=evidence_lanes.PATH_SUMMARIZE,
                 )
             return self.summarize(
                 ctx,

@@ -158,7 +158,9 @@ def test_respond_routes_advice_and_summary_through_lanes(tmp_path):
     _store, ctx, engine, _capture = _engine(tmp_path, case)
     engine.respond(case["question"], ctx, Intent("advice", terms=list(case["terms"]), question="x"))
     engine.respond("가상현장K 원가분석 보고서 요약", ctx, Intent("summary", days=36500))
-    assert [t["path"] for t in evidence_lanes.lane_trail()] == ["advise", "summarize"]
+    paths = [t["path"] for t in evidence_lanes.lane_trail()]
+    assert paths[0] == "advise"
+    assert paths[1:] == ["summarize", "summarize"]  # reopened source, then summary input
 
 
 def test_out_of_scope_probe_is_not_promoted_to_a_question_attachment(tmp_path):
