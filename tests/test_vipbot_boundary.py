@@ -74,6 +74,9 @@ CONFIG_ALLOWED_IMPORTS = {
     "tybot.identity",
     "tybot.slack.pilot",
     "tybot.vip_access",
+    # VIP 비용 상한(하루 한도)의 DB 정본. 위 「비용 상한」 선택이고, 쓰는 곳은 자기 정책 표뿐이다
+    # (원문·아카이브 쓰기 아님 — FORBIDDEN_IMPORTS 와 겹치지 않는다).
+    "tybot.vip_budget_policy",
     "tybot.vip_profile",
 }
 
