@@ -183,6 +183,10 @@ VIP_PER_DOCUMENT_HITS = 4
 #: 봇 등급별 모델(B-96, 2026-11-12 오너 결정). VIPBot 은 모든 단계가 TYBot 보다 한 단계 위다.
 #: | 단계 | TYBot | VIPBot |  판단(분해·전문 봇 선택) Haiku → Sonnet,  Hermes 등 전문 봇 Sonnet → Opus.
 #: 전문 봇 모델은 Hermes 서버 `allowed_models` 안에 있어야 한다(밖이면 400).
+#: 요약 생성의 출력 상한. Opus·Sonnet 5.5 는 thinking 을 끌 수 없고 그 토큰도 `max_tokens` 에서
+#: 빠진다 — 원문이 많은 요약에서 4096 은 생각에 다 쓰여 보이는 답이 1~2항목에서 잘렸다
+#: (2026-12-15 VIPBot 「핵심 사안 10가지」). 비용은 실제로 생성한 토큰만 청구된다.
+SUMMARY_OUTPUT_TOKENS = 16000
 TYBOT_SPECIALIST_MODEL = "claude-sonnet-5-5"
 VIP_PLANNER_MODEL = "claude-sonnet-5-5"
 VIP_SPECIALIST_MODEL = "claude-opus-5-5"
@@ -3026,7 +3030,7 @@ class AnswerEngine:
                 messages,
                 model=model or self._summary_model or None,
                 sensitivity=self._sensitivity,
-                max_tokens=max(self._output_limit(2048), 4096),
+                max_tokens=max(self._output_limit(2048), SUMMARY_OUTPUT_TOKENS),
                 cache_scope=_response_cache_scope(
                     ctx,
                     summary_hits,
@@ -3064,7 +3068,7 @@ class AnswerEngine:
                     retry_messages,
                     model=model or self._summary_model or None,
                     sensitivity=self._sensitivity,
-                    max_tokens=max(self._output_limit(2048), 4096),
+                    max_tokens=max(self._output_limit(2048), SUMMARY_OUTPUT_TOKENS),
                     cache_scope=_response_cache_scope(
                         ctx, summary_hits, self._store.root,
                         namespace=self._response_cache_namespace,
@@ -3094,7 +3098,7 @@ class AnswerEngine:
                     ],
                     model=model or self._summary_model or None,
                     sensitivity=self._sensitivity,
-                    max_tokens=max(self._output_limit(2048), 4096),
+                    max_tokens=max(self._output_limit(2048), SUMMARY_OUTPUT_TOKENS),
                     cache_scope=_response_cache_scope(
                         ctx, summary_hits, self._store.root,
                         namespace=self._response_cache_namespace,

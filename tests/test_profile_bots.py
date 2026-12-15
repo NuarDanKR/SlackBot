@@ -399,7 +399,7 @@ def test_a_vip_access_generic_bot_uses_the_vip_judge_with_its_own_key(monkeypatc
     engine = test[0][1]["engine"]
     assert engine.kwargs["exhaustive_search"] is True
     assert engine.kwargs["live_reader"] is None
-    assert engine.kwargs["max_output_tokens"] == 1800
+    assert engine.kwargs["max_output_tokens"] == 16000
     assert "VIPBot 경영진 답변 규칙" in engine.kwargs["prompts"].answer
     tyit = next(cfg for cfg, _ in test if cfg.key == "tyit")
     assert tyit.readable == frozenset()  # vip_access 는 근거 채널이 범위다

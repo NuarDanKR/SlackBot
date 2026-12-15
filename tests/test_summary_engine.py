@@ -158,7 +158,7 @@ def test_vip_summary_has_room_for_ten_items_and_follows_requested_order(tmp_path
     )
 
     assert answer.reason == "answered"
-    assert calls[0][1] >= 4096
+    assert calls[0][1] >= 16000
     assert "채널별 정리를 요청한 경우에만" in calls[0][0][0].content
     assert "금액·기한" in calls[0][0][0].content
 

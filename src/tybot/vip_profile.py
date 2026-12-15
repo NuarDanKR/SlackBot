@@ -22,7 +22,7 @@ from .answer import (
 
 PROFILE_REVISION = "vip-executive-v2"
 APPROVED_MODEL = "claude-opus-5-5"
-MAX_OUTPUT_TOKENS = 1800
+MAX_OUTPUT_TOKENS = 16000
 COST_STATE_PATH = "/var/lib/tybot-vipbot/cost-state.json"
 
 COST_LIMIT_UNCONFIGURED = "vip_cost_limit_unconfigured"

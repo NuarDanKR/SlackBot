@@ -27,7 +27,7 @@ def test_profile_uses_the_reviewed_high_quality_model_and_separate_budget():
     assert profile.model == "claude-opus-5-5"
     assert profile.daily_limit_usd == 12.5
     assert profile.cost_state_path == "/var/lib/tybot-vipbot/cost-state.json"
-    assert profile.max_output_tokens == 1800
+    assert profile.max_output_tokens == 16000
 
 
 def test_missing_cost_ceiling_does_not_fall_back_to_the_tybot_budget():
