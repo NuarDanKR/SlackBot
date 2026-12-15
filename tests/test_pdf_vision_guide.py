@@ -208,7 +208,6 @@ def test_latest_named_pdf_summary_keeps_older_report_date(tmp_path, monkeypatch)
     engine, provider = _engine(store)
     result = engine.summarize(
         _ctx(), days=1, question="포항안동 현장의 가장 최근 가정산 내용을 정리해",
-        terms=["포항안동", "가정산"],
     )
     assert result.reason == "answered"
     assert any("손익 51억원" in m.content for call in provider.calls for m in call)

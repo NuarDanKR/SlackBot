@@ -2686,11 +2686,17 @@ class AnswerEngine:
             # PDF 쪽 전사(B-80)는 **명시적 문서 질의**일 때만 찾는다 — 주제어(`terms`)나
             # 문서 이름(`document_query`)이 있을 때. 기간 요약 전체에 전 쪽을 여는 길은
             # 두지 않는다. 찾는 폭은 `pdf_vision_guide.MAX_PAGES` 로 묶인다.
+            latest_pdf_question = bool(re.search(r"가장\s*최근|최신", question or ""))
+            vision_words = [*(terms or []), *wanted_docs]
+            if not vision_words and latest_pdf_question and question:
+                # 최신 자료를 묻는 구체적 질문이 문서 집합으로 분류되지 않아도
+                # PDF 전사에는 질문 자체를 검색어로 준다. 일반 기간 요약은 제외한다.
+                vision_words = [question]
             vision_hits = self._summary_vision_hits(
-                [*(terms or []), *wanted_docs],
+                vision_words,
                 ctx,
                 workspace_filter=workspace_filter,
-                cutoff="" if re.search(r"가장\s*최근|최신", question or "") else cutoff,
+                cutoff="" if latest_pdf_question else cutoff,
             )
             if vision_hits:
                 v_blocks, v_citations, v_parts, v_total = _blocks_from_hits(vision_hits, ctx)
