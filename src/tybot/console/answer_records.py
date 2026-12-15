@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -240,6 +241,32 @@ def context_fields(row: dict) -> dict:
     }
 
 
+#: Slack 파일 ID 모양. `fileTrace` 에는 이 모양의 좌표만 남긴다(이름·본문이 섞이지 않게).
+_FILE_ID = re.compile(r"^[A-Z0-9]{6,24}$")
+_TRACE_LISTS = ("candidates", "modelInput", "cited")
+
+
+def _file_trace(raw) -> dict:
+    """`lane_stats.fileTrace`(B-113) — 파일 ID 목록 셋과 제외 사유(고정 코드)만."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for name in _TRACE_LISTS:
+        values = raw.get(name)
+        out[name] = [
+            v for v in (values if isinstance(values, list) else [])[:20]
+            if isinstance(v, str) and _FILE_ID.match(v)
+        ]
+    excluded = raw.get("excluded")
+    out["excluded"] = {
+        k: v
+        for k, v in (excluded.items() if isinstance(excluded, dict) else ())
+        if isinstance(k, str) and _FILE_ID.match(k)
+        and isinstance(v, str) and v.replace("_", "").isalnum() and v.islower()
+    }
+    return out
+
+
 def lane_stats(row: dict) -> list[dict]:
     """근거 lane 숫자(B-111) — 후보·선택·색인 누락 보완·구조 구간·거른 이유·ms.
 
@@ -258,6 +285,9 @@ def lane_stats(row: dict) -> list[dict]:
             if not isinstance(key, str):
                 continue
             if isinstance(raw, bool):
+                continue
+            if key == "fileTrace":
+                clean[key] = _file_trace(raw)
                 continue
             number = isinstance(raw, int) and raw >= 0
             if number or (isinstance(raw, str) and raw in _LANE_WORDS):

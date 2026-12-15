@@ -28,6 +28,19 @@
   권한·최신 판·삭제 거름으로 이미 고른 것이다. 권한 밖 파일은 이름조차 여기 오지 않는다
 - 파일명은 **후보 식별**에만 쓴다. 답변의 사실은 지목한 파일의 본문 줄에서만 나온다
 - 기준월(문서가 다루는 달)과 업로드 날짜는 다르다. 업로드 날짜로 기준월을 추정하지 않는다
+
+## 기준월로 「가장 최근」(2026-12-15 운영 사례)
+
+「○○의 가장 최근 가정산」 은 **가장 늦게 올라온 파일**이 아니라 **기준월이 가장 늦은 보고서**다.
+같은 채널 PDF 가 기본 업로드 기간(7일) 밖에 있어 조용히 빠졌다. 그래서
+
+- 문서 종류 사전에 「가정산서·가정산·정산서」 를 더하고, 「26.10월」 같은 두 자리 연도·점 표기도
+  (2026, 10) 으로 읽는다. 파일명에 없으면 본문 첫머리(제목 줄)에서 기준월·식별어·문서 종류를 찾는다
+- 질문에 기준월이 없고 「가장 최근·최신·마지막」 이면 같은 점수 후보 중 **기준월이 가장 늦은 것**을
+  고른다. 그 기준월 후보가 둘 이상이면 고르지 않고 되묻는다(`clarify.ask`). 기준월을 모르는 후보는
+  「최근」 판정에서 빠진다 — 업로드 날짜로 대신하지 않는다
+- 「지난달·전월·금년도 3월」 같은 상대 표현은 **질문 시점 KST**(`kst.relative_month`)로 바꾼다.
+  파일명·본문의 「전월」 은 상대 표현으로 읽지 않는다(그 글이 쓰인 때를 모른다)
 """
 
 from __future__ import annotations
@@ -92,6 +105,9 @@ GENERIC = frozenset(
         "결과",
         "결과보고",
         "보고자료",
+        "가정산",
+        "가정산서",
+        "정산서",
         "업무",
         "금월",
         "차월",
@@ -116,6 +132,9 @@ GENERIC = frozenset(
 )
 #: 문서 종류 낱말 — 파일명과 질문 **양쪽에** 있으면 단서 하나.
 DOC_TYPES = (
+    "가정산서",
+    "가정산",
+    "정산서",
     "업무보고",
     "주간보고",
     "월간보고",
@@ -131,6 +150,8 @@ DOC_TYPES = (
     "취합본",
     "보고",
 )
+#: 같은 문서 종류의 다른 표기 — 「가정산」 이라고 물어도 「가정산서」 와 같은 종류다.
+_TYPE_CANON = {"가정산": "가정산서"}
 #: 파일명 낱말에 붙은 문서 종류 꼬리(「미수금보고서」 → 식별어 「미수금」).
 _TYPE_SUFFIXES = tuple(sorted({*DOC_TYPES, "보고서", "현황표"}, key=len, reverse=True))
 #: 모호할 때 보여 줄 후보 상한. 넘으면 한 파일을 가리킨 질문이 아니다 — 되묻지 않는다.
@@ -140,10 +161,18 @@ OPENING_LINES = 12
 
 _YM4 = re.compile(r"(?<!\d)(20\d{2})\s*(?:년\s*|[.\-/]\s*)(\d{1,2})(?!\d)")
 _YM2 = re.compile(r"(?<![\d.])(\d{2})\s*년\s*(\d{1,2})\s*월")
+#: 「26.10월」·「'25.12월」 — 두 자리 연도와 점. 「월」 이 붙어야 한다(소수와 구분).
+_YM2DOT = re.compile(r"(?<![\d.])'?(\d{2})\s*\.\s*(\d{1,2})\s*월")
 _MONTH = re.compile(r"(?<![\d.])(\d{1,2})\s*월")
 _WORD = re.compile(r"[가-힣]+|[a-z]+")
 #: 여러 문서를 원하는 질문 — 한 파일을 지목하지 않는다.
 _MANY = re.compile(r"전체|모두|전부|모든|비교|목록|리스트|각\s*현장|현장별|파일들|자료들")
+#: 「가장 최근」 — 업로드가 아니라 **기준월**이 가장 늦은 문서를 원한다.
+_LATEST = re.compile(r"가장\s*최근|제일\s*최근|최신|마지막|최근")
+#: 본문 첫머리 중 제목으로 볼 줄 수(식별어·문서 종류). 표·본문 줄까지 보면 낱말이 너무 많다.
+TITLE_LINES = 1
+#: 관측(`fileTrace`)에 남길 파일 ID 상한.
+TRACE_MAX = 20
 
 
 def _nfc(text: str) -> str:
@@ -155,9 +184,11 @@ def periods(text: str) -> frozenset[tuple[int, int]]:
     value = _nfc(text)
     found: set[tuple[int, int]] = set()
     spans: list[tuple[int, int]] = []
-    for pattern, century in ((_YM4, 0), (_YM2, 2000)):
+    for pattern, century in ((_YM4, 0), (_YM2, 2000), (_YM2DOT, 2000)):
         for m in pattern.finditer(value):
             year, month = int(m.group(1)) + century, int(m.group(2))
+            if pattern is _YM2DOT and not 2010 <= year <= 2069:
+                continue
             if 1 <= month <= 12:
                 found.add((year, month))
                 spans.append(m.span())
@@ -170,9 +201,55 @@ def periods(text: str) -> frozenset[tuple[int, int]]:
     return frozenset(found)
 
 
+def question_periods(text: str, at=None) -> frozenset[tuple[int, int]]:
+    """**질문**에 적힌 기준월. `periods` 에 상대 표현(질문 시점 KST)을 더한다.
+
+    「금년도 지난월」 → 질문 시점의 앞 달, 「금년도 3월」·「작년 12월」 → 연도를 채운 달.
+    파일명·본문에는 쓰지 않는다 — 그 글이 언제 쓰였는지 모르면 「전월」 을 풀 수 없다.
+    """
+    from . import kst
+
+    found = set(periods(text))
+    relative = kst.relative_month(text, at)
+    if relative is not None:
+        found = {(y, m) for y, m in found if y} | {relative}
+    year = kst.relative_year(text, at)
+    if year is not None:
+        found = {(y or year, m) for y, m in found}
+    return frozenset(found)
+
+
+def doc_types(text: str) -> frozenset[str]:
+    """글에 적힌 문서 종류(사전 `DOC_TYPES` 만). 긴 낱말에 들어 있는 짧은 낱말은 뺀다."""
+    compact = re.sub(r"\s+", "", _nfc(text))
+    hits = [t for t in DOC_TYPES if t in compact]
+    kept = (t for t in hits if not any(t != o and t in o for o in hits))
+    return frozenset(_TYPE_CANON.get(t, t) for t in kept)
+
+
+def wants_latest(question: str) -> bool:
+    """「가장 최근·최신·마지막」 — 기준월이 가장 늦은 문서를 원하나."""
+    return bool(_LATEST.search(_nfc(question)))
+
+
+def _title(opening) -> str:
+    """본문 첫머리의 제목 줄(쪽 표시·안내 줄 제외)."""
+    lines = [
+        str(ln).strip()
+        for ln in opening or ()
+        if str(ln).strip() and not str(ln).strip().startswith(("[", "|", "#", "<!--"))
+    ]
+    return "\n".join(lines[:TITLE_LINES])
+
+
+def _latest_period(found) -> tuple[int, int] | None:
+    dated = [p for p in found or () if p[0]]
+    return max(dated) if dated else None
+
+
 def _strip_periods(text: str) -> str:
     value = _nfc(text)
-    for pattern in (_YM4, _YM2, _MONTH):
+    for pattern in (_YM4, _YM2, _YM2DOT, _MONTH):
         value = pattern.sub(" ", value)
     return value
 
@@ -256,6 +333,10 @@ class CueMatch:
     notes: list[tuple[str, str]] = field(default_factory=list)
     #: 관측용 숫자(파일명·질문 없음).
     stats: dict = field(default_factory=dict)
+    #: 단서가 맞아 후보가 된 파일 ID(관측 `fileTrace.candidates`). 이름은 싣지 않는다.
+    considered: tuple[str, ...] = ()
+    #: 후보였지만 고르지 않은 파일 ID → 고정 사유 코드(`EXCLUDE_CODES`).
+    excluded: dict = field(default_factory=dict)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -271,15 +352,40 @@ class CueMatch:
         return bool(self.choices or self.narrow)
 
 
-def worth_trying(question: str) -> bool:
+def worth_trying(question: str, at=None) -> bool:
     """질문에 기간·문서 종류 단서가 하나라도 있나. 없으면 파일 목록을 읽지 않는다(지목 불가)."""
     q = _nfc(question)
     compact = re.sub(r"\s+", "", q)
-    return bool(compact) and (bool(periods(q)) or any(t in compact for t in DOC_TYPES))
+    return bool(compact) and (bool(question_periods(q, at)) or any(t in compact for t in DOC_TYPES))
 
 
-def match(question: str, candidates) -> CueMatch:
-    """질문 단서로 후보 첨부 중 하나를 지목하거나, 모호하면 되물을 후보를 돌려준다."""
+#: 후보에서 뺀 사유(`fileTrace.excluded`). 고정 코드만 — 사람 낱말·파일명 없음.
+EXCLUDE_PERIOD_MISMATCH = "period_mismatch"
+EXCLUDE_LOWER_SCORE = "lower_score"
+EXCLUDE_NOT_LATEST = "not_latest_period"
+EXCLUDE_AMBIGUOUS = "ambiguous_asked"
+EXCLUDE_SAME_NAME = "same_name_other_identity"
+EXCLUDE_CODES = frozenset(
+    {
+        EXCLUDE_PERIOD_MISMATCH,
+        EXCLUDE_LOWER_SCORE,
+        EXCLUDE_NOT_LATEST,
+        EXCLUDE_AMBIGUOUS,
+        EXCLUDE_SAME_NAME,
+    }
+)
+
+
+def _trace(excluded: dict, file_id: str, code: str) -> None:
+    if file_id and file_id not in excluded and len(excluded) < TRACE_MAX:
+        excluded[file_id] = code
+
+
+def match(question: str, candidates, *, at=None) -> CueMatch:
+    """질문 단서로 후보 첨부 중 하나를 지목하거나, 모호하면 되물을 후보를 돌려준다.
+
+    `at` 은 질문 시각(상대 기준월 해석, KST). 비우면 지금이다.
+    """
     from . import search_index
 
     q = _nfc(question)
@@ -287,14 +393,20 @@ def match(question: str, candidates) -> CueMatch:
     if not compact or _MANY.search(q):
         return CueMatch(stats={"cueCandidates": 0})
     q_words = set(search_index.tokens_of(_strip_periods(q)))
-    q_periods = periods(q)
+    q_periods = question_periods(q, at)
     q_types = {t for t in DOC_TYPES if t in compact}
-    scored: list[tuple[int, FileCandidate, list[tuple[str, str]]]] = []
+    latest = wants_latest(q) and not q_periods
+    scored: list[tuple[int, FileCandidate, list[tuple[str, str]], frozenset]] = []
+    excluded: dict[str, str] = {}
     seen = 0
     for cand in candidates or ():
         seen += 1
+        title = _title(cand.opening)
         ids = _identifiers(cand.name)
         hits = [w for w in ids if (len(w) >= 3 and w in compact) or w in q_words]
+        # 본문 제목 줄의 식별어는 질문 낱말과 **정확히 같을 때만** 단서다. 본문 낱말은 파일명보다
+        # 흔해서(「보고기준」 ⊂ 「업무보고기준으로」) 부분 일치를 허용하면 엉뚱한 파일이 맞는다.
+        hits += [w for w in _identifiers(title) if w in q_words and w not in hits]
         if not hits:
             continue
         name_periods = periods(Path(cand.name).stem)
@@ -315,30 +427,50 @@ def match(question: str, candidates) -> CueMatch:
             file_periods = name_periods | body_periods
         agreed = _period_match(q_periods, file_periods)
         if agreed is False:
+            _trace(excluded, cand.file_id, EXCLUDE_PERIOD_MISMATCH)
             continue  # 다른 달의 같은 현장 보고서
-        name_compact = re.sub(r"\s+", "", _nfc(cand.name))
+        name_compact = re.sub(r"\s+", "", _nfc(cand.name) + "\n" + _nfc(title))
         typed = any(t in name_compact for t in q_types)
         cues = len(hits) + int(bool(agreed)) + int(typed)
         if cues < 2:
             continue
         score = 3 * len(hits) + 2 * int(bool(agreed)) + int(typed)
-        scored.append((score, cand, notes))
+        scored.append((score, cand, notes, frozenset(file_periods)))
     stats = {"cueCandidates": seen, "cueMatched": len(scored)}
+    considered = tuple(dict.fromkeys(c.file_id for _s, c, _n, _p in scored if c.file_id))[
+        :TRACE_MAX
+    ]
     if not scored:
-        return CueMatch(stats=stats)
-    top = max(score for score, _c, _n in scored)
-    best: dict[tuple[str, str, str], tuple[FileCandidate, list]] = {}
-    for score, cand, notes in scored:
+        return CueMatch(stats=stats, excluded=excluded)
+    top = max(score for score, _c, _n, _p in scored)
+    best: dict[tuple[str, str, str], tuple[FileCandidate, list, frozenset]] = {}
+    for score, cand, notes, found in scored:
         # 정체성(워크스페이스·채널·파일 ID)으로 묶는다. 이름이 같아도 다른 채널·다른 파일이면
         # 다른 문서다 — 이름으로 합치면 한 번의 지목으로 두 문서가 함께 열린다.
         if score == top:
-            best.setdefault(cand.key, (cand, notes))
+            best.setdefault(cand.key, (cand, notes, found))
+        else:
+            _trace(excluded, cand.file_id, EXCLUDE_LOWER_SCORE)
+    if latest and len(best) > 1:
+        # 「가장 최근」 = 기준월이 가장 늦은 보고서(업로드 날짜가 아니다). 기준월을 모르는
+        # 후보는 이 판정에서 빠진다. 모두 모르면 고르지 않는다(아래 되물음).
+        newest = _latest_period(p for _c, _n, found in best.values() for p in found)
+        if newest is not None:
+            kept = {k: v for k, v in best.items() if _latest_period(v[2]) == newest}
+            for key, (cand, _n, _f) in best.items():
+                if key not in kept:
+                    _trace(excluded, cand.file_id, EXCLUDE_NOT_LATEST)
+            best = kept
+            stats["cueLatestPeriod"] = newest[0] * 100 + newest[1]
+    common = {"stats": stats, "considered": considered, "excluded": excluded}
     if len(best) == 1:
-        ((cand, notes),) = best.values()
-        return CueMatch(selected=(cand,), notes=list(dict.fromkeys(notes)), stats=stats)
+        ((cand, notes, _f),) = best.values()
+        return CueMatch(selected=(cand,), notes=list(dict.fromkeys(notes)), **common)
+    for cand, _n, _f in best.values():
+        _trace(excluded, cand.file_id, EXCLUDE_AMBIGUOUS)
     if len(best) > MAX_AMBIGUOUS:
         # 목록을 다 보여 줄 수 없다. 일반 검색으로 조용히 돌아가지 않고 **부족한 단서**를 묻는다.
-        cands = [c for c, _n in best.values()]
+        cands = [c for c, _n, _f in best.values()]
         missing: list[str] = []
         if len({c.channel_id for c in cands}) > 1:
             missing.append("채널")
@@ -348,13 +480,11 @@ def match(question: str, candidates) -> CueMatch:
             missing.append("문서 종류")
         if not missing:
             missing.append("현장·사업명 또는 파일 이름 일부")
-        return CueMatch(
-            narrow=tuple(missing),
-            too_many=len(best),
-            stats={**stats, "cueTooMany": len(best)},
-        )
-    ordered = sorted((c for c, _n in best.values()), key=lambda c: c.uploaded, reverse=True)
-    return CueMatch(choices=tuple(ordered), stats={**stats, "cueAmbiguous": len(ordered)})
+        stats["cueTooMany"] = len(best)
+        return CueMatch(narrow=tuple(missing), too_many=len(best), **common)
+    ordered = sorted((c for c, _n, _f in best.values()), key=lambda c: c.uploaded, reverse=True)
+    stats["cueAmbiguous"] = len(ordered)
+    return CueMatch(choices=tuple(ordered), **common)
 
 
 #: 되물음 문구 — 공통 함수(`clarify.ask`)에 넘긴다. 경로마다 복제하지 않는다.
@@ -391,13 +521,17 @@ def clarify_text(result: CueMatch) -> str:
 __all__ = [
     "AMBIGUOUS_LEAD",
     "AMBIGUOUS_QUESTION",
+    "EXCLUDE_CODES",
     "GENERIC",
     "MAX_AMBIGUOUS",
     "CueMatch",
     "FileCandidate",
     "clarify_text",
+    "doc_types",
     "match",
     "periods",
+    "question_periods",
     "uploaded_day",
+    "wants_latest",
     "worth_trying",
 ]

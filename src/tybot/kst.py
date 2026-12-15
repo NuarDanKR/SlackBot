@@ -62,4 +62,62 @@ def period_cutoff(days: int, at: datetime | None = None) -> str:
     return start.isoformat()
 
 
-__all__ = ["KST", "TODAY_WORDS", "day_of", "mentions_today", "now", "period_cutoff", "today"]
+#: 「지난달·전월」 — 질문 시점(KST) 달의 바로 앞 달. 「전월 대비」 는 비교 표현이라 기간이 아니다.
+_PREV_MONTH_RE = re.compile(
+    r"(?<![가-힣])(지난\s*달|지난\s*월|저번\s*달|전\s*월(?!세|\s*대비)|직전\s*월)"
+)
+#: 「이번달·금월·당월」 — 질문 시점(KST) 달.
+_THIS_MONTH_RE = re.compile(r"(?<![가-힣])(이번\s*달|금월|당월)(?!요일)")
+#: 연도 낱말 → KST 올해에서 몇 해 앞인가.
+_YEAR_WORDS = (
+    (re.compile(r"(?<![가-힣])(재작년|전전년)"), 2),
+    (re.compile(r"(?<![가-힣])(작년|지난\s*해|전년도?)(?!\s*대비)"), 1),
+    (re.compile(r"(?<![가-힣])(올해|금년도?|당해\s*연도|당해|이번\s*해)"), 0),
+)
+
+
+def shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    """(연, 월)에서 `delta` 달 옮긴 (연, 월). 1월의 앞 달은 전년 12월이다."""
+    index = year * 12 + (month - 1) + delta
+    return index // 12, index % 12 + 1
+
+
+def relative_year(text: str, at: datetime | None = None) -> int | None:
+    """질문의 「올해·금년도·작년」 을 KST 기준 연도로. 없으면 `None`."""
+    value = str(text or "")
+    current = today(at).year
+    for pattern, back in _YEAR_WORDS:
+        if pattern.search(value):
+            return current - back
+    return None
+
+
+def relative_month(text: str, at: datetime | None = None) -> tuple[int, int] | None:
+    """질문의 「지난달·전월·이번달」 을 KST 기준 (연, 월)로. 없으면 `None`.
+
+    2026-12-15 KST 의 「지난월」 은 (2026, 11), 2027-01-05 의 「전월」 은 (2026, 12)다.
+    「금년도 지난월」 처럼 연도 낱말이 함께 있어도 달은 질문 시점의 앞 달이다 — 1월에
+    「금년도 지난월」 을 물으면 그 앞 달은 전년 12월이라 연도 낱말과 엇갈린다. 그때는
+    달을 우선한다(호출부가 엇갈림을 되묻을 수 있게 `relative_year` 는 따로 준다).
+    """
+    value = str(text or "")
+    moment = today(at)
+    if _PREV_MONTH_RE.search(value):
+        return shift_month(moment.year, moment.month, -1)
+    if _THIS_MONTH_RE.search(value):
+        return moment.year, moment.month
+    return None
+
+
+__all__ = [
+    "KST",
+    "TODAY_WORDS",
+    "day_of",
+    "mentions_today",
+    "now",
+    "period_cutoff",
+    "relative_month",
+    "relative_year",
+    "shift_month",
+    "today",
+]

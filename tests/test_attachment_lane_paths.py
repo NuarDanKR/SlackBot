@@ -372,7 +372,12 @@ def test_lane_stats_on_every_path_are_numbers_and_fixed_words(tmp_path):
     trail = evidence_lanes.lane_trail()
     allowed = evidence_lanes.PATHS | {"attachment", "chat", "balanced"}
     for stats in trail:
-        for value in stats.values():
+        for key, value in stats.items():
+            if key == "fileTrace":
+                # B-113: 후보·모델 입력·출처 파일 ID 목록과 고정 제외 코드(숫자 계약의 유일한 예외).
+                assert set(value) == {"candidates", "modelInput", "cited", "excluded"}
+                assert all(isinstance(v, list) for k, v in value.items() if k != "excluded")
+                continue
             if isinstance(value, str):
                 assert value in allowed
             elif isinstance(value, dict):

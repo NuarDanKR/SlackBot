@@ -118,7 +118,10 @@ def test_api_detail_passes_lane_numbers_and_path_words_but_drops_text(tmp_path):
             assert isinstance(value, int | str | dict), key
             if isinstance(value, str):
                 assert value in evidence_lanes.PATHS | {"attachment", "chat", "balanced"}
-            if isinstance(value, dict):
+            if key == "fileTrace":
+                # B-113: 파일 ID(Slack 좌표) 목록과 고정 제외 코드만 — 이름·본문 없음.
+                _assert_file_trace(value)
+            elif isinstance(value, dict):
                 assert all(isinstance(n, int) for n in value.values())
 
 
@@ -138,3 +141,38 @@ def test_named_unresolved_reasons_are_codes_not_labels():
     }
     shown = answer_records.lane_stats({"lane_stats": [stats]})[0]
     assert shown["namedUnresolvedByReason"] == stats["namedUnresolvedByReason"]
+
+
+def _assert_file_trace(value) -> None:
+    import re
+
+    from tybot import file_cues
+
+    assert set(value) == {"candidates", "modelInput", "cited", "excluded"}
+    for name in ("candidates", "modelInput", "cited"):
+        assert all(re.fullmatch(r"[A-Z0-9]{6,24}", v) for v in value[name]), value[name]
+    assert all(re.fullmatch(r"[A-Z0-9]{6,24}", k) for k in value["excluded"])
+    assert set(value["excluded"].values()) <= file_cues.EXCLUDE_CODES
+
+
+def test_file_trace_drops_anything_but_file_ids_and_fixed_codes():
+    row = {
+        "lane_stats": [
+            {
+                "path": "answer",
+                "fileTrace": {
+                    "candidates": ["F0AAAA0001", "보고서.pdf", 3],
+                    "modelInput": ["F0AAAA0001"],
+                    "cited": ["F0AAAA0001", "../etc"],
+                    "excluded": {"F0BBBB0001": "not_latest_period", "이름.pdf": "x", "F0C": "본문"},
+                },
+            }
+        ]
+    }
+    (item,) = answer_records.lane_stats(row)
+    assert item["fileTrace"] == {
+        "candidates": ["F0AAAA0001"],
+        "modelInput": ["F0AAAA0001"],
+        "cited": ["F0AAAA0001"],
+        "excluded": {"F0BBBB0001": "not_latest_period"},
+    }

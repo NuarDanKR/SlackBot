@@ -55,6 +55,12 @@ class ResolvedFollowup:
     choices: list[str] = field(default_factory=list)
     refs_requested: int = 0
     editing_text: str = ""
+    # 이어 가는 문답의 **사용자 질문 원문**(QA 기록). 봇 답변 문장이 아니다. 후속 질문이 다른
+    # 문서(문서 종류·기준월 변경)를 원할 때 대상(현장·사업명)을 식별하는 데만 쓴다(B-113).
+    prior_questions: list[str] = field(default_factory=list)
+    # 주제 거름 **전**에 현재 권한으로 다시 연 이전 근거 줄. 근거로 쓰지 않는다 — 대상 식별용
+    # 파일명·채널명만 본다(`followup_refocus`).
+    target_hits: list = field(default_factory=list)
 
     @property
     def applied(self) -> bool:
@@ -180,6 +186,7 @@ class ThreadFollowupResolver:
                     file_refs.append(fref)
 
         hits, codes = self._store.resolve_refs(refs, ctx)
+        reopened = list(hits)
         for code in codes:
             if code not in dropped:
                 dropped.append(code)
@@ -211,6 +218,10 @@ class ThreadFollowupResolver:
             resolution=mode,
             dropped_codes=dropped,
             refs_requested=len(refs),
+            prior_questions=[
+                str(turn.get("question") or "") for turn in selected if turn.get("question")
+            ],
+            target_hits=reopened,
         )
         # Old prose may be edited only after all its original references pass ACL again.
         if refs and hits and not dropped and len(hits) == len(refs):

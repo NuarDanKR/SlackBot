@@ -1037,3 +1037,13 @@ def note_lanes(stats: dict) -> None:
     if trail is None or len(trail) >= _LANE_TRAIL_MAX:
         return
     trail.append(dict(stats))
+
+
+def amend_file_trace(**fields) -> None:
+    """마지막 lane 기록의 `fileTrace` 에 답을 만든 뒤에야 아는 값(최종 출처 `cited`)을 더한다."""
+    trail = _lane_trail.get()
+    if not trail:
+        return
+    trace = trail[-1].get("fileTrace")
+    if isinstance(trace, dict):
+        trace.update(fields)
