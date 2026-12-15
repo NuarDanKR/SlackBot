@@ -674,6 +674,38 @@ def iter_evidence(
             yield doc
 
 
+def iter_partial(
+    root: Path | str, channel_docs, keys, *, cache: DocCache | None = None
+) -> Iterator[AttachmentDoc]:
+    """**최신 판이 부분 변환본**인 첨부 중 `keys`(workspace, channel_id, file_id)로 지목한 것(B-113).
+
+    일반 근거(`iter_evidence`)는 부분 변환본을 쓰지 않는다 — 안 읽힌 쪽의 내용을 「없다」 고
+    답하게 된다. 다만 사람이 **그 파일을 지목**했을 때는 읽힌 쪽만 근거로 쓰고 못 읽은 쪽을
+    밝히는 편이 「자료 없음」 보다 낫다. 그래서 지목한 정체성만, 같은 거름(최신 판·빈 본문·
+    붙은 메시지 삭제·파일 탭 복구본 최신성)을 지난 것만 돌려준다. 권한은 호출부가 본다.
+    """
+    wanted = {tuple(k) for k in keys or ()}
+    if not wanted:
+        return
+    removed = _removed_messages(channel_docs)
+    grouped: dict[tuple[str, ...], list[Path]] = {}
+    for path in source_files(root):
+        family = _family_key(path, root)
+        if family in wanted:
+            grouped.setdefault(family, []).append(path)
+    for siblings in grouped.values():
+        loaded = [doc for doc in (load_checked(p, root, cache=cache) for p in siblings) if doc]
+        for doc in current_by_file(loaded):
+            if (
+                doc.conversion_state != PARTIAL
+                or not doc.text.strip()
+                or (doc.workspace, doc.channel_id, doc.message_ts) in removed
+                or _file_freshness.gate(doc)
+            ):
+                continue
+            yield doc
+
+
 def _removed_messages(channel_docs) -> set[tuple[str, str, str]]:
     """채널 문서가 알려 준 **삭제된 메시지** 좌표 — 워크스페이스·채널·ts 셋 다.
 

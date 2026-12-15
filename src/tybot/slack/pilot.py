@@ -110,7 +110,7 @@ from ..compose import join_sections, truncated_notice, write_from_facts
 from ..config import cost_state_path
 from ..db import available as db_available
 from ..db import connect as db_connect
-from ..evidence_lanes import begin_lane_trail, lane_trail
+from ..evidence_lanes import begin_lane_trail, lane_trail, with_file_sources
 from ..evidence_refs import (
     MAX_ATTACHMENT_REFS,
     MAX_REFS,
@@ -4020,7 +4020,7 @@ class WorkspaceBot:
                 summary_stats=summary_stats(),
                 # 실시간 조회 숫자(B-108 P1-4). 본문 없이 숫자만.
                 live_stats=live_stats(),
-                lane_stats=lane_trail(),
+                lane_stats=with_file_sources(lane_trail(), ans.evidence_refs if ans else ()),
                 live_used=live_used(ans.citations if ans else ()),
                 live_hit=bool(ans and live_used(ans.citations)),
                 context_scope=context_scope,

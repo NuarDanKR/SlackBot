@@ -1929,10 +1929,9 @@ class ArchiveStore:
         channel_docs = self._visible_channel_docs(ctx)
         scopes = self._attachment_scopes(channel_docs)
         removed = attachment_reader._removed_messages(channel_docs)
-        try:
-            staged = attachment_review.scan(self.root)
-        except Exception:  # noqa: BLE001 - 표시 한 줄이 답변을 막지 않는다
-            return [], lambda names: []
+        # staging 을 못 읽으면 **예외가 그대로 올라간다** — 호출부가 「자료 없음」 이 아니라
+        # 「상태 확인 불가」 로 말한다(B-113 3-3).
+        staged = attachment_review.scan(self.root)
         channels = {
             (str(d.workspace or ""), str(d.channel_id or "")): str(d.channel or "")
             for d in channel_docs
@@ -1975,7 +1974,71 @@ class ArchiveStore:
             )
             return out + [(name, UNRESOLVED_LABELS[code]) for name, code in codes]
 
+        def status(selected) -> list[tuple[FileCandidate, str, str]]:
+            """지목한 후보마다 `(후보, 고정 코드, 사람 낱말)` — **정체성**으로 고른 staging 항목의
+            상태다(이름으로 다시 찾지 않는다). 부분 변환은 읽은·못 읽은 쪽을 함께 밝힌다."""
+            from ..evidence_lanes import EXCLUDED_FRESHNESS, _effective_code
+
+            by_key = {
+                (str(i.workspace or ""), str(i.channel_id or ""), str(i.file_id or "")): i
+                for i in items
+            }
+            relations = rhwp_link.resolve(visible, removed=removed)
+            out = []
+            for cand in selected or ():
+                item = by_key.get(cand.key)
+                if item is None:
+                    continue
+                if item in stale:
+                    out.append((cand, EXCLUDED_FRESHNESS, FRESHNESS_UNVERIFIED_LABEL))
+                    continue
+                code = _effective_code(item, relations)
+                label = UNRESOLVED_LABELS[code]
+                note = str(getattr(item, "coverage_note", "") or "")
+                if code == "partial" and note:
+                    label = f"{label} — {note}"
+                out.append((cand, code, label))
+            return out
+
+        reasons.status = status  # type: ignore[attr-defined]
         return candidates, reasons
+
+    def partial_attachment_hits(
+        self, ctx: RequestContext, keys, query: str, *, per_document: int = 8,
+        opening_lines: int = 6, include_opening: bool = False,
+    ) -> list[SearchHit]:
+        """지목한 **부분 변환본**의 읽힌 줄(B-113 3-3). 못 읽은 쪽은 호출부가 `미확인 항목` 으로 밝힌다.
+
+        요청자의 현재 권한(`_visible_predicate`)·최신 판·삭제·복구본 최신성을 그대로 지난다
+        (`attachment_reader.iter_partial`). 고르는 줄은 이름 지목(`named_attachment_hits`)과 같다.
+        """
+        from .. import search_index
+        from . import attachment_reader
+
+        channel_docs = self._visible_channel_docs(ctx)
+        permitted = self._visible_predicate(ctx)
+        tokens = search_index.tokens_of(query)
+        out: list[SearchHit] = []
+        for doc in attachment_reader.iter_partial(
+            self.root, channel_docs, keys, cache=self._attachments
+        ):
+            archive = attachment_reader.as_archive_doc(doc, self.root)
+            if not permitted(archive) or not archive.raw_lines:
+                continue
+            scored = [
+                (search_index.score_line(tokens, query, "", line.text), line)
+                for line in archive.raw_lines
+            ]
+            picked = sorted(
+                ((s, ln) for s, ln in scored if s), key=lambda item: (-item[0], item[1].lineno)
+            )[:per_document]
+            have = {ln.lineno for _s, ln in picked}
+            if include_opening or not picked:
+                picked += [
+                    (1, ln) for ln in archive.raw_lines[:opening_lines] if ln.lineno not in have
+                ]
+            out.extend(SearchHit(doc=archive, line=ln, score=s) for s, ln in picked)
+        return out
 
     def _stale_hits(self, query, tokens, docs, expected_counts) -> list[SearchHit]:
         """색인이 뒤처진 문서만 파일에서 찾아 보탠다.

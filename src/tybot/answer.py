@@ -1370,6 +1370,16 @@ def _partial_attachments(root: Path, hits: list[SearchHit]) -> list[str]:
     return out
 
 
+def _attachment_file_id(hit) -> str:
+    """근거 줄이 첨부 정본(`…/attachments/<F>/…`)의 것이면 그 file ID, 아니면 빈 값."""
+    parts = (hit.line.source_path or hit.doc.path).parts
+    if "attachments" in parts:
+        index = parts.index("attachments")
+        if index + 1 < len(parts):
+            return parts[index + 1]
+    return ""
+
+
 def _selected_attachment_ids(hits: list[SearchHit]) -> set[str]:
     """이번 모델 입력에 실제로 들어간 첨부 정본의 file ID."""
     out: set[str] = set()
@@ -3993,6 +4003,11 @@ class AnswerEngine:
         semantic_hits, semantic_stats = self._semantic_candidates(q, ctx)
         plan, named = self._named_lane(plan, query, ctx, question=q, lanes=lanes, terms=terms)
         chosen = _LAST_FILE_CUES.get()
+        # QA `fileTrace`(B-113 3-3) — 파일 ID 와 고정 코드뿐이다.
+        trace_candidates: list[str] = [
+            c.file_id for c in (*getattr(chosen, "selected", ()), *getattr(chosen, "choices", ()))
+        ]
+        trace_excluded: list[tuple[str, str]] = []
         if chosen is not None and chosen.selected:
             # 지목한 문서와 **이름만 같은** 다른 문서(다른 달·다른 채널)는 근거에서 뺀다. 모델은
             # 이름으로 둘을 구분할 수 없어 다른 문서의 숫자를 지목 문서의 것으로 읽는다.
@@ -4005,10 +4020,28 @@ class AnswerEngine:
                     and _identity(hit.doc) not in chosen.keys
                 )
 
+            trace_excluded += [
+                (_attachment_file_id(h), evidence_lanes.EXCLUDED_SAME_NAME)
+                for h in [*hits, *semantic_hits]
+                if _twin(h)
+            ]
             hits = [h for h in hits if not _twin(h)]
             semantic_hits = tuple(h for h in semantic_hits if not _twin(h))
             if lanes is not None:
                 lanes.without(_twin)
+        # 근거로 쓸 정본이 없는데 같은 단서의 파일이 **올라와 있기는** 하다(변환 대기·실패·rhwp
+        # 대기·일부 변환). 「자료 없음」 이 아니라 그 파일과 상태를 밝힌다(B-113 · B-111 E). 일부만
+        # 읽힌 파일은 읽힌 줄을 근거로 싣고 못 읽은 쪽을 밝힌다(3-3).
+        unready_notes: list[tuple[str, str]] = []
+        partial_hits: list[SearchHit] = []
+        if chosen is not None and not chosen.selected and not chosen.ambiguous and not named.hits:
+            unready_notes, partial_hits, unready_trace = self._unready_status(
+                q, ctx, query=query, digest=bool(plan.digest)
+            )
+            trace_candidates += [file_id for file_id, _code in unready_trace]
+            trace_excluded += [
+                (file_id, code) for file_id, code in unready_trace if code != "partial"
+            ]
         # 방금 올린 첨부는 **검색 앞에** 둔다. 검색어가 파일 내용과 어긋나도
         # 빠지면 안 되는 근거다 — 사람은 그 파일을 보고 물었다(B-57 §4).
         # 검색을 끄지는 않는다. 「이 목록이 슬랙 어디 있나」 같은 질문은
@@ -4018,6 +4051,8 @@ class AnswerEngine:
             hits = self._with_live(
                 query, hits, ctx, facts_only=plan.priority != evidence_lanes.PRIORITY_CHAT
             )
+        if partial_hits:
+            plan = replace(plan, priority=evidence_lanes.PRIORITY_ATTACHMENT)
         # 근거 자리 수는 예전과 같다(검색 상한 + 길잡이가 더한 줄). 구조 구간은 그 위에 붙는다.
         arranged = evidence_lanes.arrange(
             q,
@@ -4026,7 +4061,7 @@ class AnswerEngine:
             plan=plan,
             seed=seed,
             lanes=lanes,
-            named_hits=named.hits,
+            named_hits=[*named.hits, *partial_hits],
             semantic_hits=semantic_hits,
             digest_keys=digest_keys,
             per_document=self._per_document_hits,
@@ -4035,29 +4070,71 @@ class AnswerEngine:
         )
         cue = _LAST_FILE_CUES.get()
         cue_stats = dict(getattr(cue, "stats", None) or {})
-        evidence_lanes.note_lanes(_lane_stats(
-            lanes, named, {**arranged.stats, **semantic_stats, **cue_stats}, started=lane_started
-        ))
+        inputs = [f for f in map(_attachment_file_id, arranged.hits) if f]
+        trace_candidates += inputs
         # 기준월 표기가 파일명과 본문에서 다르면 답 끝 `미확인 항목:` 에 밝힌다(B-113).
         notes = list(getattr(cue, "notes", None) or ()) if cue is not None and cue.selected else []
-        if cue is not None and not cue.selected and not cue.ambiguous and not named.hits:
-            # 근거로 쓸 정본이 없는데 같은 단서의 파일이 **올라와 있기는** 하다(변환 대기·실패·
-            # rhwp 대기). 「자료 없음」 이 아니라 그 파일과 상태를 밝힌다(B-113 · B-111 E).
-            notes += self._unready_file_notes(q, ctx)
+        if cue is not None and cue.selected:
+            # 권한 있는 최신 정본을 지목했는데 그 줄이 모델 입력에 하나도 없다 — 변환은 끝났지만
+            # 검색·본문 열기에서 빠졌다. 「자료 없음」 이 아니라 그렇게 밝힌다(3-3).
+            reached = {_identity(h.doc) for h in arranged.hits}
+            for cand in cue.selected:
+                if cand.key not in reached:
+                    notes.append((cand.name, evidence_lanes.UNRESOLVED_LABELS["indexed_miss"]))
+                    trace_excluded.append((cand.file_id, "indexed_miss"))
+        notes += unready_notes
+        evidence_lanes.note_lanes(_lane_stats(
+            lanes, named, {
+                **arranged.stats, **semantic_stats, **cue_stats,
+                evidence_lanes.FILE_TRACE: evidence_lanes.file_trace(
+                    trace_candidates, inputs, trace_excluded
+                ),
+            }, started=lane_started
+        ))
         return arranged.hits, [*named.unresolved, *notes]
 
-    def _unready_file_notes(self, question: str, ctx) -> list[tuple[str, str]]:
-        """질문 단서에 맞는, 아직 근거가 아닌 첨부와 그 상태(변환 대기·실패·rhwp 대기)."""
+    def _unready_status(self, question: str, ctx, *, query: str = "", digest: bool = False):
+        """질문 단서에 맞는, 아직 근거가 아닌 첨부와 그 상태(B-113 3-3).
+
+        `(미확인 표시, 부분 변환본의 읽힌 줄, [(파일 ID, 고정 코드)])`. 후보는 요청자가 지금 볼 수
+        있는 채널의 staging 기록뿐이다(`ArchiveStore.unready_files`). 상태를 읽지 못하면
+        「자료 없음」 이 아니라 「상태 확인 불가」 다.
+        """
         lister = getattr(self._store, "unready_files", None)
         if lister is None or not file_cues.worth_trying(question):
-            return []
+            return [], [], []
         try:
             candidates, reasons = lister(ctx)
             found = file_cues.match(question, candidates)
-            return list(reasons(found.names)) if found.selected else []
+            if not found.selected:
+                return [], [], []
+            status = getattr(reasons, "status", None)
+            if status is None:
+                return list(reasons(found.names)), [], []
+            rows = status(found.selected)
         except Exception:
             logger.warning("미수집·변환 대기 파일 확인 실패", exc_info=True)
-            return []
+            label = evidence_lanes.UNRESOLVED_LABELS["status_unknown"]
+            return [("질문에 맞는 첨부", label)], [], []
+        notes = [(cand.name, label) for cand, _code, label in rows]
+        trace = [(cand.file_id, code) for cand, code, _label in rows]
+        partial_keys = {cand.key for cand, code, _label in rows if code == "partial"}
+        partial_hits: list[SearchHit] = []
+        opener = getattr(self._store, "partial_attachment_hits", None)
+        if partial_keys and opener is not None:
+            try:
+                partial_hits = list(opener(
+                    ctx, partial_keys, query or question,
+                    per_document=max(4, self._per_document_hits * 2),
+                    include_opening=digest,
+                ))
+            except Exception:
+                logger.warning("부분 변환본을 열지 못했습니다", exc_info=True)
+        return notes, partial_hits, trace
+
+    def _unready_file_notes(self, question: str, ctx) -> list[tuple[str, str]]:
+        """질문 단서에 맞는, 아직 근거가 아닌 첨부와 그 상태(변환 대기·실패·rhwp 대기)."""
+        return self._unready_status(question, ctx)[0]
 
     def _arrange_reopened(
         self, q: str, hits, *, terms=None, path: str = evidence_lanes.PATH_SCOPED, limit: int = 0

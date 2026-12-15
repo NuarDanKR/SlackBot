@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -262,6 +263,8 @@ def lane_stats(row: dict) -> list[dict]:
             number = isinstance(raw, int) and raw >= 0
             if number or (isinstance(raw, str) and raw in _LANE_WORDS):
                 clean[key] = raw
+            elif key == "fileTrace" and isinstance(raw, dict):
+                clean[key] = _file_trace(raw)
             elif isinstance(raw, dict):
                 reasons = {
                     str(code): count
@@ -274,6 +277,30 @@ def lane_stats(row: dict) -> list[dict]:
                 }
                 clean[key] = reasons
         out.append(clean)
+    return out
+
+
+_FILE_ID = re.compile(r"F[A-Z0-9]{2,}")
+_TRACE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def _file_trace(raw: dict) -> dict:
+    """`fileTrace`(B-113 3-3) — 파일 ID 와 고정 코드만 남긴다. 이름·본문 모양의 값은 버린다."""
+    out: dict = {}
+    for name in ("candidates", "input", "sources"):
+        values = raw.get(name)
+        out[name] = [
+            v for v in (values if isinstance(values, list) else [])[:50]
+            if isinstance(v, str) and _FILE_ID.fullmatch(v)
+        ]
+    rows = raw.get("excluded")
+    out["excluded"] = [
+        {"fileId": r["fileId"], "code": r["code"]}
+        for r in (rows if isinstance(rows, list) else [])[:50]
+        if isinstance(r, dict)
+        and isinstance(r.get("fileId"), str) and _FILE_ID.fullmatch(r["fileId"])
+        and isinstance(r.get("code"), str) and _TRACE_CODE.fullmatch(r["code"])
+    ]
     return out
 
 
