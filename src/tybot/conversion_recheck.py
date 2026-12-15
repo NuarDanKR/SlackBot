@@ -55,6 +55,18 @@ DEFAULT_RECHECK_LIMIT = _policy.DEFAULT_RECHECK_LIMIT
 #: 마지막 야간 실행 결과. staging 밑에 두는 이유는 변환 서비스가 쓸 수 있는 곳이
 #: staging·archive 둘뿐이기 때문이다(`tybot-convert-nightly.service` ReadWritePaths).
 REPORT_NAME = "convert-nightly-last.json"
+#: 야간 회차가 만든 **PDF 쪽 Vision 소급 계획**(B-80 경로로 넘길 좌표). 보내지 않는다.
+VISION_HANDOFF_NAME = "vision-handoff-last.json"
+#: Vision 넘김의 상태. 이 서비스는 **계획만** 만든다 — 호출·예약·비용은 B-80 소급
+#: (`vision_pdf_backfill.py`, 정책 표 `archiver_vision_policy`·콘솔 승인)이 맡는다.
+VISION_PLAN_ONLY = "plan_only"
+VISION_PLAN_FAILED = "plan_failed"
+
+#: 야간 큐 처리 결과 중 **실패로 세지 않는** 것. 제외·부분 변환은 고칠 실패가 아니다.
+#: - `hwp_not_collected`: HWP/HWPX 는 수집 대상이 아니다(오너 결정 2026-12-14). rhwp PDF 가 근거다
+#: - `partial_conversion`: 현재 변환기로 다시 읽었지만 일부 쪽만 읽혔다. 못 읽은 쪽은
+#:   로컬 재변환이 아니라 B-80 Vision 소급 대상이다(`vision_handoff`)
+NOT_FAILURES = frozenset({"hwp_not_collected", "partial_conversion"})
 
 
 def recheck_limit(policy: _policy.ConversionPolicy) -> int:
@@ -183,9 +195,20 @@ class NightlyReport:
     rhwp_delegated: int = 0
     rhwp_pending: int = 0
     rhwp_pending_files: list[dict] = field(default_factory=list)
+    #: HWP/HWPX 수집 제외(오너 결정 2026-12-14) — 소급·재시도 대상에서 빠진 staging 기록 수.
+    excluded_hwp: int = 0
     processed: int = 0
     succeeded: int = 0
     failed: int = 0
+    #: 큐에서 잡았지만 HWP 제외로 닫은 작업(실패 아님).
+    excluded_jobs: int = 0
+    #: 다시 읽었지만 일부 쪽만 읽힌 작업(실패 아님) — Vision 소급 계획으로 넘긴다.
+    partial: int = 0
+    #: 실패 작업의 큐 코드별 수, 세부 원인(`external_convert.DETAIL_CODES`)별 수.
+    failed_by_code: dict = field(default_factory=dict)
+    failed_by_detail: dict = field(default_factory=dict)
+    #: 부분 변환 PDF 의 B-80 Vision 소급 계획(숫자·고정 코드만). 보내지 않는다.
+    vision_handoff: dict = field(default_factory=dict)
     exit_code: int = 0
 
     @property
@@ -217,6 +240,138 @@ def write_report(archive_dir: str | Path, report: NightlyReport) -> Path:
     return path
 
 
+def vision_handoff_path(archive_dir: str | Path) -> Path:
+    return report_path(archive_dir).with_name(VISION_HANDOFF_NAME)
+
+
+def plan_vision_handoff(archive_dir: str | Path, *, scan=None, plan=None) -> tuple[dict, list[dict]]:
+    """부분 변환·실패 PDF 의 **미확인 쪽**을 B-80 Vision 소급 계획으로 묶는다. `(지표, 좌표)`.
+
+    야간 재점검은 현재 변환기 판으로 이미 읽은 `partial` PDF 를 다시 열지 않는다
+    (`outdated_backfill` 은 판이 같은 것을 건너뛰고, `nightly_backfill` 은 실패만 본다).
+    로컬 재변환으로는 같은 쪽이 다시 비기 때문이다. 그 쪽들은 B-80 경로(`vision_candidates`)가
+    다룬다 — 여기서는 **좌표와 쪽 수만** 센다. 모델을 부르지 않고, 예약하지 않는다.
+    """
+    from .archive import vision_candidates
+
+    plans = (plan or vision_candidates.plan)(archive_dir)
+    by_code: dict[str, int] = {}
+    coords: list[dict] = []
+    pages = 0
+    for item in plans:
+        by_code[item.code] = by_code.get(item.code, 0) + 1
+        if not item.eligible:
+            continue
+        pages += len(item.pages)
+        coords.append({
+            "workspace": item.workspace,
+            "channel_id": item.channel_id,
+            "file_id": item.file_id,
+            "pages": [p.page for p in item.pages],
+        })
+    stats = {
+        "state": VISION_PLAN_ONLY,
+        "documents": len(plans),
+        "eligible_documents": len(coords),
+        "eligible_pages": pages,
+        "by_code": dict(sorted(by_code.items())),
+    }
+    return stats, coords
+
+
+def write_vision_handoff(archive_dir: str | Path, coords: list[dict], *, at: str) -> Path:
+    """B-80 소급이 읽는 좌표 목록(파일 이름·본문 없음). 원자적으로 쓴다."""
+    path = vision_handoff_path(archive_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps({"generated_at": at, "files": coords}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    tmp.replace(path)
+    return path
+
+
+def read_vision_handoff(archive_dir: str | Path) -> list[dict]:
+    try:
+        data = json.loads(vision_handoff_path(archive_dir).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    files = data.get("files") if isinstance(data, dict) else None
+    return [f for f in files or () if isinstance(f, dict) and f.get("file_id")]
+
+
+#: 세부 코드를 기록하기 전(2026-12-15 이전)의 실패를 진단할 때 쓰는 **추정** 규칙. staging
+#: `error` 문장(변환기 메시지)에서 고른다. 추정임을 결과에 밝힌다(`source=inferred`).
+_LEGACY_DETAIL_HINTS = (
+    ("암호", "pdf_encrypted"),
+    ("OCR 변환기 미설치", "ocr_unavailable"),
+    ("본문을 얻지 못했다", "no_text_extracted"),
+    ("텍스트를 찾지 못했다", "no_text_extracted"),
+    ("검색 가능한 텍스트가 없습니다", "no_text_extracted"),
+    ("빈 파일", "empty_file"),
+    ("변환 대상이 아니다", "unsupported_type"),
+    ("미설치", "dependency_missing"),
+    ("초과했습니다", "tool_timeout"),
+    ("code=converter_crashed", "tool_crashed"),
+    ("비정상 종료", "tool_exit_nonzero"),
+    ("결과가 없습니다", "tool_empty_output"),
+    ("본문이 없습니다", "tool_empty_output"),
+    ("출력 없음", "tool_empty_output"),
+    ("출력 문서 없음", "tool_empty_output"),
+    ("실행하지 못했습니다", "tool_start_failed"),
+    ("worker", "worker_unavailable"),
+    ("구조", "structure_invalid"),
+    ("손상", "structure_invalid"),
+)
+
+
+def infer_detail(error_text: str) -> str:
+    text = str(error_text or "")
+    for hint, code in _LEGACY_DETAIL_HINTS:
+        if hint in text:
+            return code
+    return "unclassified"
+
+
+def failure_breakdown(archive_dir: str | Path, *, code: str = "conversion_failed", scan=None) -> dict:
+    """staging 실패 기록을 세부 원인별로 센다(서버 진단). 파일 이름·본문은 돌려주지 않는다.
+
+    `error_detail` 이 기록된 것(이 변경 이후)은 `recorded`, 옛 기록은 `error` 문장에서
+    고른 `inferred` 로 따로 센다 — 추정을 사실처럼 섞지 않는다.
+    """
+    from .attachment_review import scan as _scan
+
+    recorded: dict[str, int] = {}
+    inferred: dict[str, int] = {}
+    files: list[dict] = []
+    for item in (scan or _scan)(archive_dir):
+        if not item.conversion_failed or (code and item.error_code != code):
+            continue
+        try:
+            meta = json.loads(item.meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+        detail = str(meta.get("error_detail") or "")
+        if detail:
+            recorded[detail] = recorded.get(detail, 0) + 1
+            source = "recorded"
+        else:
+            detail = infer_detail(str(meta.get("error") or ""))
+            inferred[detail] = inferred.get(detail, 0) + 1
+            source = "inferred"
+        files.append({
+            "workspace": item.workspace, "channel_id": item.channel_id, "file_id": item.file_id,
+            "filetype": item.filetype, "detail": detail, "source": source,
+        })
+    return {
+        "code": code,
+        "recorded": dict(sorted(recorded.items())),
+        "inferred": dict(sorted(inferred.items())),
+        "files": files[:200],
+    }
+
+
 def read_report(archive_dir: str | Path) -> dict | None:
     try:
         return json.loads(report_path(archive_dir).read_text(encoding="utf-8"))
@@ -229,14 +384,22 @@ __all__ = [
     "DEFAULT_RECHECK_LIMIT",
     "DEFAULT_RHWP_GRACE",
     "NEVER_REOPEN",
+    "NOT_FAILURES",
     "VERDICT_CODES",
+    "VISION_PLAN_ONLY",
     "NightlyReport",
     "PendingDelegation",
+    "failure_breakdown",
+    "infer_detail",
     "pending_delegations",
+    "plan_vision_handoff",
     "read_report",
+    "read_vision_handoff",
     "recheck_limit",
     "report_path",
     "rhwp_grace",
     "verdict_changed",
+    "vision_handoff_path",
     "write_report",
+    "write_vision_handoff",
 ]

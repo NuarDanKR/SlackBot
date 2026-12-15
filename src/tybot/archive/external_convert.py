@@ -28,10 +28,65 @@ class ExternalConverterUnavailable(RuntimeError):
 class ExternalConversionError(RuntimeError):
     """An installed converter could not produce a usable document."""
 
-    def __init__(self, message: str, *, code="conversion_failed", retryable=False):
+    def __init__(self, message: str, *, code="conversion_failed", retryable=False, detail_code=""):
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.detail_code = detail_code
+
+
+#: 변환 실패의 **세부 원인** 고정 코드(B-113 야간 점검). `error_code` 는 큐 재시도 정책의 열쇠라
+#: 그대로 두고, 이 코드는 진단(staging `error_detail`·야간 지표 `failed_by_detail`)에만 쓴다.
+#: 본문·파일명·stderr 는 싣지 않는다.
+DETAIL_CODES = frozenset({
+    "pdf_encrypted",       # 암호가 걸린 PDF
+    "pdf_unreadable",      # PDF 구조를 열지 못함(손상·비표준)
+    "no_text_extracted",   # 추출 0쪽 — 텍스트 레이어·OCR 어느 쪽에서도 본문 없음
+    "ocr_unavailable",     # 텍스트 레이어가 없는데 OCR 변환기 미설치
+    "empty_file",          # 0 바이트
+    "unsupported_type",    # 처리기가 없는 형식
+    "dependency_missing",  # 파이썬 의존성(pypdf·openpyxl 등) 미설치
+    "structure_invalid",   # 컨테이너·XML 구조 이상(hwpx 등)
+    "tool_timeout",        # 외부 변환기 시간 초과
+    "tool_crashed",        # 외부 변환기 신호 종료·V8 fatal
+    "tool_exit_nonzero",   # 외부 변환기 비정상 종료 코드
+    "tool_empty_output",   # 외부 변환기가 출력·본문을 내지 않음
+    "tool_start_failed",   # 외부 변환기를 실행하지 못함
+    "tool_missing",        # 외부 변환기 미설치
+    "worker_unavailable",  # 변환 worker 폴더·입출력 실패
+    "worker_expired",      # 변환 worker 가 만료된 작업을 버림
+    "hwp_excluded",        # HWP/HWPX 직접 변환 금지(오너 결정 2026-12-14)
+    "unclassified",        # 위 어느 것도 아님 — 늘어나면 새 코드를 더한다
+})
+#: 세부 코드가 없을 때 큐 코드에서 고르는 값.
+_DETAIL_BY_CODE = {
+    "converter_timeout": "tool_timeout",
+    "converter_crashed": "tool_crashed",
+    "converter_start_failed": "tool_start_failed",
+    "converter_missing": "tool_missing",
+    "worker_unavailable": "worker_unavailable",
+    "worker_expired": "worker_expired",
+    "empty_output": "tool_empty_output",
+    "delegated_to_converter_app": "hwp_excluded",
+    "converter_policy_unknown": "hwp_excluded",
+}
+
+
+def failure_detail(exc: BaseException) -> str:
+    """예외 사슬에서 세부 원인 코드 하나. 세부 코드가 없으면 큐 코드에서, 그것도 없으면 `unclassified`."""
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    fallback = ""
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        detail = getattr(cause, "detail_code", "")
+        if isinstance(detail, str) and detail in DETAIL_CODES:
+            return detail
+        code = getattr(cause, "code", None)
+        if not fallback and isinstance(code, str) and code in _DETAIL_BY_CODE:
+            fallback = _DETAIL_BY_CODE[code]
+        cause = cause.__cause__
+    return fallback or "unclassified"
 
 
 def failure_details(exc: BaseException, *, default="conversion_failed") -> tuple[str, bool]:
@@ -116,6 +171,7 @@ def _run(
         raise ExternalConversionError(
             "문서 변환기를 실행하지 못했습니다",
             code="converter_start_failed",
+            detail_code="tool_start_failed",
         ) from exc
     try:
         stdout, stderr = process.communicate(timeout=COMMAND_TIMEOUT)
@@ -128,7 +184,7 @@ def _run(
         process.communicate()
         raise ExternalConversionError(
             f"문서 변환이 {COMMAND_TIMEOUT}초를 초과했습니다",
-            code="converter_timeout", retryable=True,
+            code="converter_timeout", retryable=True, detail_code="tool_timeout",
         ) from exc
     if process.returncode != 0:
         code = "converter_crashed" if process.returncode < 0 else "conversion_failed"
@@ -137,6 +193,7 @@ def _run(
             code = "converter_crashed"
         raise ExternalConversionError(
             f"변환기 비정상 종료 code={code} exit={process.returncode}", code=code,
+            detail_code="tool_crashed" if code == "converter_crashed" else "tool_exit_nonzero",
         )
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
@@ -202,7 +259,9 @@ def xlsx_lines(data: bytes) -> list[str]:
         metadata_path = output / "meta.json"
         sheets = sorted(output.glob("sheet-*.md"))
         if not sheets or not metadata_path.is_file():
-            raise ExternalConversionError("Excel 정밀 변환 결과가 없습니다")
+            raise ExternalConversionError(
+                "Excel 정밀 변환 결과가 없습니다", detail_code="tool_empty_output"
+            )
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         names = list(metadata.get("sheets") or [])
 
@@ -251,7 +310,9 @@ def kordoc_lines(data: bytes, suffix: str, *, force_ocr: bool = False) -> list[s
         text = made[0].read_text(encoding="utf-8", errors="replace")
         visible = IMAGE_MARK.sub("", text).strip()
         if not visible:
-            raise ExternalConversionError("kordoc 결과에 읽을 수 있는 본문이 없습니다")
+            raise ExternalConversionError(
+                "kordoc 결과에 읽을 수 있는 본문이 없습니다", detail_code="tool_empty_output"
+            )
         lines = [line.strip() for line in visible.splitlines() if line.strip()]
         if force_ocr:
             lines.insert(0, "[변환 안내] OCR 사용 - 금액·날짜·조문은 원본 확인 필요")

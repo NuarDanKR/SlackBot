@@ -56,6 +56,16 @@ EXIT_POLICY = 3
 #: 채널별 아카이브를 찾지 못해 원문·정본을 쓰지 않았다(B-99). 되풀이해도 같은
 #: 결과다 — 채널 디렉터리는 사람이 확인해야 생긴다. 고친 뒤 재처리는 명시 요청으로.
 CHANNEL_ARCHIVE_UNRESOLVED = "channel_archive_unresolved"
+#: HWP/HWPX 는 수집·변환 대상이 아니다(오너 결정 2026-12-14, B-113). 큐에 옛 행이 남아 있어도
+#: 변환하지 않고, staging 메타데이터를 고치지 않고, **실패로 세지 않는다**.
+HWP_NOT_COLLECTED = "hwp_not_collected"
+
+
+def _excluded(item) -> bool:
+    """수집 제외 형식(HWP/HWPX)인가 — 형식 또는 확장자."""
+    from tybot.archive.files import collection_excluded
+
+    return collection_excluded(getattr(item, "filetype", ""), getattr(item, "name", ""))
 
 
 def owner_name() -> str:
@@ -88,13 +98,19 @@ def reconvert(meta_path: pathlib.Path, *, expected_sha256: str = "") -> tuple[bo
     사라지고, 그건 재처리가 자료를 늘리는 게 아니라 줄이는 일이 된다.
     """
     from tybot.archive.convert import ConvertError, convert_with_coverage
-    from tybot.archive.external_convert import failure_details
+    from tybot.archive.external_convert import failure_detail, failure_details
     from tybot.archive.writer import screen
 
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False, "metadata_unreadable", False
+
+    from tybot.archive.files import collection_excluded
+
+    if collection_excluded(str(meta.get("filetype") or ""), str(meta.get("name") or "")):
+        # 기존 HWP 메타데이터·정본은 건드리지 않는다(삭제·덮어쓰기 금지). 근거는 rhwp PDF 다.
+        return False, HWP_NOT_COLLECTED, False
 
     if str(meta.get("status") or "") == "pii_refused":
         # 정책 제외는 기술 실패가 아니다. 자동으로 풀지 않는다.
@@ -114,7 +130,9 @@ def reconvert(meta_path: pathlib.Path, *, expected_sha256: str = "") -> tuple[bo
         body, coverage = convert_with_coverage(str(meta.get("filetype") or ""), raw)
     except (ConvertError, OSError) as exc:
         code, retryable = failure_details(exc)
-        _write_failure_meta(meta_path, meta, code, retryable=retryable)
+        _write_failure_meta(
+            meta_path, meta, code, retryable=retryable, detail=failure_detail(exc)
+        )
         return False, code, retryable
 
     text = "\n".join(body)
@@ -132,13 +150,18 @@ def reconvert(meta_path: pathlib.Path, *, expected_sha256: str = "") -> tuple[bo
 
 
 def _write_failure_meta(
-    meta_path: pathlib.Path, meta: dict, code: str, *, retryable: bool
+    meta_path: pathlib.Path, meta: dict, code: str, *, retryable: bool, detail: str = ""
 ) -> None:
-    """현재 실패 상태만 기록한다. 원본과 이전 유효 미리보기는 건드리지 않는다."""
+    """현재 실패 상태만 기록한다. 원본과 이전 유효 미리보기는 건드리지 않는다.
+
+    `error_detail` 은 세부 원인 고정 코드(`external_convert.DETAIL_CODES`)다. 큐 코드
+    (`error_code`)는 재시도 정책의 열쇠라 바꾸지 않는다.
+    """
     meta.update({
         "status": "download_or_extract_failed",
         "conversion_state": "failed",
         "error_code": code,
+        "error_detail": detail or None,
         "retryable": retryable,
         "reprocessed_at": datetime.now(UTC).isoformat(timespec="seconds"),
     })
@@ -566,7 +589,7 @@ def nightly_backfill(archive_dir: str, *, apply: bool, report=None) -> int:
     failed = [
         item
         for item in _active_layout_items(scan(archive_dir), archive_dir)
-        if item.conversion_failed
+        if item.conversion_failed and not _excluded(item)
     ]
     retryable = [
         item for item in failed
@@ -662,6 +685,9 @@ def outdated_backfill(
         if item.status in {APPROVED, CONVERTED}
         and item.conversion_state in {"succeeded", "partial"}
         and item.meta_path not in file_only_paths
+        # 정책 이전에 직접 변환된 HWP 성공본도 다시 변환하지 않는다(B-113). 다시 돌리면 변환
+        # 입구가 거절하고, 그 실패가 옛 HWP 메타데이터를 덮어쓰며 밤마다 실패로 세졌다.
+        and not _excluded(item)
     ]
     candidates = []
     original_missing = []
@@ -801,6 +827,8 @@ def changed_backfill(
             policy_excluded += 1
             continue
         if not (item.conversion_failed or item.delegated):
+            continue
+        if _excluded(item):
             continue
         if not item.channel_id or item.channel_id == "unknown":
             continue
@@ -965,6 +993,7 @@ def run_nightly(archive: str, *, apply: bool, limit: int) -> int:
         print("convert_nightly_metrics " + json.dumps(report.to_json(), ensure_ascii=False))
         return report.exit_code
     budget = report.recheck_limit
+    report.excluded_hwp = excluded_hwp_count(archive)
     steps = (
         lambda: nightly_backfill(archive, apply=apply, report=report),
         lambda: changed_backfill(archive, apply=apply, limit=budget, report=report),
@@ -977,6 +1006,7 @@ def run_nightly(archive: str, *, apply: bool, limit: int) -> int:
             report=report,
         ),
         lambda: delegation_check(archive, policy=policy, report=report),
+        lambda: vision_handoff(archive, apply=apply, report=report),
     )
     for step in steps:
         result = step()
@@ -995,6 +1025,49 @@ def run_nightly(archive: str, *, apply: bool, limit: int) -> int:
             print(f"야간 지표를 쓰지 못했습니다: {exc}", file=sys.stderr)
     print("convert_nightly_metrics " + json.dumps(report.to_json(), ensure_ascii=False))
     return report.exit_code
+
+
+def excluded_hwp_count(archive_dir: str) -> int:
+    """수집 제외(HWP/HWPX) staging 기록 수 — 소급·재시도 어디에도 들어가지 않는다."""
+    from tybot.attachment_review import scan
+
+    return sum(1 for item in _active_layout_items(scan(archive_dir), archive_dir) if _excluded(item))
+
+
+def vision_handoff(archive_dir: str, *, apply: bool, report=None) -> int:
+    """부분 변환·실패 PDF 의 미확인 쪽을 B-80 Vision 소급 계획으로 남긴다. **보내지 않는다.**
+
+    비용이 드는 전송은 이 서비스가 하지 않는다 — B-80 소급(`vision_pdf_backfill.py`)이 정책 표
+    (`archiver_vision_policy`)·요금표·예산·실행자·사유를 확인한 뒤에만 한다. 여기 남긴 좌표는
+    `vision_pdf_backfill.py --from-nightly` 가 읽는다(기본 dry-run).
+    """
+    from tybot.conversion_recheck import (
+        VISION_PLAN_FAILED,
+        plan_vision_handoff,
+        write_vision_handoff,
+    )
+
+    try:
+        stats, coords = plan_vision_handoff(archive_dir)
+    except Exception as exc:  # noqa: BLE001 - 계획 실패가 야간 변환을 막지 않는다
+        print(f"Vision 소급 계획을 만들지 못했습니다({type(exc).__name__})", file=sys.stderr)
+        if report is not None:
+            report.vision_handoff = {"state": VISION_PLAN_FAILED}
+        return EXIT_OK
+    if report is not None:
+        report.vision_handoff = stats
+    print(
+        f"Vision 소급 계획(보내지 않음): 문서 {stats['eligible_documents']}건 · "
+        f"쪽 {stats['eligible_pages']}쪽 · 제외 사유 {stats['by_code']}"
+    )
+    if apply:
+        try:
+            write_vision_handoff(
+                archive_dir, coords, at=datetime.now(UTC).isoformat(timespec="seconds")
+            )
+        except OSError as exc:
+            print(f"Vision 소급 계획을 쓰지 못했습니다: {exc}", file=sys.stderr)
+    return EXIT_OK
 
 
 def _print_policy(policy) -> None:
@@ -1100,6 +1173,25 @@ def drain(archive: str, *, limit: int, report=None) -> int:
         return EXIT_OK
 
     failed = 0
+    excluded = 0
+    partial = 0
+    by_code: dict[str, int] = {}
+    by_detail: dict[str, int] = {}
+
+    def _count_failure(code: str, meta_path=None) -> str:
+        by_code[code] = by_code.get(code, 0) + 1
+        detail = ""
+        if meta_path is not None:
+            try:
+                detail = str(
+                    json.loads(meta_path.read_text(encoding="utf-8")).get("error_detail") or ""
+                )
+            except (OSError, json.JSONDecodeError):
+                detail = ""
+        key = f"{code}:{detail or '-'}"
+        by_detail[key] = by_detail.get(key, 0) + 1
+        return detail or "-"
+
     for job in jobs:
         try:
             meta_path = staging_meta(archive, job)
@@ -1109,12 +1201,14 @@ def drain(archive: str, *, limit: int, report=None) -> int:
             queue.fail(job.id, error_code="staging_path_invalid", retryable=False)
             print(f"  건너뜀(채널 경로 확인 필요): {job.log_line()}")
             failed += 1
+            _count_failure("staging_path_invalid")
             continue
         if not meta_path.is_file():
             # 좌표는 있는데 파일이 없다. **되풀이하지 않는다** — 같은 결과가 나온다.
             queue.fail(job.id, error_code="staging_missing", retryable=False)
             print(f"  건너뜀(메타데이터 없음): {job.log_line()}")
             failed += 1
+            _count_failure("staging_missing")
             continue
         ok, code, retryable = reconvert(meta_path, expected_sha256=job.original_sha256)
         if ok:
@@ -1131,17 +1225,36 @@ def drain(archive: str, *, limit: int, report=None) -> int:
                 print(f"  변환·원문 반영·색인 성공: {job.log_line()}")
                 continue
         state = queue.fail(job.id, error_code=code, retryable=retryable)
+        if code == HWP_NOT_COLLECTED:
+            # 실패가 아니라 제외다. 메타데이터는 그대로 두고, 큐 행은 종료 코드로 닫힌다.
+            excluded += 1
+            print(f"  제외(HWP 수집 안 함) -> {state}: job={job.id} file={job.file_id}")
+            continue
+        if code == "partial_conversion":
+            # 실패가 아니다. 읽은 쪽은 정본(partial)으로 남고 못 읽은 쪽은 Vision 소급 계획으로 간다.
+            partial += 1
+            print(f"  일부만 변환 -> Vision 소급 계획: job={job.id} file={job.file_id}")
+            continue
         failed += 1
+        detail = _count_failure(code, meta_path)
         print(
-            f"  실패({code}) -> {state}: job={job.id} ws={job.workspace} "
+            f"  실패({code}/{detail}) -> {state}: job={job.id} ws={job.workspace} "
             f"ch={job.channel_id} file={job.file_id} attempt={job.attempt_count}"
         )
 
     if report is not None:
         report.processed = len(jobs)
         report.failed = failed
-        report.succeeded = len(jobs) - failed
-    print(f"\n처리 {len(jobs)}건 · 실패 {failed}건")
+        report.excluded_jobs = excluded
+        report.partial = partial
+        report.succeeded = len(jobs) - failed - excluded - partial
+        report.failed_by_code = dict(sorted(by_code.items()))
+        report.failed_by_detail = dict(sorted(by_detail.items()))
+    print(
+        f"\n처리 {len(jobs)}건 · 실패 {failed}건 · HWP 제외 {excluded}건 · 일부만 변환 {partial}건"
+    )
+    if by_detail:
+        print("실패 세부: " + json.dumps(dict(sorted(by_detail.items())), ensure_ascii=False))
     return EXIT_FAILED if failed else EXIT_OK
 
 

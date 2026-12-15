@@ -63,6 +63,9 @@ LEASE_SECONDS = 600
 # 자동으로 되풀이하지 않는 코드. 되풀이해도 결과가 같거나, 사람이 막은 것이다.
 TERMINAL_CODES = frozenset({
     "pii_refused",
+    # HWP/HWPX 는 수집·변환 대상이 아니다(오너 결정 2026-12-14, B-113). 실패가 아니라 제외다 —
+    # 옛 큐 행이 남아 있어도 다시 잡지 않는다.
+    "hwp_not_collected",
     "encrypted",
     "corrupt",
     "unsupported",

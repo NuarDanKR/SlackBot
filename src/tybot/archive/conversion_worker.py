@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .external_convert import ExternalConversionError
+from .external_convert import DETAIL_CODES, ExternalConversionError, failure_detail
 
 JOB_RE = re.compile(r"[0-9a-f]{32}\.(?:json|bin)$")
 ERROR_CODES = frozenset({
@@ -56,9 +56,13 @@ def request(root: Path, suffix: str, data: bytes, *, timeout: float = 150) -> li
                 code = payload.get("code", "conversion_failed")
                 if not isinstance(code, str) or code not in ERROR_CODES:
                     code = "conversion_failed"
+                detail = payload.get("detail", "")
+                if not isinstance(detail, str) or detail not in DETAIL_CODES:
+                    detail = ""
                 raise ExternalConversionError(
                     f"변환 worker 실패 code={code}", code=code,
                     retryable=code in {"converter_timeout", "worker_expired"},
+                    detail_code=detail,
                 )
             time.sleep(0.2)
         raise ExternalConversionError("변환 worker 응답 시간 초과", code="converter_timeout", retryable=True)
@@ -108,7 +112,13 @@ def process_one(root: Path, manifest: Path) -> bool:
                 code = cause.code if cause.code in ERROR_CODES else "conversion_failed"
                 break
             cause = cause.__cause__
-        payload = {"status": "failed", "code": code}
+        # 세부 원인은 고정 코드만 넘긴다(본문·stderr 없음, B-113 야간 점검).
+        detail = failure_detail(exc)
+        if detail == "unclassified":
+            detail = {"worker_expired": "worker_expired"}.get(code, detail)
+            if isinstance(exc, ValueError) and str(exc) == "unsupported suffix":
+                detail = "unsupported_type"
+        payload = {"status": "failed", "code": code, "detail": detail}
     _write(result, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     return True
 
