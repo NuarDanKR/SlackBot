@@ -102,7 +102,9 @@ def engine_options(profile: BotProfile) -> dict:
     }
     if profile.evidence_policy == "requester_acl":
         options.update(
-            allow_master_business_answers=lambda ctx: master_v2_enabled(ctx.workspace),
+            allow_master_business_answers=lambda ctx: (
+                profile.summary_engine == "internal" or master_v2_enabled(ctx.workspace)
+            ),
             max_hits=BOT_MAX_HITS,
             per_document_hits=BOT_PER_DOCUMENT_HITS,
             exhaustive_max_lines=exhaustive_max_lines(),

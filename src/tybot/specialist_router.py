@@ -669,6 +669,7 @@ def serve(
     active_routes_only: bool = False,
     external_v3_factory=None,
     specialist_model: str = "",
+    excluded_specialists: frozenset[str] = frozenset(),
 ) -> SpecialistOutcome:
     """이 작업을 전문 봇에게 맡긴다. 실패하면 **다음 승인 후보**를 시도한다.
 
@@ -690,6 +691,7 @@ def serve(
         return SpecialistOutcome(
             REGISTRY_ERROR, error_code="registry-unavailable", decision_id=decision_id
         )
+    specialists = [s for s in specialists if s.key not in excluded_specialists]
     if not specialists:
         return SpecialistOutcome(
             UNAVAILABLE, error_code="no-specialist-registered", decision_id=decision_id

@@ -804,7 +804,7 @@ PLANNER_PROMPT = CLASSIFIER_PROMPT.replace(
 JSON 만 출력한다. 설명·코드펜스 금지.
 보통은 이 모양이다:
 {"tasks": [{"kind": "search", "question": "...", "terms": ["..."],
-  "capability": "internal_document_qa", "specialist": "hermes", "confidence": 0.8}]}
+  "capability": "internal_document_qa", "specialist": "", "confidence": 0.8}]}
 칸이 전부 필요한 경우:
 {"tasks": [{"kind": "...", "question": "...", "standalone_question": "...",
   "capability": "...", "specialist": "...", "confidence": 0.0,

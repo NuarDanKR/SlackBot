@@ -889,14 +889,14 @@ class WorkspaceBot:
         확인한다. 그쪽에서 읽지 못하면 그때 `registry_error` 로 닫힌다.
         """
         try:
-            return list(
+            specialists = (
                 specialist_router.available_for_routes(
                     self.workspace, route_modes=frozenset({"active"})
                 )
                 if master_v2_enabled(self.workspace)
                 else specialist_router.available(self.workspace)
-                or []
             )
+            return [item for item in specialists or [] if item.key != "hermes"]
         except Exception as exc:
             log.warning("[%s] 전문 봇 목록을 분해기에 싣지 못했습니다: %s", self.workspace, exc)
             return []
@@ -5574,7 +5574,8 @@ def _bind_request_live_fetch(ctx, live_fetch):
 
 
 def specialist_hook(
-    router, store=None, live_fetch=None, external_v3_factory=None, specialist_model: str = ""
+    router, store=None, live_fetch=None, external_v3_factory=None,
+    specialist_model: str = "", internal_document_answers: bool = False,
 ):
     """엔진이 근거를 모은 뒤 부를 훅. **전문 봇 호출의 결말**을 돌려준다.
 
@@ -5606,6 +5607,18 @@ def specialist_hook(
                 original_fragment=task,
                 standalone_question=task,
                 required_capability=INTERNAL_QA,
+            )
+
+        from ..master_planner import INTERNAL_QA, INTERNAL_SUMMARY
+
+        if internal_document_answers and task.required_capability in (
+            INTERNAL_QA, INTERNAL_SUMMARY
+        ):
+            # Shared TYBot/VIPBot profiles answer from their own grounded engine.
+            # No retired Hermes RPC (or another specialist) is needed for these tasks.
+            return specialist_router.SpecialistOutcome(
+                specialist_router.NO_CAPABILITY,
+                error_code=f"no-specialist-for:{task.required_capability}",
             )
 
         managed_sources = getattr(ctx, "evidence_sources", None)
@@ -5651,11 +5664,25 @@ def specialist_hook(
                     external_v3_factory if master_v2_enabled(workspace) else None
                 ),
                 specialist_model=specialist_model,
+                excluded_specialists=frozenset({"hermes"}),
             )
         except Exception as exc:
             log.exception("[%s] 전문가 호출 실패: %s", workspace, exc)
             return specialist_router.SpecialistOutcome(
                 specialist_router.UNAVAILABLE, error_code="hook-error"
+            )
+        if internal_document_answers and task.required_capability not in (
+            INTERNAL_QA, INTERNAL_SUMMARY
+        ) and (
+            outcome.error_code in {
+                "evidence_insufficient", "no-specialist-registered"
+            }
+            or outcome.error_code.startswith("no-specialist-for:")
+        ):
+            # Enabling internal QA must not authorize the bot to impersonate a
+            # missing legal, tax or construction specialist.
+            outcome = replace(
+                outcome, error_code=f"specialist-required:{task.required_capability}"
             )
         log.info("[%s] %s", workspace, outcome.log_line())
         return outcome
@@ -5843,10 +5870,13 @@ def build_bots() -> list[WorkspaceBot]:
             store=store,
             live_fetch=live_fetch,
             external_v3_factory=external_v3_factory,
-            # B-96: TYBot 이 부르는 전문 봇(Hermes)은 Sonnet.
+            # 남은 전문 기능(법률·세무 등)에 쓰는 TYBot 모델.
             specialist_model=TYBOT_SPECIALIST_MODEL,
+            internal_document_answers=tybot_profile.summary_engine == "internal",
         ),
-        allow_master_business_answers=lambda ctx: master_v2_enabled(ctx.workspace),
+        allow_master_business_answers=lambda ctx: (
+            tybot_profile.summary_engine == "internal" or master_v2_enabled(ctx.workspace)
+        ),
         # B-93: 근거 폭. 문서당 상한·검색어 정리·근거 40줄. 보이는 범위가 작으면 전수 탐색.
         max_hits=BOT_MAX_HITS,
         per_document_hits=BOT_PER_DOCUMENT_HITS,
@@ -5921,8 +5951,9 @@ def build_bots() -> list[WorkspaceBot]:
                 store=store,
                 live_fetch=live_fetch,
                 external_v3_factory=external_v3_factory,
-                # B-96: VIPBot 이 부르는 전문 봇(Hermes)은 Opus — TYBot 보다 한 단계 위.
+                # 남은 전문 기능(법률·세무 등)에 쓰는 VIPBot 모델.
                 specialist_model=VIP_SPECIALIST_MODEL,
+                internal_document_answers=vip_bot_profile.summary_engine == "internal",
             ),
         )
         for vip_workspace, vip_bot_token, vip_app_token in vip_connections:
@@ -5962,6 +5993,7 @@ def build_bots() -> list[WorkspaceBot]:
             live_fetch=live_fetch,
             external_v3_factory=external_v3_factory,
             specialist_model=model,
+            internal_document_answers=True,
         )
 
     for result in build_profile_bots(

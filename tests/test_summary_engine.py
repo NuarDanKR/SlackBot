@@ -246,3 +246,135 @@ def test_the_vipbot_summary_makes_zero_hermes_rpc_calls_through_the_real_hook(
     assert served == [], "VIPBot internal 인데 Hermes RPC 를 불렀다"
     assert answer.reason == "answered"
     assert fake.models == [vip.summary_model], "VIPBot 요약 모델은 profile 의 summary_model"
+
+
+@pytest.mark.parametrize("bot_key", ["tybot", "vipbot"])
+@pytest.mark.parametrize("request_kind", ["answer", "advise"])
+def test_shared_bots_answer_internal_questions_without_hermes(
+    tmp_path, monkeypatch, bot_key, request_kind
+):
+    from tybot import specialist_router
+    from tybot.bot_profile import builtin
+    from tybot.slack import pilot
+
+    profile = builtin(bot_key)
+    engine, fake, _ = _engine(
+        tmp_path,
+        summary_engine=profile.summary_engine,
+        summary_model=profile.summary_model,
+        allow_master_business_answers=True,
+    )
+    def forbidden_serve(*args, **kwargs):
+        raise AssertionError("internal document request reached specialist RPC")
+
+    monkeypatch.setattr(specialist_router, "serve", forbidden_serve)
+    engine._specialist = pilot.specialist_hook(
+        engine._router,
+        store=engine._store,
+        internal_document_answers=True,
+    )
+
+    if request_kind == "answer":
+        result = engine.answer("기성금은 얼마인가?", _exec(), terms=["기성금"])
+        assert result.reason == "answered"
+        assert result.hit_count > 0
+    else:
+        result = engine.advise("기성금 검토 방향을 제안해줘", _exec(), terms=["기성금"])
+        assert result.reason == "advice"
+    assert fake.models, "the bot's own model must produce the answer"
+
+
+def test_shared_runtime_never_selects_retired_hermes_but_keeps_other_specialists(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from tybot import specialist_router as sr
+    from tybot.master_planner import INTERNAL_QA, LEGAL
+
+    def specialist(key, domain):
+        return sr.Specialist(key, key, domain, "", "", "", 0.0)
+
+    monkeypatch.setattr(
+        sr, "available", lambda workspace: [specialist("hermes", "internal"), specialist("legal", "legal")]
+    )
+    attempted = []
+    monkeypatch.setattr(
+        sr, "_run_one", lambda chosen, **kw: (attempted.append(chosen.key) or None, "test-failure", "")
+    )
+    common = dict(workspace="tyit", evidence=[], router=None, authorization_id="tyit:member",
+                  excluded_specialists=frozenset({"hermes"}))
+    factual = SimpleNamespace(required_capability=INTERNAL_QA, suggested_specialist="hermes",
+                              routing_confidence=1.0, question="문서 질문")
+    outcome = sr.serve(factual, **common)
+    assert outcome.status == sr.NO_CAPABILITY
+    assert attempted == []
+
+    legal = SimpleNamespace(required_capability=LEGAL, suggested_specialist="legal",
+                            routing_confidence=1.0, question="법률 질문")
+    sr.serve(legal, **common)
+    assert attempted == ["legal"]
+
+
+def test_internal_answer_with_no_evidence_reports_no_hits_without_retired_rpc(
+    tmp_path, monkeypatch
+):
+    from tybot import specialist_router
+    from tybot.slack import pilot
+
+    engine, fake, _ = _engine(
+        tmp_path, summary_engine="internal", allow_master_business_answers=True
+    )
+    monkeypatch.setattr(
+        specialist_router, "serve",
+        lambda *args, **kwargs: pytest.fail("retired RPC was called"),
+    )
+    engine._specialist = pilot.specialist_hook(
+        engine._router, store=engine._store, internal_document_answers=True
+    )
+
+    answer = engine.answer("존재하지 않는 프로젝트 코드 ZXQ999", _exec(), terms=["ZXQ999"])
+    assert answer.reason == "no_hits"
+    assert fake.models == []
+
+
+def test_planner_roster_hides_retired_hermes(monkeypatch):
+    from types import SimpleNamespace
+
+    from tybot import specialist_router
+    from tybot.slack import pilot
+
+    bot = object.__new__(pilot.WorkspaceBot)
+    bot.workspace = "tyit"
+    monkeypatch.setattr(pilot, "master_v2_enabled", lambda workspace: False)
+    monkeypatch.setattr(
+        specialist_router,
+        "available",
+        lambda workspace: [
+            SimpleNamespace(key="hermes"), SimpleNamespace(key="legal")
+        ],
+    )
+
+    assert [item.key for item in bot._specialist_roster()] == ["legal"]
+
+
+def test_internal_qa_permission_does_not_bypass_missing_legal_specialist(monkeypatch):
+    from types import SimpleNamespace
+
+    from tybot import specialist_router as sr
+    from tybot.master_planner import LEGAL
+    from tybot.slack import pilot
+
+    monkeypatch.setattr(
+        sr, "serve",
+        lambda *args, **kwargs: sr.SpecialistOutcome(
+            sr.NO_CAPABILITY, error_code=f"no-specialist-for:{LEGAL}"
+        ),
+    )
+    task = SimpleNamespace(required_capability=LEGAL, decision_id="")
+    ctx = SimpleNamespace(workspace="tyit", role="member")
+
+    outcome = pilot.specialist_hook(None, internal_document_answers=True)(
+        task, ctx, ""
+    )
+    assert outcome.error_code == f"specialist-required:{LEGAL}"
