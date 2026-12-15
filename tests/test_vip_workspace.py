@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -79,8 +79,12 @@ def test_vip_engine_is_the_common_answer_engine_with_no_model_fallback(
         fallback_models=(),
         on_spend=None,
         total_limit_label="VIPBot",
-        total_limit_source="VIPBOT_DAILY_LIMIT_USD",
+        total_limit_source="VIPBot 비용 정책(DB, 미설정 시 VIPBOT_DAILY_LIMIT_USD)",
+        total_limit_provider=ANY,
     )
+    # 하루 한도는 DB 정본을 다시 읽는 LiveLimit 이 준다(8efd1819). 못 읽으면 마지막 값을 지킨다.
+    from tybot.vip_budget_policy import LiveLimit
+    assert isinstance(router_factory.call_args.kwargs["total_limit_provider"], LiveLimit)
     specialist_factory.assert_called_once_with(router)
     kwargs = engine_factory.call_args.kwargs
     assert kwargs["specialist"] == "specialist"

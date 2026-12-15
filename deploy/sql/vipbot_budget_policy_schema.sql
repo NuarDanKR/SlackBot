@@ -22,8 +22,8 @@ REVOKE ALL ON vipbot_budget_policy, vipbot_budget_policy_audit FROM PUBLIC;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
-        GRANT SELECT, INSERT, UPDATE ON vipbot_budget_policy TO tyslackai;
-        GRANT SELECT, INSERT ON vipbot_budget_policy_audit TO tyslackai;
+        GRANT SELECT, INSERT, UPDATE ON TABLE vipbot_budget_policy TO tyslackai;
+        GRANT SELECT, INSERT ON TABLE vipbot_budget_policy_audit TO tyslackai;
         GRANT USAGE, SELECT ON SEQUENCE vipbot_budget_policy_audit_id_seq TO tyslackai;
     END IF;
 END $$;
