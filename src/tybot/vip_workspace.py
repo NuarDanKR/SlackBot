@@ -62,6 +62,8 @@ def build_engine(
         cost_state_path=profile.cost_state_path,
         fallback_models=(),
         on_spend=on_spend,
+        total_limit_label="VIPBot",
+        total_limit_source="VIPBOT_DAILY_LIMIT_USD",
     )
     if specialist_factory is not None:
         specialist = specialist_factory(router)

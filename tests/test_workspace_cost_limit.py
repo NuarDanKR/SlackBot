@@ -86,6 +86,22 @@ def test_the_message_names_the_global_limit():
     assert "DAILY_COST_LIMIT_USD" in str(e.value)
 
 
+def test_vip_budget_error_names_the_vip_setting():
+    g = CostGuard(
+        5.0,
+        total_limit_label="VIPBot",
+        total_limit_source="VIPBOT_DAILY_LIMIT_USD",
+    )
+    g.record(5.78)
+
+    with pytest.raises(CostLimitExceeded) as error:
+        g.check(0.02)
+
+    assert "VIPBot 일별 비용 상한 초과" in str(error.value)
+    assert "VIPBOT_DAILY_LIMIT_USD" in str(error.value)
+    assert "DAILY_COST_LIMIT_USD" not in str(error.value)
+
+
 def test_the_workspace_limit_is_checked_before_the_global_one():
     """둘 다 걸리면 좁은 쪽을 말한다 — 그쪽이 사람이 고칠 수 있는 칸이다."""
     g = guard(total=5.0, limits={"mgmt": 2.0})

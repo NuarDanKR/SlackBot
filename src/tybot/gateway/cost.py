@@ -89,8 +89,12 @@ class CostGuard:
         state_path: Path | str | None = None,
         workspace_limits: Callable[[], Mapping[str, float]] | None = None,
         on_record: Callable[[str, float], None] | None = None,
+        total_limit_label: str = "전체",
+        total_limit_source: str = "DAILY_COST_LIMIT_USD",
     ) -> None:
         self._limit = daily_limit_usd
+        self._total_limit_label = total_limit_label
+        self._total_limit_source = total_limit_source
         self._workspace_limits = workspace_limits
         # 호출마다 `(workspace, usd)` 를 받는 쪽(B-107 예산 원장). 실패해도 기록을 막지 않는다.
         self._on_record = on_record
@@ -219,9 +223,9 @@ class CostGuard:
                 )
             if self._spent + estimated_usd > self._limit:
                 raise CostLimitExceeded(
-                    f"전체 일별 비용 상한 초과: 사용 ${self._spent:.2f}"
+                    f"{self._total_limit_label} 일별 비용 상한 초과: 사용 ${self._spent:.2f}"
                     f" + 예상 ${estimated_usd:.2f} > 한도 ${self._limit:.2f}"
-                    " (전체 한도는 DAILY_COST_LIMIT_USD 환경변수)"
+                    f" ({self._total_limit_label} 한도는 {self._total_limit_source} 환경변수)"
                 )
 
     def reserve(self, usd: float, *, workspace: str) -> _dt.date:

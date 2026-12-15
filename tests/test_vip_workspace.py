@@ -78,6 +78,8 @@ def test_vip_engine_is_the_common_answer_engine_with_no_model_fallback(
         cost_state_path=profile.cost_state_path,
         fallback_models=(),
         on_spend=None,
+        total_limit_label="VIPBot",
+        total_limit_source="VIPBOT_DAILY_LIMIT_USD",
     )
     specialist_factory.assert_called_once_with(router)
     kwargs = engine_factory.call_args.kwargs
