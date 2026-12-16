@@ -140,12 +140,12 @@ def sync(conn, snap: SlackSnapshot, *, actor: str, dry_run: bool, accounts: bool
             for uid, email in snap.members[ws].items():
                 if uid in known or not email:
                     continue
-                cur.execute(identity.EMPLOYEE_BY_EMAIL_SQL, {"email": email})
-                rows = cur.fetchall()
-                if len(rows) != 1:
+                match = identity.match_email(cur, email)
+                if not match:
                     continue
                 cur.execute(identity.UPSERT_SQL,
-                            {"workspace": ws, "slack_user": uid, "emp_no": rows[0]["emp_no"]})
+                            {"workspace": ws, "slack_user": uid, "emp_no": match[0],
+                             "verified_by": match[1]})
                 result["linked"] += cur.rowcount
 
         if not accounts:

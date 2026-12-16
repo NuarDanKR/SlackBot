@@ -6,6 +6,9 @@
 ## 하지 않는 것
 - **사번 매핑을 만들거나 고치지 않는다.** `user_identity` 는 봇이 이메일로 검증해
   만든다(`identity.py`). 콘솔이 손으로 붙이면 근거 없는 매핑이 생긴다.
+  콘솔이 할 수 있는 것은 **보조 이메일 등록**(`employee_alt_email`)까지다 — 회사 메일이
+  아닌 주소로 가입한 Slack 계정도 봇이 그 주소로 검증해 잇게 한다. 해제할 때만
+  그 사람의 `alt_email` 매핑을 지운다(남기면 해제가 효과가 없다).
 - **권한 줄을 지우지 않는다.** 회수만 한다(`revoked_*`).
 - **조직·직책 단위 부여는 없다.** 사람 단위만(설계 결정 2026-11-03).
 
@@ -37,6 +40,13 @@ CODES: dict[str, int] = {
     "grant_not_found": 404,
     "already_granted": 409,
     "already_revoked": 409,
+    "alt_email_invalid": 422,
+    "alt_email_is_company": 409,
+    "alt_email_taken": 409,
+    "alt_email_limit": 409,
+    "alt_email_not_found": 404,
+    "alt_email_removed": 409,
+    "identity_in_use": 409,
     "database_unavailable": 503,
 }
 
@@ -161,7 +171,14 @@ SELECT p.*,
                       'live', a.expires_at IS NULL OR a.expires_at > now())
                   ORDER BY a.bot)
              FROM bot_access a
-            WHERE a.emp_no = p.emp_no AND a.revoked_at IS NULL), '[]') AS grants
+            WHERE a.emp_no = p.emp_no AND a.revoked_at IS NULL), '[]') AS grants,
+       coalesce((
+           SELECT json_agg(json_build_object(
+                      'id', x.id, 'hint', x.email_hint, 'reason', x.reason,
+                      'addedBy', x.added_by, 'addedAt', x.added_at)
+                  ORDER BY x.added_at)
+             FROM employee_alt_email x
+            WHERE x.emp_no = p.emp_no AND x.removed_at IS NULL), '[]') AS alt_emails
   FROM people p
  WHERE (%(org)s::text IS NULL OR p.org_code = %(org)s)
    AND (%(acct)s::text IS NULL OR p.account_state = %(acct)s)
@@ -192,6 +209,7 @@ def _person(row: dict) -> dict:
         "slack": row["slack"] or [],
         "console": row["console"],
         "grants": row["grants"] or [],
+        "altEmails": row.get("alt_emails") or [],
     }
 
 
@@ -583,17 +601,151 @@ def remove_sources(*, bot: str, channels: list[dict], reason: str, actor: str,
     return {"bot": bot, "removed": removed, "missing": missing}
 
 
+# ---------------------------------------------------------------------------
+# 보조 이메일 — 회사 메일이 아닌 주소로 가입한 Slack 계정을 잇는다
+# ---------------------------------------------------------------------------
+#
+# 평문은 저장하지 않는다. 대조용 해시와 화면용 가린 주소만(`identity.email_hash`·
+# `email_hint`). 응답·감사 기록에도 평문을 싣지 않는다.
+
+_EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]+$")
+#: 한 사람에게 열어 둘 수 있는 보조 이메일 수
+MAX_ALT_EMAILS = 3
+
+
+def _alt_email(row: dict) -> dict:
+    return {
+        "id": row["id"], "empNo": row["emp_no"], "hint": row["email_hint"],
+        "reason": row["reason"], "addedBy": row["added_by"], "addedAt": row["added_at"],
+        "removedAt": row["removed_at"], "removedBy": row["removed_by"],
+        "removeReason": row["remove_reason"],
+        "state": "removed" if row["removed_at"] is not None else "active",
+    }
+
+
+def list_alt_emails(*, emp_no: str, connect=None) -> dict:
+    """한 사람의 보조 이메일 — 열린 것과 이력(최근 순)."""
+    emp_no = _text(emp_no, limit=40)
+    try:
+        with (connect or _connect)() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT * FROM employee_alt_email WHERE emp_no = %s
+                            ORDER BY coalesce(removed_at, added_at) DESC, id DESC LIMIT 100""",
+                        (emp_no,))
+            rows = [_alt_email(dict(r)) for r in cur.fetchall()]
+    except UserDirectoryError:
+        raise
+    except Exception as exc:
+        raise UserDirectoryError("database_unavailable") from exc
+    return {"empNo": emp_no, "altEmails": [r for r in rows if r["state"] == "active"],
+            "history": rows}
+
+
+def add_alt_email(*, emp_no: str, email: str, reason: str, actor: str,
+                  connect=None) -> dict:
+    """보조 이메일을 등록한다. 봇은 다음 사용(또는 계정 동기화) 때 이 주소로 잇는다."""
+    from .. import identity
+
+    emp_no = _text(emp_no, limit=40)
+    address = identity.normalize_email(email)
+    if not _EMAIL.fullmatch(address) or len(address) > 200:
+        raise UserDirectoryError("alt_email_invalid")
+    reason = _text(reason, limit=500)
+    actor = _text(actor, limit=200).lower()
+    digest, hint = identity.email_hash(address), identity.email_hint(address)
+    try:
+        with (connect or _connect)() as conn, conn.cursor() as cur:
+            cur.execute("SELECT active FROM employee WHERE emp_no = %s FOR SHARE", (emp_no,))
+            emp = cur.fetchone()
+            if emp is None:
+                raise UserDirectoryError("employee_not_found")
+            if not emp["active"]:
+                raise UserDirectoryError("employee_inactive")
+            # 누군가의 회사 메일이면 이미 그 사람에게 이어진다. 보조로 두 번 걸면
+            # 한 주소가 두 사번을 가리켜 아무에게도 안 이어진다.
+            cur.execute("""SELECT 1 FROM employee
+                            WHERE email IS NOT NULL AND lower(btrim(email)) = %s LIMIT 1""",
+                        (address,))
+            if cur.fetchone() is not None:
+                raise UserDirectoryError("alt_email_is_company")
+            cur.execute("""SELECT emp_no FROM employee_alt_email
+                            WHERE email_hash = %s AND removed_at IS NULL""", (digest,))
+            if cur.fetchone() is not None:
+                raise UserDirectoryError("alt_email_taken")
+            cur.execute("""SELECT count(*) AS n FROM employee_alt_email
+                            WHERE emp_no = %s AND removed_at IS NULL""", (emp_no,))
+            if int(cur.fetchone()["n"]) >= MAX_ALT_EMAILS:
+                raise UserDirectoryError("alt_email_limit")
+            cur.execute(
+                """INSERT INTO employee_alt_email (emp_no, email_hash, email_hint, reason, added_by)
+                   VALUES (%s, %s, %s, %s, %s) RETURNING *""",
+                (emp_no, digest, hint, reason, actor),
+            )
+            return _alt_email(dict(cur.fetchone()))
+    except UserDirectoryError:
+        raise
+    except Exception as exc:
+        if exc.__class__.__name__ == "UniqueViolation":
+            raise UserDirectoryError("alt_email_taken") from exc
+        raise UserDirectoryError("database_unavailable") from exc
+
+
+def remove_alt_email(alt_id: int, *, reason: str, actor: str, connect=None) -> dict:
+    """보조 이메일을 해제한다. 줄은 남고, 그 사람의 `alt_email` 매핑은 지운다.
+
+    다른 보조 이메일이 남아 있으면 그 주소로 가입한 계정은 다음 사용 때 다시 이어진다.
+    일정 DM 수신 설정이 그 매핑을 물고 있으면 `identity_in_use` 로 거절한다 — 설정을
+    조용히 지우지 않는다.
+    """
+    if type(alt_id) is not int or alt_id <= 0:
+        raise UserDirectoryError("invalid_request")
+    reason = _text(reason, limit=500)
+    actor = _text(actor, limit=200).lower()
+    try:
+        with (connect or _connect)() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM employee_alt_email WHERE id = %s FOR UPDATE", (alt_id,))
+            row = cur.fetchone()
+            if row is None:
+                raise UserDirectoryError("alt_email_not_found")
+            if row["removed_at"] is not None:
+                raise UserDirectoryError("alt_email_removed")
+            cur.execute(
+                """UPDATE employee_alt_email
+                      SET removed_at = now(), removed_by = %s, remove_reason = %s
+                    WHERE id = %s RETURNING *""",
+                (actor, reason, alt_id),
+            )
+            result = _alt_email(dict(cur.fetchone()))
+            cur.execute(
+                """DELETE FROM user_identity
+                    WHERE emp_no = %s AND verified_by = 'alt_email'
+                RETURNING workspace""",
+                (row["emp_no"],),
+            )
+            result["unlinked"] = sorted(r["workspace"] for r in cur.fetchall())
+            return result
+    except UserDirectoryError:
+        raise
+    except Exception as exc:
+        if exc.__class__.__name__ == "ForeignKeyViolation":
+            raise UserDirectoryError("identity_in_use") from exc
+        raise UserDirectoryError("database_unavailable") from exc
+
+
 __all__ = [
     "CODES",
+    "MAX_ALT_EMAILS",
     "VIEWS",
     "GrantRequest",
     "UserDirectoryError",
+    "add_alt_email",
     "add_sources",
     "check",
     "grant",
+    "list_alt_emails",
     "list_grants",
     "list_people",
     "list_sources",
+    "remove_alt_email",
     "remove_sources",
     "revoke",
 ]

@@ -61,7 +61,8 @@ def test_email_match_creates_verified_identity_without_storing_email():
     assert ensure(conn, Client(), workspace="tyit", slack_user="U1") == "E1"
     sql, params = conn.executed[-1]
     assert "verified_by" in sql and "email_match" in sql
-    assert params == {"workspace": "tyit", "slack_user": "U1", "emp_no": "E1"}
+    assert params == {"workspace": "tyit", "slack_user": "U1", "emp_no": "E1",
+                      "verified_by": "email_match"}
     assert all("email" not in params for sql, params in conn.executed if params and "insert" in sql)
 
 
@@ -74,7 +75,9 @@ def test_unmatched_email_does_not_create_an_identity():
 def test_manual_mapping_cannot_be_overwritten_by_email_match():
     from tybot.identity import UPSERT_SQL
 
-    assert "user_identity.verified_by = 'email_match'" in UPSERT_SQL
+    # 이메일로 이은 것(회사·보조)만 다시 쓴다. manual·otp·sso 는 덮지 않는다.
+    assert "user_identity.verified_by in ('email_match', 'alt_email')" in UPSERT_SQL
+    assert "'manual'" not in UPSERT_SQL
 
 
 # --- 전체 훑기 ----------------------------------------------------------------
@@ -204,8 +207,72 @@ def test_sweep_uses_the_same_matching_sql_as_ensure():
     """규칙이 갈라지면 명령으로는 이어지고 훑기로는 안 이어지는 사람이 생긴다."""
     import inspect
 
-    from tybot.identity import backfill
+    from tybot.console import account_sync
+    from tybot.identity import backfill, ensure
 
-    src = inspect.getsource(backfill)
-    assert "EMPLOYEE_BY_EMAIL_SQL" in src
-    assert "UPSERT_SQL" in src
+    for fn in (backfill, ensure, account_sync.sync):
+        src = inspect.getsource(fn)
+        assert "match_email" in src
+        assert "UPSERT_SQL" in src
+
+
+# --- 보조 이메일 (2026-12-16) ----------------------------------------------------
+#
+# 개인 Gmail 로 가입한 Slack 계정. 관리자가 콘솔에 등록한 주소만 잇는다.
+class AltCursor(Cursor):
+    def execute(self, sql, params=None):
+        self.conn.executed.append((sql, params))
+        if "from user_identity" in sql:
+            self.rows = []
+        elif "btrim(email)" in sql:
+            self.rows = self.conn.by_hash.get((params or {}).get("email_hash"), [])
+        else:
+            self.rows = []
+
+
+class AltConn(Conn):
+    def __init__(self, by_hash):
+        super().__init__()
+        self.by_hash = by_hash
+
+    def cursor(self):
+        return AltCursor(self)
+
+
+def test_alt_email_links_with_alt_email_marker_and_no_plaintext():
+    from tybot.identity import email_hash
+
+    gmail = "WKim@Gmail.com "
+    conn = AltConn({email_hash("wkim@gmail.com"): [{"emp_no": "3478-M", "via": "alt_email"}]})
+    assert ensure(conn, Client(email=gmail), workspace="tec", slack_user="U9") == "3478-M"
+    lookup = next(p for sql, p in conn.executed if "btrim(email)" in sql)
+    assert lookup["email_hash"] == email_hash("wkim@gmail.com")
+    sql, params = conn.executed[-1]
+    assert "insert into user_identity" in sql
+    assert params["verified_by"] == "alt_email"
+    assert not any("gmail" in str(v).lower() for v in params.values())
+
+
+def test_email_owned_by_two_people_is_not_linked():
+    from tybot.identity import email_hash
+
+    conn = AltConn({email_hash("x@gmail.com"): [{"emp_no": "A", "via": "email_match"},
+                                               {"emp_no": "B", "via": "alt_email"}]})
+    assert ensure(conn, Client(email="x@gmail.com"), workspace="tec", slack_user="U9") is None
+    assert not any("insert into user_identity" in sql for sql, _ in conn.executed)
+
+
+def test_matching_sql_reads_only_open_alt_emails_of_active_employees():
+    from tybot.identity import EMPLOYEE_BY_EMAIL_SQL
+
+    assert "a.removed_at is null" in EMPLOYEE_BY_EMAIL_SQL
+    assert "e.active" in EMPLOYEE_BY_EMAIL_SQL
+    assert "group by emp_no" in EMPLOYEE_BY_EMAIL_SQL
+
+
+def test_email_hash_and_hint_normalize():
+    from tybot.identity import email_hash, email_hint
+
+    assert email_hash(" A@B.com") == email_hash("a@b.com")
+    assert len(email_hash("a@b.com")) == 64
+    assert email_hint("wkimclementia@gmail.com") == "wk***@gmail.com"
