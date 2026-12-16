@@ -272,7 +272,14 @@ def test_timing_follows_the_org_report_clock_but_not_its_switch():
     assert (
         pr.due_kinds(report_policy, {"ceo": {"enabled": False, "kinds": ["weekly"]}}, monday) == []
     )
-    assert pr.due_kinds(report_policy, on, datetime(2026, 12, 8, 8, 0, tzinfo=KST)) == []
+    assert pr.due_kinds(report_policy, on, datetime(2026, 12, 7, 7, 0, tzinfo=KST)) == []
+    # 화~일은 놓친 주간 보고 보충 회차(2026-12-16). 관점마다 켠 시각은 catchup_policy 가 본다
+    assert pr.due_kinds(report_policy, on, datetime(2026, 12, 8, 8, 0, tzinfo=KST)) == ["weekly"]
+    late = {"ceo": {"enabled": True, "kinds": ["weekly"],
+                    "updated_at": datetime(2026, 12, 8, 9, 0, tzinfo=KST)}}
+    got = pr.catchup_policy(late, report_policy, datetime(2026, 12, 9, 8, 0, tzinfo=KST))
+    assert got["ceo"]["kinds"] == []
+    assert pr.catchup_policy(late, report_policy, monday) == late  # 정한 날은 전처럼
 
 
 # --- 보내기 ----------------------------------------------------------------------
@@ -479,10 +486,31 @@ def _org_report_conn(hq_on: bool):
     )
 
 
-@pytest.mark.parametrize("hq_on, expected", [(True, ["ABB110"]), (False, ["ABB110", "ABB300"])])
-def test_org_report_skips_hqs_whose_head_gets_the_view(stub_assembly, hq_on, expected):
+@pytest.mark.parametrize(
+    "hq_on, vip, expected",
+    [
+        (True, "ready", ["ABB110"]),  # VIPBot 이 보낼 수 있다 → 본부장은 VIPBot 한 통
+        (True, "unknown", ["ABB110", "ABB300"]),  # VIPBot 연결을 모른다 → 조직장 보고가 맡는다
+        (False, "ready", ["ABB110", "ABB300"]),
+    ],
+)
+def test_org_report_skips_hqs_whose_head_gets_the_view(stub_assembly, monkeypatch, hq_on, vip, expected):
+    monkeypatch.setattr(
+        bot_access, "decide_for_emp", lambda conn, **kw: bot_access.Decision(True, "allowed")
+    )
+    monkeypatch.setattr(
+        bot_access, "source_channels", lambda conn, **kw: frozenset({("mgmt", "C340")})
+    )
+    monkeypatch.setattr(rep, "current_blocks", lambda conn, kind, blocks: blocks)
     conn = _org_report_conn(hq_on)
-    rep.plan(conn, "/a", "weekly", WEEK, active=[])
+    conn.answers["SELECT code, name FROM org_unit"] = [{"code": "ABB300", "name": "토목본부"}]
+    # 본부장 질의(_HEAD_SQL)가 대상 질의보다 먼저 맞도록 앞에 둔다
+    conn.answers = {
+        "WHERE o.code = %s": [{"emp_no": "H1", "workspace": "exec", "slack_user": "X1"}],
+        **conn.answers,
+    }
+    rep.plan(conn, "/a", "weekly", WEEK, active=[],
+             vip_workspaces=["exec"] if vip == "ready" else None)
     codes = [p[1] for s, p in conn.log if s.startswith("INSERT INTO org_report (")]
     assert sorted(codes) == expected
 

@@ -327,12 +327,16 @@ def test_plan_queues_each_manager_once_per_period(monkeypatch):
         {
             "WITH RECURSIVE tree": [{"code": "abb110"}],
             "FROM channel_day_digest": _rows,
-            "SELECT 1 FROM org_report_delivery": lambda p: [{"x": 1}] if p[3] in already else [],
+            "SELECT d.id, d.report_id, d.status": lambda p: (
+                [{"id": 9, "report_id": "old", "status": "sent", "error_code": ""}]
+                if p[4] in already
+                else []
+            ),
         }
     )
     stats = rep.plan(conn, "/a", "daily", DAY, active=[("mgmt", "C1")])
     inserts = [p for s, p in conn.log if s.startswith("INSERT INTO org_report_delivery")]
-    assert [p[1] for p in inserts] == ["1"]
+    assert [(p[1], p[2]) for p in inserts] == [("slack", "1")]
     report = next(p for s, p in conn.log if s.startswith("INSERT INTO org_report "))
     assert json.loads(report[5])[0]["channelId"] == "C1"
     assert stats.reports == 1 and conn.commits == 1
@@ -345,10 +349,51 @@ def test_due_kinds_follow_the_policy():
     }
     monday_morning = datetime(2026, 11, 16, 7, 45, tzinfo=KST)
     assert rep.due_kinds(policy, monday_morning) == ["weekly"]
-    assert rep.due_kinds(policy, datetime(2026, 11, 17, 17, 1, tzinfo=KST)) == ["daily"]
+    assert rep.due_kinds(policy, datetime(2026, 11, 16, 7, 29, tzinfo=KST)) == []
+    # 화~일은 놓친 주간 보고 보충 회차다(같은 기간·한 통 — 2026-12-16)
+    assert rep.due_kinds(policy, datetime(2026, 11, 17, 17, 1, tzinfo=KST)) == ["daily", "weekly"]
+    assert rep.due_kinds(policy, datetime(2026, 11, 17, 16, 59, tzinfo=KST)) == ["weekly"]
+    policy["weekly"]["enabled"] = False
     assert rep.due_kinds(policy, datetime(2026, 11, 17, 16, 59, tzinfo=KST)) == []
     policy["daily"]["enabled"] = False
     assert rep.due_kinds(policy, datetime(2026, 11, 17, 18, 0, tzinfo=KST)) == []
+
+
+def test_weekly_catch_up_needs_the_policy_on_before_the_slot():
+    on = {"enabled": True, "local_time": time(7, 30), "weekday": 1,
+          "updated_at": datetime(2026, 11, 16, 7, 0, tzinfo=KST)}
+    thursday = datetime(2026, 11, 19, 9, 0, tzinfo=KST)
+    assert rep.due_kinds({"weekly": on}, thursday) == ["weekly"]
+    late = {**on, "updated_at": datetime(2026, 11, 18, 9, 0, tzinfo=KST)}
+    assert rep.due_kinds({"weekly": late}, thursday) == []
+    # 정한 날(월) 안에 켰으면 그날은 전처럼 보낸다
+    monday = {**on, "updated_at": datetime(2026, 11, 16, 8, 0, tzinfo=KST)}
+    assert rep.due_kinds({"weekly": monday}, datetime(2026, 11, 16, 9, 0, tzinfo=KST)) == ["weekly"]
+    assert rep.period_of("weekly", thursday.date()) == date(2026, 11, 9)  # 보충도 직전 주
+
+
+def test_weekly_digest_state_holds_until_the_nightly_run_is_done():
+    start = date(2026, 11, 9)
+    slot = datetime(2026, 11, 16, 7, 30, tzinfo=KST)
+
+    def state(rows, at):
+        conn = _Conn({"SELECT state FROM digest_run": rows})
+        return rep.weekly_digest_state(conn, start, at, slot)
+
+    assert state([], slot) == "digest_pending"
+    assert state([{"state": "running"}], slot) == "digest_pending"
+    assert state([{"state": "deferred_budget"}], slot) == "digest_incomplete"
+    assert state([{"state": "deferred_budget"}, {"state": "done"}], slot) == "ready"
+    late = datetime(2026, 11, 17, 8, 0, tzinfo=KST)
+    assert state([{"state": "deferred_budget"}], late) == "digest_partial"
+    assert state([], late) == "digest_missing"
+
+
+def test_a_manager_mapped_in_two_workspaces_gets_one_dm_through_a_tybot_workspace():
+    recs = [rep.Recipient("H1", "exec", "X"), rep.Recipient("H1", "mgmt", "U")]
+    assert rep.one_per_person(recs) == [recs[0]]
+    assert rep.one_per_person(recs, ["mgmt"]) == [recs[1]]
+    assert rep.one_per_person(recs, ["other"]) == []
 
 
 def test_periods():

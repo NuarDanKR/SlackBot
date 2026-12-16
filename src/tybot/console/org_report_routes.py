@@ -246,6 +246,34 @@ def build_router(
             "note": "다음 보고 타이머 회차(5분 안)에 받는 사람의 현재 권한으로 다시 걸러 보냅니다.",
         }
 
+    @router.get("/api/org-reports/funnel")
+    def funnel(user: ConsoleUser = user_dependency) -> dict:
+        """TYBot·VIPBot × 일일·주간 보고의 단계별 수량과 미발송 사유(2026-12-16).
+
+        타이머 → 정책 → 받는 사람 → 조직 채널 → digest → 본부장 인계 → 전달 큐 → Slack DM.
+        **읽기만 한다** — 정책을 켜거나 큐에 넣거나 Slack·모델을 부르지 않는다. 수량과 고정
+        사유 코드(`reasons` 표)만 싣고 사람 이름·사번·본문은 싣지 않는다.
+        """
+        _full_admin(user)
+        from .. import report_funnel
+
+        timers = None
+        try:
+            from . import timer_manager
+
+            timers = {
+                row["unit"]: {"enabled": bool(row["enabled"])}
+                for row in timer_manager.snapshot()
+                if row["unit"] in report_funnel.TIMERS
+            }
+        except Exception as exc:  # noqa: BLE001 - 타이머를 못 읽어도 나머지 단계는 보인다
+            logger.info("보고 단계 현황: 타이머 상태를 읽지 못함 err=%s", type(exc).__name__)
+        archive = os.getenv("ARCHIVE_DIR", "").strip()
+        with open_db() as conn:
+            return report_funnel.funnel(
+                conn, archive, timers=timers, vip_workspaces=True, tybot_workspaces=True
+            )
+
     @router.get("/api/org-reports/targets")
     def target_summary(user: ConsoleUser = user_dependency) -> dict:
         """보낼 수 있는 조직 수와 조직장 매핑 상태. 이름은 싣지 않는다."""
@@ -257,7 +285,9 @@ def build_router(
                 found = org_report.targets(conn)
             except Exception as exc:  # noqa: BLE001
                 return {"orgs": 0, "recipients": 0, "error": type(exc).__name__}
-            # 본부장 관점 보고(B-110)가 켜져 있으면 그 본부는 조직장 보고가 건너뛴다 — 계획과 같은 함수로 센다.
+            # 본부장 관점 보고(B-110)가 켜져 있으면 그 본부는 **넘길 후보**다. 실제로 넘기는지는
+            # 받는 사람마다 VIPBot 이 보낼 수 있을 때만이다 — 「단계 현황」(/api/org-reports/funnel)
+            # 의 handover 가 그 판단을 보인다.
             handed = org_report.view_owned_orgs(conn)
         skipped = [t for t in found if t.org_code in handed]
         found = [t for t in found if t.org_code not in handed]

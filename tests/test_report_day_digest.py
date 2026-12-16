@@ -107,13 +107,26 @@ def test_prepare_daily_finalizes_before_planning_and_holds_when_busy(monkeypatch
         return {"state": "done"}
 
     kinds, views = rep.prepare_daily(SimpleNamespace(), "/a", now, ["daily"], finalize=finalize)
-    assert (kinds, views) == (["daily"], ["daily"])
+    # 목요일 — 본부장 주간은 놓친 주간 보고 보충 회차라 관점 종류에 같이 든다(2026-12-16)
+    assert (kinds, views) == (["daily"], ["daily", "weekly"])
     assert calls == [(TODAY, True, ["ceo"])]  # 일일이 켜진 관점만 확정 대상
 
     kinds, views = rep.prepare_daily(
         SimpleNamespace(), "/a", now, ["daily"], finalize=lambda *a, **k: {"state": "busy"}
     )
-    assert (kinds, views) == ([], [])  # 확정 전 digest 로 보고를 만들지 않는다
+    assert (kinds, views) == ([], ["weekly"])  # 확정 전 digest 로 일일 보고를 만들지 않는다
+
+    # 확정이 실패했고 다시 할 기회가 남았으면 일일을 미룬다 — 기회가 끝났으면 있는 것으로 보낸다
+    retry = rep.prepare_daily(
+        SimpleNamespace(), "/a", now, ["daily"],
+        finalize=lambda *a, **k: {"state": "failed", "retry": True},
+    )
+    assert retry == ([], ["weekly"])
+    spent = rep.prepare_daily(
+        SimpleNamespace(), "/a", now, ["daily"],
+        finalize=lambda *a, **k: {"state": "failed", "retry": False},
+    )
+    assert spent == (["daily"], ["daily", "weekly"])
 
 
 def test_weekly_alone_never_finalizes_today(monkeypatch):
@@ -174,4 +187,28 @@ def test_after_five_pm_the_next_night_remakes_the_day_and_the_report_is_not_rese
 
     # 그날 보고를 받은 조직장에게 다시 넣지 않는다 — 다음 날 새벽엔 일일이 due 도 아니다
     assert rep.due_kinds(_policy(), datetime(2026, 12, 11, 4, 20, tzinfo=KST)) == []
-    assert "d.status IN ('sent', 'empty')" in rep._ALREADY
+    assert "if any(r[\"status\"] == \"sent\" for r in rows)" in _text("src/tybot/org_report.py")
+
+
+def test_a_failed_finalize_is_retried_a_few_times_the_same_day(tmp_path, digest_db, monkeypatch):
+    """확정 실패 한 번으로 그날 일일 보고가 빈 채로 끝나지 않는다(전에는 `failed` 가 확정 표지)."""
+    _ingest(tmp_path, datetime(2026, 12, 10, 1, tzinfo=UTC), "부채비율 오늘")
+
+    class Boom:
+        calls = 0
+
+        def complete(self, *a, **k):
+            raise RuntimeError("gateway down")
+
+    def broken_run(*a, **k):
+        raise RuntimeError("gateway down")
+
+    monkeypatch.setattr(batch, "run", broken_run)
+    states = []
+    for _ in range(rdd.MAX_FINALIZE_ATTEMPTS + 1):
+        got = rdd.finalize(digest_db, tmp_path, [(WS, CH)], day=TODAY, router_factory=Boom)
+        states.append((got["state"], got.get("retry")))
+    assert states[: rdd.MAX_FINALIZE_ATTEMPTS] == [("failed", True)] * (
+        rdd.MAX_FINALIZE_ATTEMPTS - 1
+    ) + [("failed", False)]
+    assert states[-1] == ("already", None)  # 기회를 다 쓰면 더 부르지 않는다

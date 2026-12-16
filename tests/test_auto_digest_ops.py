@@ -97,9 +97,9 @@ class _DigestDb:
                 elif flat.startswith("INSERT INTO model_budget_ledger"):
                     db.ledger.append(params)
                 elif flat.startswith("SELECT state FROM digest_run"):
-                    self.rows = [
+                    self.rows = [  # 원장 질의와 같이 최근 것부터
                         {"state": r["state"]}
-                        for r in db.runs
+                        for r in reversed(db.runs)
                         if r["kind"] == params[0]
                         and r["since"] == params[1]
                         and r["state"] != "running"

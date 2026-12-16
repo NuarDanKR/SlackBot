@@ -416,6 +416,7 @@ def test_run_reports_summary_outcomes(monkeypatch):
 
     monkeypatch.setattr(pr, "load_policy", lambda conn: {"ceo": {"enabled": True, "kinds": ["weekly"]}})
     monkeypatch.setattr(pr, "plan", fake_plan)
+    monkeypatch.setattr(rep, "load_policy", lambda conn: {})  # 주간 보충 판단용 조직장 시각
     monkeypatch.setattr(pr, "send_due", lambda *a, **kw: rep.SendStats())
     monkeypatch.setattr(pr, "make_summarizer", lambda conn, now, counts: lambda *a: "ok")
     out = pr.run(object(), "/a", datetime(2026, 12, 7, 8, tzinfo=KST), kinds=["weekly"], clients={"exec": 1})

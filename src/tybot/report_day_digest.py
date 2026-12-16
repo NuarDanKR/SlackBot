@@ -24,7 +24,7 @@
 다음 날 밤 정규 digest 가 그날을 「어제」 로 다시 보고, 일자 파일 지문이 바뀌었으면 새 판을
 만들면서 당일 판(보고에 쓰인 것)을 `stale_at`·`source_changed` 로 내린다
 (`channel_digest_build.save`). 그 뒤 검색 길잡이는 새 판을 쓴다. 이미 보낸 보고는 그대로다 —
-같은 기간을 받은 사람에게는 다시 넣지 않는다(`org_report._ALREADY`). 아직 못 보낸 전달은
+같은 기간을 받은 사람에게는 다시 넣지 않는다(`org_report.queue_delivery`). 아직 못 보낸 전달은
 보내는 순간 stale 블록을 뺀다(`org_report.current_blocks`).
 """
 
@@ -49,9 +49,12 @@ DEFAULT_MAX_CALLS = 300
 #: 보고가 쓰는 예산 풀. 밤 배치·소급과 같은 batch 다(대화형 몫을 건드리지 않는다).
 POOL = "batch"
 
+#: 확정이 실패(`failed`)하면 같은 날 이만큼까지 다시 한다. 그 사이 일일 보고는 미룬다.
+MAX_FINALIZE_ATTEMPTS = 3
+
 _FINALIZED = """SELECT state FROM digest_run
  WHERE kind = %s AND since_day = %s AND until_day = %s AND state <> 'running'
- ORDER BY id DESC LIMIT 1"""
+ ORDER BY id DESC"""
 
 
 # ---------------------------------------------------------------------------
@@ -60,14 +63,18 @@ _FINALIZED = """SELECT state FROM digest_run
 
 
 def report_orgs(conn, *, org_daily: bool, perspective_keys=()) -> set[str]:
-    """일일 보고가 다룰 조직 코드. 조직장 보고(본부장 관점으로 넘긴 본부 제외) + 관점 보고 조직."""
+    """일일 보고가 다룰 조직 코드. 조직장 보고 대상 전부 + 관점 보고 조직.
+
+    본부장 관점으로 넘길 후보 본부도 빼지 않는다 — VIPBot 이 못 보내면 조직장 보고가 그 본부를
+    다시 맡는데(`perspective_report.hq_handover`), 그때 그 본부 당일 digest 가 없으면 아무도
+    못 받는다(2026-12-16 결함: 본부장 관점이 주간만 켜져 있으면 본부 일일이 통째로 빠졌다).
+    """
     from . import org_report as rep
     from . import perspective_report as pr
 
     out: set[str] = set()
     if org_daily:
-        handed_over = rep.view_owned_orgs(conn)
-        out.update(t.org_code for t in rep.targets(conn) if t.org_code not in handed_over)
+        out.update(t.org_code for t in rep.targets(conn))
     for key in perspective_keys:
         view = pr.PERSPECTIVES.get(key)
         if view is not None:
@@ -99,14 +106,25 @@ def report_channels(conn, root, orgs: set[str], *, active=None) -> list[tuple[st
 # ---------------------------------------------------------------------------
 
 
-def finalized(dconn, day: date) -> str:
-    """그날 확정이 끝났으면 그 상태(done·deferred_budget·failed), 아니면 빈 값."""
+def _states(dconn, day: date) -> list[str]:
     with dconn.cursor() as cur:
         cur.execute(_FINALIZED, (RUN_KIND, day, day))
-        row = cur.fetchone()
-    if not row:
+        rows = cur.fetchall()
+    return [str(r["state"] if isinstance(r, dict) else r[0]) for r in rows]
+
+
+def finalized(dconn, day: date) -> str:
+    """그날 확정이 끝났으면 그 상태(done·deferred_budget·failed), 아니면 빈 값.
+
+    마지막이 `failed` 이고 실패 횟수가 `MAX_FINALIZE_ATTEMPTS` 보다 적으면 끝나지 않은 것으로
+    본다 — 전에는 한 번 실패하면 그날 확정을 다시 하지 않아 일일 보고가 빈 채로 끝났다.
+    """
+    states = _states(dconn, day)
+    if not states:
         return ""
-    return str(row["state"] if isinstance(row, dict) else row[0])
+    if states[0] == "failed" and states.count("failed") < MAX_FINALIZE_ATTEMPTS:
+        return ""
+    return states[0]
 
 
 def default_router():
@@ -166,7 +184,11 @@ def finalize(
             logger.warning("당일 digest 확정 실패 code=%s", error)
         finally:
             digest_jobs.finish_run(dconn, run_id, stats, state=state, error_code=error)
-        return {"state": state, "runId": run_id, "calls": the_plan.calls, **stats.to_json()}
+        out = {"state": state, "runId": run_id, "calls": the_plan.calls, **stats.to_json()}
+        if state == "failed":
+            # 남은 기회가 있으면 일일 보고를 미루고 다음 회차가 다시 확정한다(prepare_daily).
+            out["retry"] = _states(dconn, day).count("failed") < MAX_FINALIZE_ATTEMPTS
+        return out
     finally:
         digest_jobs.unlock(dconn)
 
@@ -196,6 +218,7 @@ def finalize_for_report(conn, root, day: date, *, org_daily: bool, perspective_k
 
 __all__ = [
     "DEFAULT_MAX_CALLS",
+    "MAX_FINALIZE_ATTEMPTS",
     "POOL",
     "RUN_KIND",
     "finalize",
