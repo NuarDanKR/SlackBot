@@ -1819,10 +1819,15 @@ tableExpandedLines, attachmentRejectedByReason, 단계별 elapsedMs, 최종 모�
 기본 종류 weekly). 스키마 `deploy/sql/perspective_report_schema.sql`(org_report 뒤). 콘솔 API(전체 관리자,
 CSRF·감사): `GET /api/perspective-reports`(관점·조직·섹션·정책·받는 사람 사번과 VIPBot 판정 코드, 이름 없음),
 `PUT /api/perspective-reports/{key}/policy`, `PUT /api/perspective-reports/{key}/recipients`(CEO·CFO만, 재직 사번만).
-**본부장은 한 통(2026-12-10 오너 결정).** 본부장 관점이 켜져 있으면 조직장 보고(B-109)는 토목·건축·투자사업본부를
+**(2026-12-16 폐기 — 아래 「보고 일정·조직장 관점」 참고)** ~~본부장은 한 통(2026-12-10 오너 결정).~~ 본부장 관점이 켜져 있으면 조직장 보고(B-109)는 토목·건축·투자사업본부를
 건너뛴다(`org_report.view_owned_orgs`) — 본부장은 VIPBot 관점 보고 하나만 받는다. 관점 정책을 못 읽으면 조직장
 보고가 전처럼 간다. 범위는 그 본부와 하위 조직뿐(`org_scope`). 권한은 VIP 근거 채널 그대로(오너 선택 a) —
 **본부 하위 팀 채널을 VIPBot 근거 채널로 등록해야 보고에 실린다.** 등록 안 된 채널만 있으면 빈 보고(`empty`).
+**보고 일정·조직장 관점 (2026-12-16 오너 결정, fix/report-dm)** — 월 07:30 주간 · 화~금 07:30 전날 일간
+(`report_policy.weekdays`), 당일 17시 확정은 보고 경로에서 제외, nightly 완료까지 대기(일 3h·주 1d 유예).
+TYBot 조직장 보고는 늘 발송(「본부장 한 통」 폐기). VIPBot `org_head` 로 권한 있는 '공통' 조직장에게 조직별
+요약(두 통). 남은 일: 웹 화면 WC-35(요일 칸·org_head 행·단계 표), 서버의 digest DSN·타이머·정책 활성화,
+운영 일일 시각 17:00 → 07:30(콘솔).
 **2단계(2026-12-10) — 관점 머리 요약(LLM, 원칙 1 조건 4 오너 예외).** Codex 검토 후 오너가 「원칙 예외로 LLM
 적용」 을 골랐다(CLAUDE.md 원칙 1 에 기록). `tybot.perspective_summary` — 보고마다 관점 문장 ≤6줄(CEO: 성과·현안·
 문제·위험·의사결정 / CFO: 금액·현금흐름·회수·지급·재무 위험·의사결정 / 본부장: 사업·현장별 성과·일정·문제·위험·후속조치).
