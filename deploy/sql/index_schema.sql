@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS user_identity (
     slack_user  text NOT NULL,
     emp_no      text REFERENCES employee(emp_no),
     -- 어떻게 확인했는지 남긴다. 'manual' 로 붙인 매핑은 나중에 근거를 물을 수 있어야 한다.
-    verified_by text NOT NULL CHECK (verified_by IN ('email_match', 'otp', 'sso', 'manual')),
+    verified_by text NOT NULL CHECK (verified_by IN ('email_match', 'alt_email', 'otp', 'sso', 'manual')),
     verified_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (workspace, slack_user)
 );

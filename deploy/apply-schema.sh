@@ -72,6 +72,7 @@ FILES=(
   slack_license_schema.sql    # [라이선스 현황 추가] 할당 수. 목록에 있어야 서버에 표가 생긴다
   license_member_schema.sql   # 라이선스 보유자 명단(직접 입력). employee · slack_license_manual 을 참조한다
   bot_access_schema.sql       # 봇 사용 권한(사번 단위). employee 를 참조한다
+  employee_alt_email_schema.sql  # 직원 보조 이메일(해시만). user_identity.verified_by 에 alt_email 을 더한다
   bot_source_schema.sql       # 봇 근거 채널(채널 ID 단위)
   channel_day_digest_schema.sql  # B-93 채널×일 검색 길잡이. 근거 아님, Master 읽기 전용. bot_source 뒤
   auto_digest_schema.sql      # B-107 자동 digest. channel_day_digest·archive_channel_mode 뒤

@@ -10,6 +10,9 @@
 |---|---|---|
 | GET  | `/api/people` | 사람 목록(view=slack·granted·all, q, workspace, bot) |
 | PUT  | `/api/people/{emp_no}/console-role` | Slack 사용자 콘솔 역할 변경 |
+| GET  | `/api/people/{emp_no}/alt-emails` | 보조 이메일(가린 주소)과 등록·해제 이력 |
+| POST | `/api/people/{emp_no}/alt-emails` | 보조 이메일 등록(개인 메일로 가입한 Slack 계정 잇기) |
+| POST | `/api/alt-emails/{id}/remove` | 보조 이메일 해제 + 그 사람의 alt_email 매핑 삭제 |
 | GET  | `/api/bot-access` | 한 봇의 부여·회수 이력 |
 | GET  | `/api/bot-access/check` | 봇이 내릴 판정 그대로(사번 또는 워크스페이스+Slack 사용자) |
 | POST | `/api/bot-access` | 부여 |
@@ -44,6 +47,11 @@ class GrantBody(BaseModel):
     empNo: str = Field(min_length=1, max_length=40)
     reason: str = Field(min_length=1, max_length=500)
     expiresAt: datetime | None = None
+
+
+class AltEmailBody(BaseModel):
+    email: str = Field(min_length=3, max_length=200)
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class RevokeBody(BaseModel):
@@ -159,6 +167,59 @@ def build_router(
             target_type="console-user", target_id=result["email"], outcome="succeeded",
             metadata={"emp_no": result["empNo"], "role": result["role"],
                       "created": result["created"]},
+        )
+        return result
+
+    @router.get("/api/people/{emp_no}/alt-emails")
+    def get_alt_emails(emp_no: str, user: ConsoleUser = user_dependency) -> dict:
+        require_admin(user)
+        try:
+            return store.list_alt_emails(emp_no=emp_no)
+        except store.UserDirectoryError as exc:
+            raise _refused(exc) from exc
+
+    @router.post("/api/people/{emp_no}/alt-emails")
+    def post_alt_email(
+        emp_no: str,
+        body: AltEmailBody,
+        request: Request,
+        user: ConsoleUser = user_dependency,
+    ) -> dict:
+        """보조 이메일 등록. 평문은 저장·응답·감사 어디에도 남기지 않는다(가린 주소만)."""
+        require_admin(user)
+        check_write_request(request)
+        try:
+            result = store.add_alt_email(emp_no=emp_no, email=body.email,
+                                         reason=body.reason, actor=user.email)
+        except store.UserDirectoryError as exc:
+            raise _refused(exc) from exc
+        audit_event(
+            actor=user.email, category="bot-access", action="alt-email-add",
+            target_type="employee_alt_email", target_id=str(result["id"]),
+            outcome="succeeded",
+            metadata={"emp_no": result["empNo"], "hint": result["hint"]},
+        )
+        return result
+
+    @router.post("/api/alt-emails/{alt_id}/remove")
+    def post_alt_email_remove(
+        alt_id: int,
+        body: RevokeBody,
+        request: Request,
+        user: ConsoleUser = user_dependency,
+    ) -> dict:
+        require_admin(user)
+        check_write_request(request)
+        try:
+            result = store.remove_alt_email(alt_id, reason=body.reason, actor=user.email)
+        except store.UserDirectoryError as exc:
+            raise _refused(exc) from exc
+        audit_event(
+            actor=user.email, category="bot-access", action="alt-email-remove",
+            target_type="employee_alt_email", target_id=str(result["id"]),
+            outcome="succeeded",
+            metadata={"emp_no": result["empNo"], "hint": result["hint"],
+                      "unlinked": result["unlinked"]},
         )
         return result
 
@@ -352,5 +413,5 @@ def build_router(
     return router
 
 
-__all__ = ["AccountSyncBody", "ConsoleRoleBody", "GrantBody", "InitialPasswordBody", "PasswordResetBody",
+__all__ = ["AccountSyncBody", "AltEmailBody", "ConsoleRoleBody", "GrantBody", "InitialPasswordBody", "PasswordResetBody",
            "RevokeBody", "SourceChannel", "SourcesBody", "build_router"]

@@ -2,9 +2,14 @@
 
 이메일은 최초 검증에만 사용한다. 권한 조회는 `user_identity`의 확정된 사번을 사용하며,
 이메일·이름은 매핑 테이블이나 로그에 복제하지 않는다.
+
+Slack 이메일은 회사 메일(`employee.email`)과 먼저 맞춰 보고, 관리자가 콘솔에서 등록한
+**보조 이메일**(`employee_alt_email`, 해시만 저장)과도 맞춰 본다. 보조 이메일로 이은
+매핑은 `verified_by = 'alt_email'` 로 남는다 — 해제할 때 그것만 골라 지울 수 있어야 한다.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 
 logger = logging.getLogger("tybot.identity")
@@ -16,22 +21,56 @@ select ui.emp_no
  where ui.workspace = %(workspace)s and ui.slack_user = %(slack_user)s
 """
 
+# 회사 메일과 보조 메일을 한 번에 본다. 사번마다 한 줄 — 둘 다 맞으면 회사 메일
+# (`email_match` > `alt_email`)을 앞세운다. 서로 다른 사번이 나오면 `_one_match` 가
+# 거절한다(한 주소가 두 사람에게 걸린 상태는 잇지 않는다).
 EMPLOYEE_BY_EMAIL_SQL = """
-select emp_no
-  from employee
- where active and email is not null and lower(btrim(email)) = lower(%(email)s)
+select emp_no, max(via) as via
+  from (
+        select emp_no, 'email_match' as via
+          from employee
+         where active and email is not null and lower(btrim(email)) = lower(%(email)s)
+        union all
+        select a.emp_no, 'alt_email' as via
+          from employee_alt_email a
+          join employee e on e.emp_no = a.emp_no and e.active
+         where a.removed_at is null and a.email_hash = %(email_hash)s
+       ) m
+ group by emp_no
 """
 
 UPSERT_SQL = """
 insert into user_identity (workspace, slack_user, emp_no, verified_by, verified_at)
-values (%(workspace)s, %(slack_user)s, %(emp_no)s, 'email_match', now())
+values (%(workspace)s, %(slack_user)s, %(emp_no)s, %(verified_by)s, now())
 on conflict (workspace, slack_user) do update set
     emp_no = excluded.emp_no,
-    verified_by = 'email_match',
+    verified_by = excluded.verified_by,
     verified_at = now()
-where user_identity.verified_by = 'email_match'
+where user_identity.verified_by in ('email_match', 'alt_email')
    or user_identity.emp_no = excluded.emp_no
 """
+
+VIA = ("email_match", "alt_email")
+
+
+def normalize_email(email: str | None) -> str:
+    """대조용 모양 — 앞뒤 공백 제거 + 소문자. 해시도 이 모양으로 만든다."""
+    return str(email or "").strip().lower()
+
+
+def email_hash(email: str | None) -> str:
+    """보조 이메일 대조 키. 평문 대신 이것만 저장한다."""
+    return hashlib.sha256(normalize_email(email).encode("utf-8")).hexdigest()
+
+
+def email_hint(email: str | None) -> str:
+    """화면용 가린 주소 — `wkimclementia@gmail.com` → `wk***@gmail.com`."""
+    local, _, domain = normalize_email(email).partition("@")
+    return f"{local[:2]}***@{domain}"
+
+
+def _email_params(email: str) -> dict:
+    return {"email": email, "email_hash": email_hash(email)}
 
 
 def _one_emp_no(rows) -> str | None:
@@ -39,6 +78,23 @@ def _one_emp_no(rows) -> str | None:
         return None
     row = rows[0]
     return str(row["emp_no"] if isinstance(row, dict) else row[0])
+
+
+def match_email(cur, email: str) -> tuple[str, str] | None:
+    """Slack 이메일 → (사번, 확인 방법). 세 경로(`ensure`·`backfill`·콘솔 계정 동기화)가
+    같은 규칙을 쓰도록 여기 한 곳에 둔다."""
+    cur.execute(EMPLOYEE_BY_EMAIL_SQL, _email_params(email))
+    return _one_match(cur.fetchall())
+
+
+def _one_match(rows) -> tuple[str, str] | None:
+    """(사번, 확인 방법). 정확히 한 사람일 때만."""
+    emp_no = _one_emp_no(rows)
+    if not emp_no:
+        return None
+    row = rows[0]
+    via = row.get("via") if isinstance(row, dict) else (row[1] if len(row) > 1 else None)
+    return emp_no, via if via in VIA else "email_match"
 
 
 def ensure(conn, client, *, workspace: str, slack_user: str) -> str | None:
@@ -63,19 +119,22 @@ def ensure(conn, client, *, workspace: str, slack_user: str) -> str | None:
         return None
 
     with conn.cursor() as cur:
-        cur.execute(EMPLOYEE_BY_EMAIL_SQL, {"email": email})
-        emp_no = _one_emp_no(cur.fetchall())
-        if not emp_no:
-            logger.info("[%s] 회사 이메일과 일치하는 활성 직원 없음 user=%s", workspace, slack_user)
+        match = match_email(cur, email)
+        if not match:
+            logger.info("[%s] 회사·보조 이메일과 일치하는 활성 직원 없음 user=%s",
+                        workspace, slack_user)
             return None
+        emp_no, via = match
         cur.execute(UPSERT_SQL, {
             "workspace": workspace,
             "slack_user": slack_user,
             "emp_no": emp_no,
+            "verified_by": via,
         })
     if not getattr(conn, "autocommit", False):
         conn.commit()
-    logger.info("[%s] 이메일로 사번 매핑 완료 user=%s emp=%s", workspace, slack_user, emp_no)
+    logger.info("[%s] 이메일로 사번 매핑 완료 user=%s emp=%s via=%s",
+                workspace, slack_user, emp_no, via)
     return emp_no
 
 
@@ -168,9 +227,8 @@ def backfill(
             continue
 
         with conn.cursor() as cur:
-            cur.execute(EMPLOYEE_BY_EMAIL_SQL, {"email": email})
-            emp_no = _one_emp_no(cur.fetchall())
-            if not emp_no:
+            match = match_email(cur, email)
+            if not match:
                 result.no_match += 1
                 result.unmatched.append(slack_user)
                 continue
@@ -178,7 +236,8 @@ def backfill(
                 cur.execute(UPSERT_SQL, {
                     "workspace": workspace,
                     "slack_user": slack_user,
-                    "emp_no": emp_no,
+                    "emp_no": match[0],
+                    "verified_by": match[1],
                 })
         result.linked += 1
 
