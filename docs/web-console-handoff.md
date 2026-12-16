@@ -37,7 +37,7 @@
 | **WC-32** | 높음 | 의미검색의 답변 사용 정책 (B-112) | 웹콘솔 | 🔴 요청됨 — API 구현 · 정책 화면 연결 필요(B-112) | [열기](#wc-32) |
 | **WC-33** | 높음 | 소급 작업 종류·파일 탭 분량 표시 (B-113 단계 B 보완) | 웹콘솔 | 🔴 요청됨 — 소급 화면에 종류 선택·파일 탭 분량 표 필요 | [열기](#wc-33) |
 | **WC-34** | 높음 | 표가 섞였을 수 있는 옛 이미지 전사 미리보기·재처리 (B-81 후속) | 웹콘솔 | 🔴 요청됨 — API 구현 · 이미지 설명 화면에 탭 필요 | [열기](#wc-34) |
-| **WC-35** | 높음 | 보고 DM 단계 현황 — 조직장(TYBot)·관점(VIPBot) 미발송 사유 | 웹콘솔 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표 필요 | [열기](#wc-35) |
+| **WC-35** | 높음 | 보고 DM 단계 현황·새 일정·조직장 관점 — 조직장(TYBot)·관점(VIPBot) | 웹콘솔 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표·요일 칸·조직장 관점 필요 | [열기](#wc-35) |
 | **WC-02** | 보통 | 봇 배포와 콘솔 배포를 끝까지 가른다 | 봇개발 | 🟠 진행중 — 배포 감지·health 완료 · 조건부 재시작 남음 | [열기](#wc-02) |
 | **WC-04** | 보통 | 콘솔 TLS — 평문 HTTP 로 운영 중 | 봇개발 | 🟠 진행중 — 화면 몫 완료 · 8787 TLS·쿠키 플래그 남음 | [열기](#wc-04) |
 | **WC-05** | 보통 | 보존 기간과 명시적 영구 보관 | 양쪽 | 🟠 진행중 — 화면 일부 완료 · 미리보기·영구보관 API 대기 | [열기](#wc-05) |
@@ -3201,26 +3201,42 @@ Vision 배치가 정책·ACL·무료 한도를 다시 본 뒤 한다. 새 결과
 전사는 남는다.
 
 <a id="wc-35"></a>
-# WC-35. 보고 DM 단계 현황 — 조직장(TYBot)·관점(VIPBot) 미발송 사유
+# WC-35. 보고 DM 단계 현황·새 일정·조직장 관점 — 조직장(TYBot)·관점(VIPBot)
 
 | | |
 |---|---|
-| 상태 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표 필요 |
+| 상태 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표·요일 칸·조직장 관점 필요 |
 | 우선 | 높음 |
 | 담당 | 웹콘솔 |
 | 등록 | 2026-12-16 |
 
-「보고 DM 이 안 왔다」 를 서버 SQL 없이 가르는 표다. 네 갈래(TYBot 일일·주간, VIPBot 일일·주간)
-마다 **타이머 → 정책 → 받는 사람 → 조직 채널 → digest → 본부장 인계 → 전달 큐 → Slack DM**
-단계 수량과 사유 코드를 보인다. 읽기 전용이다(정책을 켜거나 보내지 않는다).
+**오너 결정(2026-12-16).** 월 07:30 = 주간(직전 완료 주), 화~금 07:30 = 일간(**전날** 하루분).
+토·일 없음. TYBot 조직장 보고는 각 조직 '공통' 인원에게 채널별로 늘 가고, VIPBot 권한이 있는
+'공통' 인원은 VIPBot **조직장 관점**(`org_head`) 조직별 요약도 받는다(둘 다). 12-10 「본부장은
+한 통」은 폐기됐다.
 
-- `GET /api/org-reports/funnel` (전체 워크스페이스 관리자) — 응답
+**1) 보고 정책 — 일일 요일 칸**
+- `GET /api/org-reports/policy` 의 각 행에 `weekdays`(일일만, ISO 1=월, 예 `[2,3,4,5]`; 주간은 null).
+- `PUT /api/org-reports/policy/{kind}` 본문에 `weekdays`(선택, 일일만, 1~7 정수 1~7개). 안 보내면
+  지금 값 유지. 화면은 일일 행에 요일 체크박스(기본 화~금), 주간 행은 기존 `weekday` 하나.
+- 이미 있는 운영 행(일일 17:00)은 배포가 바꾸지 않는다 — 07:30 으로 바꾸는 것은 이 화면에서 사유와 함께.
+
+**2) 관점 보고 — 조직장 관점 행**
+- `GET /api/perspective-reports` 에 `key: "org_head"`(제목 「조직장 관점」) 행이 생긴다. `dynamic: true`
+  (묶는 조직이 상수가 아니라 조직장 보고 대상 전부 — `orgs` 는 빈 목록), `designated: false`
+  (지정 칸 없음; 받는 사람 = 각 조직 '공통' 중 VIPBot 권한·VIPBot 워크스페이스 매핑이 있는 사람).
+- 켜기·종류는 기존 `PUT /api/perspective-reports/org_head/policy`. 기본 꺼짐·종류 `[daily, weekly]`.
+- 본부장 관점이 같은 종류로 켜져 있으면 그 본부는 본부장 관점이 맡는다(VIPBot 두 통 방지).
+- `/api/org-reports/targets` 의 `handedOver` 칸은 **없어졌다**(조직장 보고는 관점과 무관하게 늘 간다).
+
+**3) 단계 현황 표**
+- `GET /api/org-reports/funnel` (전체 워크스페이스 관리자, 읽기 전용) — 응답
   `{now, timers{unit:{enabled}|null}, vipWorkspaces, tybotWorkspaces, pipelines[], reasons{code:문구}, error}`.
   `pipelines[]` = `{bot: tybot|vipbot, kind: daily|weekly, periodStart, blocked, reasons{code:수}, stages}`.
   `blocked` 는 보고가 못 나가는 첫 사유(빈 값이면 막힌 단계 없음). **사람 이름·사번·본문 없음.**
 - `stages`: TYBot 은 `policy{enabled,due}`·`recipients{orgs,targets,recipients}`·
   `channels{orgChannels,targetsWithChannels}`·`digest{digestedChannels,targetsWithDigest}`·
-  `handover{코드:수}`·`deliveries{status{…},errors{Slack 오류 코드:수}}`.
+  `deliveries{status{…},errors{Slack 오류 코드:수}}`.
   VIPBot 은 `policy{enabled[],wanted[]}`·`views{관점:[{code,recipients,grants,channels,digested,sourceChannels}]}`·`deliveries`.
 - 화면: 갈래마다 한 줄(막힘이면 빨강 + `reasons[blocked]` 문구), 펼치면 단계 표와 사유별 수.
   사유 문구는 응답의 `reasons` 표를 그대로 쓴다(코드 → 문구를 화면에 박지 않는다).
@@ -3228,15 +3244,11 @@ Vision 배치가 정책·ACL·무료 한도를 다시 본 뒤 한다. 새 결과
 | 묶음 | 사유 코드 |
 |---|---|
 | 타이머 꺼짐 | `timer_off`·`digest_timer_off`·`org_sync_timer_off`·`timer_unknown` |
-| 정책 꺼짐·시각 | `policy_off`·`kind_off`·`not_due`·`catchup`(보충 회차)·`catchup_blocked` |
+| 정책 꺼짐·시각 | `policy_off`·`kind_off`·`not_due`(시각 전·요일 아님)·`catchup`(주간 보충 회차)·`catchup_blocked` |
 | 수신자 매핑 없음 | `no_manager`·`no_recipient_mapping`·`no_tybot_workspace`·`no_recipient` |
-| 채널·digest | `no_channel`·`digest_missing`·`digest_not_finalized`·`digest_failed`·`digest_pending`·`digest_incomplete`·`digest_partial` |
-| VIP 권한·근거 | `vip_no_client`·`vip_no_grant`·`vip_no_source`·`vip_no_recipient`·`vip_kind_off`·`vip_unverified`·`vip_org_inactive` |
-| 본부장 인계 | `vip_ready`·`vip_sent`·`vip_pending`(VIPBot 한 통) · `vip_failed`·`vip_empty`(조직장 보고로 대체) |
+| 채널·digest | `no_channel`·`digest_missing`·`digest_pending`·`digest_incomplete`(보류)·`digest_partial` |
+| VIP 권한·근거 | `vip_no_client`·`vip_no_grant`·`vip_no_source`·`vip_org_inactive` |
 | 전달 | `queued`·`empty`·`slack_failed`(+ `stages.deliveries.errors` 의 Slack 코드)·`superseded` |
-
-`/api/org-reports/targets` 의 `handedOver` 는 이제 **넘길 후보**다. 실제 인계는 받는 사람마다
-VIPBot 이 보낼 수 있을 때만이고, 이 표의 `handover` 가 그 판단이다.
 
 # 99. 새 요청 — 여기에 적어 주세요
 

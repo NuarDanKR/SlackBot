@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time
-from types import SimpleNamespace
 
 from test_auto_digest_ops import CH, TODAY, WS, _ingest, _Router, _text
 from test_auto_digest_ops import digest_db as digest_db
@@ -29,11 +28,14 @@ def test_the_report_finalizes_on_the_batch_pool():
     assert "Budget.load(dconn, day, POOL)" in _text("src/tybot/report_day_digest.py")
 
 
-def test_daily_is_today_and_weekly_is_the_last_finished_week():
-    assert rep.period_of("daily", TODAY) == TODAY
+def test_daily_is_the_previous_day_and_the_report_no_longer_finalizes_today():
+    """2026-12-16 오너 결정: 화~금 07:30 일간 = 전날. 당일 확정(이 모듈)은 보고 경로에서 빠졌다."""
+    assert rep.period_of("daily", TODAY) == date(2026, 12, 9)
     assert rep.period_of("weekly", date(2026, 12, 14)) == date(2026, 12, 7)  # 월 07:30
-    head = rep.report_head("기획", "daily", TODAY)
-    assert "일일 보고 · 2026-12-10" in head and "당일" in head
+    head = rep.report_head("기획", "daily", date(2026, 12, 9))
+    assert "일일 보고 · 2026-12-09 (전날)" in head
+    src = _text("src/tybot/org_report.py")
+    assert "report_day_digest as" not in src and "finalize_for_report" not in src
 
 
 def test_finalize_makes_today_once_on_the_batch_path(tmp_path, digest_db):
@@ -84,64 +86,6 @@ def _policy(daily=True, weekly=False):
         "daily": {"enabled": daily, "local_time": time(17, 0), "weekday": None},
         "weekly": {"enabled": weekly, "local_time": time(7, 30), "weekday": 1},
     }
-
-
-def test_prepare_daily_finalizes_before_planning_and_holds_when_busy(monkeypatch):
-    from tybot import perspective_report as pr
-
-    monkeypatch.setattr(
-        pr,
-        "load_policy",
-        lambda conn: {
-            "ceo": {"enabled": True, "kinds": ["daily"]},
-            "cfo": {"enabled": False, "kinds": ["daily"]},
-            "hq_head": {"enabled": True, "kinds": ["weekly"]},
-        },
-    )
-    monkeypatch.setattr(rep, "load_policy", lambda conn: _policy())
-    now = datetime(2026, 12, 10, 17, 0, tzinfo=KST)
-    calls = []
-
-    def finalize(conn, root, day, *, org_daily, perspective_keys):
-        calls.append((day, org_daily, list(perspective_keys)))
-        return {"state": "done"}
-
-    kinds, views = rep.prepare_daily(SimpleNamespace(), "/a", now, ["daily"], finalize=finalize)
-    # 목요일 — 본부장 주간은 놓친 주간 보고 보충 회차라 관점 종류에 같이 든다(2026-12-16)
-    assert (kinds, views) == (["daily"], ["daily", "weekly"])
-    assert calls == [(TODAY, True, ["ceo"])]  # 일일이 켜진 관점만 확정 대상
-
-    kinds, views = rep.prepare_daily(
-        SimpleNamespace(), "/a", now, ["daily"], finalize=lambda *a, **k: {"state": "busy"}
-    )
-    assert (kinds, views) == ([], ["weekly"])  # 확정 전 digest 로 일일 보고를 만들지 않는다
-
-    # 확정이 실패했고 다시 할 기회가 남았으면 일일을 미룬다 — 기회가 끝났으면 있는 것으로 보낸다
-    retry = rep.prepare_daily(
-        SimpleNamespace(), "/a", now, ["daily"],
-        finalize=lambda *a, **k: {"state": "failed", "retry": True},
-    )
-    assert retry == ([], ["weekly"])
-    spent = rep.prepare_daily(
-        SimpleNamespace(), "/a", now, ["daily"],
-        finalize=lambda *a, **k: {"state": "failed", "retry": False},
-    )
-    assert spent == (["daily"], ["daily", "weekly"])
-
-
-def test_weekly_alone_never_finalizes_today(monkeypatch):
-    from tybot import perspective_report as pr
-
-    monkeypatch.setattr(pr, "load_policy", lambda conn: {})
-    called = []
-    kinds, views = rep.prepare_daily(
-        SimpleNamespace(),
-        "/a",
-        datetime(2026, 12, 14, 7, 30, tzinfo=KST),
-        ["weekly"],
-        finalize=lambda *a, **k: called.append(1) or {"state": "done"},
-    )
-    assert kinds == ["weekly"] and views == [] and called == []
 
 
 def test_report_channels_are_only_the_target_orgs(monkeypatch):

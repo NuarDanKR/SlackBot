@@ -26,9 +26,22 @@ CREATE TABLE IF NOT EXISTS report_policy (
         (kind = 'daily' AND weekday IS NULL) OR (kind = 'weekly' AND weekday IS NOT NULL)
     )
 );
-INSERT INTO report_policy (kind, enabled, local_time, weekday)
-VALUES ('daily', false, '17:00', NULL), ('weekly', false, '07:30', 1)
+-- 2026-12-16 오너 결정: 월 07:30 = 주간(직전 완료 주), 화~금 07:30 = 일간(전날 하루분). 토·일 없음.
+-- 일일 요일은 `weekdays`(ISO, 1=월). 주간은 `weekday` 하나. 새 설치의 기본값만 바꾸고 이미 있는
+-- 행의 운영자 값(시각·켜짐)은 덮지 않는다 — 바꾸는 것은 콘솔에서 사유와 함께.
+ALTER TABLE report_policy ADD COLUMN IF NOT EXISTS weekdays smallint[];
+ALTER TABLE report_policy DROP CONSTRAINT IF EXISTS report_policy_weekdays;
+ALTER TABLE report_policy ADD CONSTRAINT report_policy_weekdays CHECK (
+    weekdays IS NULL
+    OR (kind = 'daily' AND cardinality(weekdays) >= 1
+        AND weekdays <@ ARRAY[1, 2, 3, 4, 5, 6, 7]::smallint[])
+);
+INSERT INTO report_policy (kind, enabled, local_time, weekday, weekdays)
+VALUES ('daily', false, '07:30', NULL, '{2,3,4,5}'), ('weekly', false, '07:30', 1, NULL)
 ON CONFLICT (kind) DO NOTHING;
+-- 열이 없던 시절의 일일 행: 요일 목록이 비어 있으면 오너 결정 기본값(화~금)을 채운다.
+-- 그 밖의 값(켜짐·시각)은 건드리지 않는다.
+UPDATE report_policy SET weekdays = '{2,3,4,5}' WHERE kind = 'daily' AND weekdays IS NULL;
 
 CREATE TABLE IF NOT EXISTS org_report (
     id               text PRIMARY KEY,

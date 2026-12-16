@@ -44,6 +44,8 @@ class PolicyBody(BaseModel):
     enabled: bool
     localTime: time
     weekday: int | None = Field(default=None, ge=1, le=7)
+    #: 일일 보고 요일(ISO, 1=월). 없으면 지금 값 유지(행에 없으면 기본 화~금).
+    weekdays: list[int] | None = Field(default=None, min_length=1, max_length=7)
     reason: str = Field(min_length=1, max_length=500)
 
 
@@ -98,15 +100,18 @@ def build_router(
     @router.get("/api/org-reports/policy")
     def get_policy(user: ConsoleUser = user_dependency) -> dict:
         _full_admin(user)
-        with open_db() as conn, conn.cursor() as cur:
+        from .. import org_report
+
+        with open_db() as conn:
             try:
-                cur.execute(
-                    "SELECT kind, enabled, local_time, weekday, updated_by, reason, updated_at"
-                    " FROM report_policy ORDER BY kind"
-                )
-                rows = cur.fetchall()
+                # 일일 요일(weekdays)은 2026-12-16 에 더한 열이다. 스키마 적용 전이면 기본 화~금.
+                rows = org_report.load_policy(conn)
+                with conn.cursor() as cur:
+                    cur.execute("SELECT kind, updated_by, reason FROM report_policy")
+                    meta = {r["kind"]: r for r in cur.fetchall()}
             except Exception as exc:  # noqa: BLE001 - 스키마 미적용도 화면은 뜬다
                 return {"policies": [], "error": type(exc).__name__}
+        rows = [{**rows[k], **meta.get(k, {})} for k in sorted(rows)]
         return {
             "error": "",
             "policies": [
@@ -115,9 +120,12 @@ def build_router(
                     "enabled": bool(r["enabled"]),
                     "localTime": r["local_time"].strftime("%H:%M"),
                     "weekday": r["weekday"],
-                    "updatedBy": r["updated_by"],
-                    "reason": r["reason"],
-                    "updatedAt": _iso(r["updated_at"]),
+                    "weekdays": (
+                        list(org_report.daily_weekdays(r)) if r["kind"] == "daily" else None
+                    ),
+                    "updatedBy": r.get("updated_by", ""),
+                    "reason": r.get("reason", ""),
+                    "updatedAt": _iso(r.get("updated_at")),
                 }
                 for r in rows
             ],
@@ -134,11 +142,19 @@ def build_router(
         if kind == "weekly" and body.weekday is None:
             raise HTTPException(status_code=422, detail="주간 보고는 요일이 필요합니다.")
         weekday = body.weekday if kind == "weekly" else None
+        weekdays = None
+        if kind == "daily" and body.weekdays is not None:
+            weekdays = sorted(set(body.weekdays))
+            if not all(1 <= d <= 7 for d in weekdays):
+                raise HTTPException(status_code=422, detail="요일은 1(월)~7(일)입니다.")
         with open_db() as conn, conn.cursor() as cur:
+            # 일일 요일은 보낸 때만 바꾼다(없으면 지금 값). 주간 행은 요일 목록을 갖지 않는다.
             cur.execute(
                 "UPDATE report_policy SET enabled = %s, local_time = %s, weekday = %s,"
+                " weekdays = CASE WHEN kind = 'daily' THEN COALESCE(%s::smallint[], weekdays)"
+                " ELSE NULL END,"
                 " updated_by = %s, reason = %s, updated_at = now() WHERE kind = %s",
-                (body.enabled, body.localTime, weekday, user.email, body.reason, kind),
+                (body.enabled, body.localTime, weekday, weekdays, user.email, body.reason, kind),
             )
             if cur.rowcount != 1:
                 # 정책 행이 없다(스키마 일부만 적용). 바꾼 것이 없는데 성공·감사로 남기면
@@ -161,6 +177,7 @@ def build_router(
                     "enabled": body.enabled,
                     "localTime": body.localTime.strftime("%H:%M"),
                     "weekday": weekday,
+                    "weekdays": weekdays,
                     "reason": body.reason[:500],
                 },
             )
@@ -171,6 +188,7 @@ def build_router(
             "enabled": body.enabled,
             "localTime": body.localTime.strftime("%H:%M"),
             "weekday": weekday,
+            "weekdays": weekdays,
         }
 
     @router.get("/api/org-reports")
@@ -285,21 +303,11 @@ def build_router(
                 found = org_report.targets(conn)
             except Exception as exc:  # noqa: BLE001
                 return {"orgs": 0, "recipients": 0, "error": type(exc).__name__}
-            # 본부장 관점 보고(B-110)가 켜져 있으면 그 본부는 **넘길 후보**다. 실제로 넘기는지는
-            # 받는 사람마다 VIPBot 이 보낼 수 있을 때만이다 — 「단계 현황」(/api/org-reports/funnel)
-            # 의 handover 가 그 판단을 보인다.
-            handed = org_report.view_owned_orgs(conn)
-        skipped = [t for t in found if t.org_code in handed]
-        found = [t for t in found if t.org_code not in handed]
+        # 조직장 보고는 VIPBot 관점 보고와 무관하게 늘 간다(2026-12-16 오너 결정 — 둘 다 받는다).
         return {
             "error": "",
-            "handedOver": {
-                "orgs": len(skipped),
-                "recipients": sum(len(t.recipients) for t in skipped),
-                "orgCodes": sorted(t.org_code for t in skipped),
-            },
             "orgs": len(found),
-            "recipients": sum(len(t.recipients) for t in found),
+            "recipients": sum(len(org_report.one_per_person(t.recipients)) for t in found),
             "byKind": {
                 kind: sum(1 for t in found if t.kind == kind) for kind in org_report.TARGET_KINDS
             },

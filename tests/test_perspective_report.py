@@ -469,7 +469,7 @@ def test_console_registers_the_routes():
     assert "perspective_report_routes.build_router(" in src
 
 
-# --- 본부장은 한 통 · 자기 본부 하위만 (2026-12-10 오너 결정) ---------------------------
+# --- 조직장 보고는 늘 간다 · 자기 본부 하위만 (2026-12-16 오너 결정 — 「본부장은 한 통」 폐기) -----
 
 
 def _org_report_conn(hq_on: bool):
@@ -486,44 +486,14 @@ def _org_report_conn(hq_on: bool):
     )
 
 
-@pytest.mark.parametrize(
-    "hq_on, vip, expected",
-    [
-        (True, "ready", ["ABB110"]),  # VIPBot 이 보낼 수 있다 → 본부장은 VIPBot 한 통
-        (True, "unknown", ["ABB110", "ABB300"]),  # VIPBot 연결을 모른다 → 조직장 보고가 맡는다
-        (False, "ready", ["ABB110", "ABB300"]),
-    ],
-)
-def test_org_report_skips_hqs_whose_head_gets_the_view(stub_assembly, monkeypatch, hq_on, vip, expected):
-    monkeypatch.setattr(
-        bot_access, "decide_for_emp", lambda conn, **kw: bot_access.Decision(True, "allowed")
-    )
-    monkeypatch.setattr(
-        bot_access, "source_channels", lambda conn, **kw: frozenset({("mgmt", "C340")})
-    )
-    monkeypatch.setattr(rep, "current_blocks", lambda conn, kind, blocks: blocks)
+@pytest.mark.parametrize("hq_on", [True, False])
+def test_org_report_plans_every_hq_whether_or_not_the_hq_view_is_on(stub_assembly, hq_on):
+    """VIPBot 관점(본부장·조직장)과 무관하게 조직장 보고(TYBot)는 본부에도 간다 — 둘 다 받는다."""
     conn = _org_report_conn(hq_on)
-    conn.answers["SELECT code, name FROM org_unit"] = [{"code": "ABB300", "name": "토목본부"}]
-    # 본부장 질의(_HEAD_SQL)가 대상 질의보다 먼저 맞도록 앞에 둔다
-    conn.answers = {
-        "WHERE o.code = %s": [{"emp_no": "H1", "workspace": "exec", "slack_user": "X1"}],
-        **conn.answers,
-    }
-    rep.plan(conn, "/a", "weekly", WEEK, active=[],
-             vip_workspaces=["exec"] if vip == "ready" else None)
-    codes = [p[1] for s, p in conn.log if s.startswith("INSERT INTO org_report (")]
-    assert sorted(codes) == expected
-
-
-def test_org_report_still_runs_when_the_view_schema_is_missing(stub_assembly, monkeypatch):
-    def broken(conn):
-        raise RuntimeError("relation perspective_policy does not exist")
-
-    monkeypatch.setattr(pr, "load_policy", broken)
-    conn = _org_report_conn(True)
     rep.plan(conn, "/a", "weekly", WEEK, active=[])
     codes = [p[1] for s, p in conn.log if s.startswith("INSERT INTO org_report (")]
-    assert "ABB300" in codes
+    assert sorted(codes) == ["ABB110", "ABB300"]
+    assert not any("FROM perspective_policy" in s for s, _ in conn.log)  # 관점 정책을 보지도 않는다
 
 
 def test_an_hq_view_holds_only_its_own_subtree(monkeypatch):
@@ -554,7 +524,7 @@ def test_an_hq_view_holds_only_its_own_subtree(monkeypatch):
 
 @pytest.mark.parametrize("hq_on", [True, False])
 def test_org_report_target_count_matches_what_the_plan_sends(hq_on):
-    """조직장 보고 켜기 확인 창의 「조직 N곳」 이 실제 계획과 같아야 한다."""
+    """조직장 보고 켜기 확인 창의 「조직 N곳」 이 실제 계획과 같아야 한다(본부 포함, 관점 무관)."""
     from tybot.console import org_report_routes
     from tybot.console.app import _require_admin
 
@@ -565,7 +535,16 @@ def test_org_report_target_count_matches_what_the_plan_sends(hq_on):
     )
     get = next(r.endpoint for r in router.routes if r.path == "/api/org-reports/targets")
     got = get(user=_user())
-    if hq_on:
-        assert got["orgs"] == 1 and got["handedOver"] == {"orgs": 1, "recipients": 1, "orgCodes": ["ABB300"]}
-    else:
-        assert got["orgs"] == 2 and got["handedOver"]["orgs"] == 0
+    assert got["orgs"] == 2 and got["recipients"] == 2 and "handedOver" not in got
+
+
+def test_org_head_view_is_registered_off_by_default_and_not_designated():
+    view = pr.PERSPECTIVES["org_head"]
+    assert view.dynamic and view.per_org and not view.designated and view.orgs == ()
+    assert pr.parse_view("view:org_head:ABB110") == ("org_head", "ABB110")
+    from tybot import perspective_summary as ps
+
+    assert "org_head" in ps.FOCUS and ps.READER["org_head"] == "조직장"
+    sql = (ROOT / "deploy/sql/perspective_report_schema.sql").read_text(encoding="utf-8")
+    assert "CHECK (perspective IN ('ceo', 'cfo', 'hq_head', 'org_head'))" in sql
+    assert "perspective_summary_perspective_check" in sql

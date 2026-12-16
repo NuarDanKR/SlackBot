@@ -5,7 +5,7 @@
 부른다.
 
 ```text
-타이머 → 정책 → 받는 사람 → 조직 채널 → digest → (본부장 인계) → 전달 큐 → Slack DM
+타이머 → 정책 → 받는 사람 → 조직 채널 → digest → 전달 큐 → Slack DM
 ```
 
 지키는 선:
@@ -14,7 +14,7 @@
 - 결과는 **수량과 고정 사유 코드뿐**이다. 사람 이름·사번·Slack ID·보고 본문을 싣지 않는다
   (조직 코드는 조직 단위 사유를 가리키는 데만 쓴다)
 - 계획과 **같은 함수**로 센다(`org_report.targets`·`org_channels`·`due_kinds`,
-  `perspective_report.units`·`hq_handover`). 따로 세면 화면과 실제가 갈린다
+  `perspective_report.units`). 따로 세면 화면과 실제가 갈린다
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ REASONS: dict[str, str] = {
     "timer_unknown": "타이머 상태를 읽지 못함",
     "policy_off": "정책 꺼짐",
     "kind_off": "관점 정책에서 이 종류(일일·주간)가 꺼짐",
-    "not_due": "오늘 정한 시각 전(또는 주간 요일 전)",
+    "not_due": "정한 시각 전 또는 보고 요일 아님(일일 기본 화~금·주간 월)",
     "catchup": "놓친 주간 보고 보충 회차(정한 요일이 지난 같은 주)",
     "catchup_blocked": "정한 시각 뒤에 켠 정책 — 이번 주는 보충하지 않음",
     "no_manager": "조직에 '공통'(조직장) 재직자 없음",
@@ -50,23 +50,13 @@ REASONS: dict[str, str] = {
     "no_recipient": "받는 사람 없음(CEO·CFO 지정 없음 또는 VIPBot 워크스페이스 매핑 없음)",
     "no_channel": "조직 채널 없음(채널명 규칙·수집 대상 확인)",
     "digest_missing": "그 기간 digest 없음",
-    "digest_not_finalized": "당일 digest 확정 기록 없음",
-    "digest_failed": "당일 digest 확정 실패",
-    "digest_pending": "주간 digest 아직 안 끝남(밤 실행 전·실행 중) — 보고 보류",
-    "digest_incomplete": "주간 digest 미완(예산 이월·실패) — 하루 유예 동안 보고 보류",
+    "digest_pending": "전날·지난주 digest 아직 안 끝남(밤 실행 전·실행 중) — 보고 보류",
+    "digest_incomplete": "digest 미완(예산 이월·실패) — 유예(일일 3시간·주간 1일) 동안 보고 보류",
     "digest_partial": "유예가 지나 있는 digest 로 보냄(일부 채널이 빠질 수 있음)",
     "vip_no_client": "VIPBot 이 연결된 워크스페이스 없음",
-    "vip_unverified": "VIPBot 연결 목록을 확인하지 못함 — 본부장은 조직장 보고로 감",
-    "vip_kind_off": "본부장 관점에서 이 종류가 꺼짐 — 조직장 보고로 감",
-    "vip_org_inactive": "본부 조직이 비활성",
-    "vip_no_recipient": "VIPBot 워크스페이스에 본부장 Slack 매핑 없음 — 조직장 보고로 감",
+    "vip_org_inactive": "묶을 조직이 비활성·없음",
     "vip_no_grant": "VIPBot 사용 권한 없음·만료·퇴직",
     "vip_no_source": "VIP 근거 채널에 실을 블록 없음",
-    "vip_failed": "VIPBot 발송 실패 — 조직장 보고로 대체",
-    "vip_empty": "VIPBot 발송 때 볼 블록 0 — 조직장 보고로 대체",
-    "vip_ready": "본부장 — VIPBot 관점 보고로 넘김",
-    "vip_sent": "본부장 — VIPBot 관점 보고를 받음",
-    "vip_pending": "본부장 — VIPBot 관점 보고 발송 대기",
     "queued": "발송 대기(다음 회차·재시도)",
     "empty": "받는 사람이 볼 수 있는 채널 블록 없음(empty)",
     "slack_failed": "Slack 발송 실패(영구)",
@@ -168,11 +158,6 @@ _DELIVERIES_SQL = """SELECT r.org_code, d.channel, d.status, d.error_code, count
  WHERE r.kind = %s AND r.period_start = %s
  GROUP BY r.org_code, d.channel, d.status, d.error_code"""
 
-_REPORT_DAY_SQL = """SELECT state FROM digest_run
- WHERE kind = 'report_day' AND since_day = %s AND until_day = %s
- ORDER BY id DESC LIMIT 1"""
-
-
 def _digested(conn, kind: str, start: date) -> set[tuple[str, str]]:
     with conn.cursor() as cur:
         cur.execute(_DIGESTED[kind], (start,))
@@ -207,9 +192,9 @@ def _delivery_reasons(got: dict, reasons: dict) -> None:
     _count(reasons, "superseded", got["errors"].get("superseded", 0))
 
 
-def _first_blocking(reasons: dict, ignore=()) -> str:
+def _first_blocking(reasons: dict) -> str:
     for code in reasons:
-        if code in BLOCKING and code not in ignore:
+        if code in BLOCKING:
             return code
     return ""
 
@@ -229,17 +214,10 @@ def _schedule(policy_row: dict | None, kind: str, now: datetime, enabled: bool) 
 
 
 def _digest_reasons(conn, kind: str, start: date, now: datetime, policy: dict) -> list[str]:
-    if kind == "weekly":
-        state = rep.weekly_digest_state(
-            conn, start, now, rep.weekly_slot(policy.get("weekly"), now)
-        )
-        return [state] if state in rep.WEEKLY_HOLD or state == "digest_partial" else []
-    with conn.cursor() as cur:
-        cur.execute(_REPORT_DAY_SQL, (start, start))
-        row = cur.fetchone()
-    if row is None:
-        return ["digest_not_finalized"]
-    return ["digest_failed"] if str(row["state"]) == "failed" else []
+    """전날(일일)·끝난 주(주간) digest 가 밤 실행으로 준비됐나 — 계획과 같은 `digest_state`."""
+    slot = rep.report_slot(kind, policy.get(kind), now)
+    state = rep.digest_state(conn, kind, start, now, slot)
+    return [state] if state in rep.DIGEST_HOLD or state == "digest_partial" else []
 
 
 def tybot_pipeline(conn, root, kind: str, now: datetime, *, policy, ctx: dict) -> dict:
@@ -297,19 +275,6 @@ def tybot_pipeline(conn, root, kind: str, now: datetime, *, policy, ctx: dict) -
     stages["channels"] = {"orgChannels": len(ctx["channels"]), "targetsWithChannels": with_channels}
     stages["digest"] = {"digestedChannels": len(digested), "targetsWithDigest": with_digest}
 
-    from . import perspective_report as pr
-
-    handover = pr.hq_handover(
-        conn, kind, start, vip_workspaces=ctx["vip_workspaces"], channels=ctx["channels"], now=now
-    )
-    hand: dict[str, int] = {}
-    for org, decision in handover.items():
-        for rec in people.get(org, ()):
-            _count(hand, decision.code(rec.emp_no))
-    for code, n in hand.items():
-        _count(reasons, code, n)
-    stages["handover"] = dict(sorted(hand.items()))
-
     got = _deliveries(conn, kind, start, "slack", view=False)
     _delivery_reasons(got, reasons)
     stages["deliveries"] = got
@@ -319,8 +284,7 @@ def tybot_pipeline(conn, root, kind: str, now: datetime, *, policy, ctx: dict) -
         "periodStart": start.isoformat(),
         "stages": stages,
         "reasons": reasons,
-        # 본부장 인계 사유(vip_*)는 조직장 보고를 막지 않는다 — 넘기지 못하면 조직장 보고가 간다
-        "blocked": _first_blocking(reasons, ignore=hand),
+        "blocked": _first_blocking(reasons),
     }
 
 

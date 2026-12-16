@@ -22,6 +22,15 @@ CREATE TABLE IF NOT EXISTS perspective_policy (
 INSERT INTO perspective_policy (perspective) VALUES ('ceo'), ('cfo'), ('hq_head')
 ON CONFLICT (perspective) DO NOTHING;
 
+-- 2026-12-16 오너 결정: 조직장 관점(org_head) — VIPBot 권한이 있는 '공통' 조직장에게 자기 조직
+-- (하위 포함) 범위 조직별 요약. 조직장 보고(TYBot, 채널별)와 **둘 다** 받는다. 기본은 꺼짐.
+ALTER TABLE perspective_policy DROP CONSTRAINT IF EXISTS perspective_policy_perspective_check;
+ALTER TABLE perspective_policy ADD CONSTRAINT perspective_policy_perspective_check
+    CHECK (perspective IN ('ceo', 'cfo', 'hq_head', 'org_head'));
+INSERT INTO perspective_policy (perspective, kinds)
+VALUES ('org_head', ARRAY['daily', 'weekly']::text[])
+ON CONFLICT (perspective) DO NOTHING;
+
 -- CEO·CFO 는 사번으로 지정한다(직위 문자열로 추정하지 않는다). 본부장은 '공통' 규칙이라 행이 없다.
 CREATE TABLE IF NOT EXISTS perspective_recipient (
     perspective  text NOT NULL CHECK (perspective IN ('ceo', 'cfo')),
@@ -52,6 +61,10 @@ CREATE TABLE IF NOT EXISTS perspective_summary (
     dropped          integer NOT NULL DEFAULT 0,      -- 가드가 버린 문장 수
     created_at       timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE perspective_summary DROP CONSTRAINT IF EXISTS perspective_summary_perspective_check;
+ALTER TABLE perspective_summary ADD CONSTRAINT perspective_summary_perspective_check
+    CHECK (perspective IN ('ceo', 'cfo', 'hq_head', 'org_head'));
 
 COMMENT ON TABLE perspective_summary IS
     'B-110 관점 머리 요약. derived — 근거로 재사용 금지, 아카이브로 거두지 않는다(원칙 1 조건 5).';

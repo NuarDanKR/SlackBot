@@ -184,16 +184,15 @@ def org_channels(conn, root, active: list[tuple[str, str]]) -> list[OrgChannel]:
 
 
 def period_of(kind: str, today: date) -> date:
-    """보고 기간 시작일. 일일 = **오늘**, 주간 = 끝난 최근 주의 월요일.
+    """보고 기간 시작일. 일일 = **전날**, 주간 = 끝난 최근 주의 월요일.
 
-    일일(17시)은 그날 00:00 ~ 보고 실행 시각을 다룬다(2026-12-10, P1-1). 그날 digest 는 보고
-    직전에 `report_day_digest.finalize_for_report` 가 확정한다 — 밤 배치는 끝나지 않은 오늘을
-    만들지 않는다. 17시 이후 원문은 다음 날 밤 정규 digest 가 그날을 다시 만들 때 들어가고
-    (당일 판은 stale), 이 보고는 다시 보내지 않는다(`report_day_digest` 머리말의 정책).
-    주간(월 07:30)은 직전에 끝난 주 그대로다.
+    2026-12-16 오너 결정: 월 07:30 = 주간(직전 완료 주), 화~금 07:30 = 일간(전날 하루분, KST).
+    전날 digest 는 밤 04:10 정규 digest(`tybot-channel-digest`)가 만든다 — 보고가 따로 확정하지
+    않는다(옛 17시 당일 확정 `report_day_digest` 는 보고 경로에서 쓰지 않는다). 금요일 하루분은
+    월요일 주간이 덮는다.
     """
     if kind == "daily":
-        return today
+        return today - timedelta(days=1)
     from .channel_week_digest import last_complete_week
 
     return last_complete_week(today)
@@ -337,9 +336,6 @@ class PlanStats:
     reports: int = 0
     deliveries: int = 0
     empty_orgs: int = 0
-    #: 본부장 관점 보고(VIPBot)로 넘긴 받는 사람 수와, 넘기지 못해 조직장 보고로 보낸 사유별 수.
-    handed_over: int = 0
-    fallback: dict = field(default_factory=dict)
     #: 받는 사람이 없어 만들지 않은 단위(관점 보고).
     no_recipient: int = 0
     #: 큐에 넣지 않은 받는 사람의 사유별 수(예: 조직장 보고가 이미 간 본부장).
@@ -352,33 +348,11 @@ class PlanStats:
             "deliveries": self.deliveries,
             "emptyOrgs": self.empty_orgs,
         }
-        if self.handed_over or self.fallback:
-            out["handedOver"] = self.handed_over
-            out["fallback"] = dict(sorted(self.fallback.items()))
         if self.no_recipient:
             out["noRecipient"] = self.no_recipient
         if self.skipped:
             out["skipped"] = dict(sorted(self.skipped.items()))
         return out
-
-
-def view_owned_orgs(conn, kind: str | None = None) -> frozenset[str]:
-    """본부장 관점 보고(B-110)가 켜진 본부들 — **넘길 후보**다. `kind` 를 주면 그 종류가 켜진 것만.
-
-    실제로 넘기는지는 받는 사람마다 `perspective_report.hq_handover` 가 정한다(VIPBot 이 그
-    사람에게 보고를 만들고 보낼 수 있을 때만). 관점 정책을 읽지 못하면(스키마 미적용) 빈 집합.
-    """
-    from . import perspective_report as pr
-
-    try:
-        policy = pr.load_policy(conn)
-    except Exception:  # noqa: BLE001
-        conn.rollback()
-        return frozenset()
-    hq = policy.get("hq_head") or {}
-    if not hq.get("enabled") or (kind is not None and kind not in hq.get("kinds", [])):
-        return frozenset()
-    return frozenset(pr.PERSPECTIVES["hq_head"].orgs)
 
 
 def plan(
@@ -388,53 +362,34 @@ def plan(
     start: date,
     *,
     active=None,
-    vip_workspaces: list[str] | None = None,
-    now: datetime | None = None,
     workspaces: list[str] | None = None,
 ) -> PlanStats:
     """조직마다 보고를 만들고(없으면) 받는 사람마다 전달을 큐에 넣는다. 멱등이다.
 
     이미 그 기간 보고를 받은 사람에게는 다시 넣지 않는다(`queue_delivery`).
 
-    본부장(B-110): VIPBot 본부장 관점 보고가 그 사람에게 **실제로 만들어지고 보내질 수 있을
-    때만** 조직장 보고를 건너뛴다(`perspective_report.hq_handover`). VIPBot 쪽이 못 하면(정책·
-    종류 꺼짐, VIPBot 연결·매핑·권한·근거 블록 없음, 보냈는데 실패) 조직장 보고가 간다.
-    `vip_workspaces` 를 모르면(None) VIPBot 이 보낼 수 있는지 확인할 수 없으므로 넘기지 않는다
-    — VIPBot 계획은 조직장 보고가 이미 큐에 있거나 간 사람에게는 넣지 않는다(두 통 방지).
+    조직장 보고는 VIPBot 관점 보고와 **무관하게 늘** 보낸다(2026-12-16 오너 결정 — VIPBot 권한이
+    있는 조직장은 VIPBot 조직별 요약도 받아 둘 다 받는다). 12-10 「본부장은 한 통」은 폐기했다.
+    중복 방지는 같은 전달 경로(slack)·같은 받는 사람·같은 기간 단위다.
 
     `workspaces`(TYBot 이 연결된 워크스페이스)를 주면 받는 사람마다 그 안의 Slack 매핑 하나로
     보낸다. 여러 워크스페이스에 매핑된 사람은 워크스페이스 이름순 첫 매핑으로 큐에 들어가는데,
     그곳에 TYBot 이 없으면 `no_client` 로 영구 실패했다(2026-12-16 결함).
     """
     from . import channel_digest_batch as batch
-    from . import perspective_report as pr
 
     if kind not in KINDS:
         raise ValueError(kind)
     stats = PlanStats()
     active = batch.active_channels(conn) if active is None else active
     channels = org_channels(conn, root, active)
-    handover = pr.hq_handover(
-        conn, kind, start, vip_workspaces=vip_workspaces, channels=channels, now=now
-    )
     for target in targets(conn):
         recipients = one_per_person(target.recipients, workspaces)
         missing = len({r.emp_no for r in target.recipients}) - len(recipients)
         if missing:
             stats.skipped["no_tybot_workspace"] = stats.skipped.get("no_tybot_workspace", 0) + missing
-        decision = handover.get(target.org_code)
-        if decision is not None:
-            keep = []
-            for rec in recipients:
-                code = decision.code(rec.emp_no)
-                if code in pr.HANDOVER_SKIP:
-                    stats.handed_over += 1
-                    continue  # 본부장은 VIPBot 관점 보고 한 통만(B-110, 2026-12-10 오너 결정)
-                stats.fallback[code] = stats.fallback.get(code, 0) + 1
-                keep.append(rec)
-            recipients = keep
-            if not recipients:
-                continue
+        if not recipients:
+            continue
         stats.orgs += 1
         scope = org_scope(conn, target.org_code)
         mine = [c for c in channels if c.org_code in scope]
@@ -529,8 +484,8 @@ def render_block(block: dict) -> str:
 def report_head(title: str, kind: str, start: date) -> str:
     title = slack_escape(title)
     if kind == "daily":
-        # 당일 보고 — 보고 시각 이후 대화는 다음 날 밤 정리에 들어가고, 이 보고는 다시 안 간다.
-        return f"📋 {title} 일일 보고 · {start.isoformat()} (당일, 보고 시각까지)"
+        # 전날 하루분(밤 정규 digest 가 만든 판) — 2026-12-16 오너 결정.
+        return f"📋 {title} 일일 보고 · {start.isoformat()} (전날)"
     return f"📋 {title} 주간 보고 · {start.isoformat()} 주"
 
 
@@ -678,10 +633,32 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
 # ---------------------------------------------------------------------------
 
 
+#: 일일 보고 요일 기본값(ISO, 1=월) — 화~금(2026-12-16 오너 결정). 월요일은 주간이 덮는다.
+DAILY_WEEKDAYS = (2, 3, 4, 5)
+
+
 def load_policy(conn) -> dict[str, dict]:
+    """보고 정책. `weekdays` 열이 아직 없으면(스키마 적용 전 회차) 일일 기본 요일로 읽는다."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT kind, enabled, local_time, weekday, weekdays, updated_at FROM report_policy"
+            )
+            return {r["kind"]: dict(r) for r in cur.fetchall()}
+    except Exception:  # noqa: BLE001 - 열 추가 전: 옛 열만 읽는다
+        conn.rollback()
     with conn.cursor() as cur:
         cur.execute("SELECT kind, enabled, local_time, weekday, updated_at FROM report_policy")
-        return {r["kind"]: dict(r) for r in cur.fetchall()}
+        return {r["kind"]: {**dict(r), "weekdays": None} for r in cur.fetchall()}
+
+
+def daily_weekdays(p: dict | None) -> tuple[int, ...]:
+    got = (p or {}).get("weekdays")
+    try:
+        days = tuple(sorted({int(d) for d in got or () if 1 <= int(d) <= 7}))
+    except (TypeError, ValueError):
+        days = ()
+    return days or DAILY_WEEKDAYS
 
 
 def weekly_slot(p: dict | None, now: datetime) -> datetime | None:
@@ -697,6 +674,20 @@ def weekly_slot(p: dict | None, now: datetime) -> datetime | None:
     local = now.astimezone(KST)
     day = local.date() - timedelta(days=local.isoweekday() - weekday)
     return datetime.combine(day, p["local_time"], tzinfo=KST)
+
+
+def daily_slot(p: dict | None, now: datetime) -> datetime | None:
+    """오늘의 일일 보고 시각(KST). 오늘이 일일 요일(기본 화~금)이 아니면 None."""
+    if not p or p.get("local_time") is None:
+        return None
+    local = now.astimezone(KST)
+    if local.isoweekday() not in daily_weekdays(p):
+        return None
+    return datetime.combine(local.date(), p["local_time"], tzinfo=KST)
+
+
+def report_slot(kind: str, p: dict | None, now: datetime) -> datetime | None:
+    return weekly_slot(p, now) if kind == "weekly" else daily_slot(p, now)
 
 
 def is_catchup(p: dict | None, now: datetime) -> bool:
@@ -719,11 +710,12 @@ def enabled_before(updated_at, slot: datetime | None) -> bool:
 
 
 def due_kinds(policy: dict[str, dict], now: datetime) -> list[str]:
-    """지금 만들 보고 종류. 그날 정한 시각이 지났으면 대상이다.
+    """지금 만들 보고 종류(2026-12-16 오너 결정: 월 07:30 주간, 화~금 07:30 일간).
 
-    주간은 정한 요일·시각부터 **그 주 일요일까지** 대상이다(놓친 주간 보고 보충, 2026-12-16).
-    기간은 언제나 끝난 최근 주 하나(`period_of`)라 보충은 직전 주를 넘지 않는다. 정한 요일이
-    지난 뒤의 보충 회차는 그 시각 전부터 정책이 켜져 있었을 때만이다(`enabled_before`).
+    - 일일: 오늘이 일일 요일(`weekdays`, 기본 화~금)이고 정한 시각이 지났으면 그날 자정까지 대상.
+      기간은 전날이라 놓친 회차(예: 화 07:30 실패)는 **그날 안에만** 보충되고 다음 날로 넘지 않는다
+    - 주간: 정한 요일·시각부터 그 주 일요일까지 대상(놓친 주간 보고 보충). 기간은 끝난 최근 주
+      하나(`period_of`). 정한 요일이 지난 뒤의 보충 회차는 그 시각 전부터 켜져 있었을 때만
     시각이 지난 뒤 몇 번을 돌아도 괜찮다 — 받는 사람·기간마다 한 통(`queue_delivery`).
     """
     local = now.astimezone(KST)
@@ -732,122 +724,97 @@ def due_kinds(policy: dict[str, dict], now: datetime) -> list[str]:
         p = policy.get(kind)
         if not p or not p.get("enabled"):
             continue
-        if kind == "weekly":
-            slot = weekly_slot(p, now)
-            if slot is None or local < slot:
-                continue
-            if is_catchup(p, now) and not enabled_before(p.get("updated_at"), slot):
-                continue
-            out.append(kind)
+        slot = report_slot(kind, p, now)
+        if slot is None or local < slot:
             continue
-        if local.time() >= p["local_time"]:
-            out.append(kind)
+        if kind == "weekly" and is_catchup(p, now) and not enabled_before(p.get("updated_at"), slot):
+            continue
+        out.append(kind)
     return out
 
 
-#: 주간 보고를 미루는 digest 상태. 나머지(ready·digest_partial·digest_missing·unknown)는 보낸다.
-WEEKLY_HOLD = frozenset({"digest_pending", "digest_incomplete"})
+#: 보고를 미루는 digest 상태. 나머지(ready·digest_partial·digest_missing·unknown)는 보낸다.
+DIGEST_HOLD = frozenset({"digest_pending", "digest_incomplete"})
+WEEKLY_HOLD = DIGEST_HOLD
 #: 정한 시각에서 이만큼 지나도 밤 digest 가 끝나지 않으면 있는 digest 로 보낸다(미완 표시).
-WEEKLY_GRACE = timedelta(days=1)
+#: 일일은 그날 안에 보내야 하므로 짧게, 주간은 하루.
+DIGEST_GRACE = {"daily": timedelta(hours=3), "weekly": timedelta(days=1)}
+WEEKLY_GRACE = DIGEST_GRACE["weekly"]
 
 _NIGHTLY_SINCE = """SELECT state FROM digest_run
  WHERE kind = 'nightly' AND started_at >= %s
  ORDER BY id DESC"""
 
 
-def weekly_digest_state(conn, start: date, now: datetime, slot: datetime | None) -> str:
-    """주간 보고 기간(start 주)의 digest 가 준비됐나.
+def digest_state(conn, kind: str, start: date, now: datetime, slot: datetime | None) -> str:
+    """보고 기간(start 일·주)의 digest 가 준비됐나.
 
-    주간 digest 는 밤 digest 실행(`tybot-channel-digest`, 04:10)이 끝난 주에 대해 만든다.
-    그 주가 끝난 뒤(다음 월요일 00:00 KST 이후) 시작한 밤 실행 중 `done` 이 하나라도 있으면 준비됐다.
-    없으면 정한 시각 + `WEEKLY_GRACE` 까지 미룬다 — 일부 채널만 만든 digest 로 보내면 같은 기간을
-    다시 보내지 않으므로 나머지가 영영 빠진다. 그 뒤에는 있는 것으로 보낸다(`digest_partial`).
+    일일(전날)·주간(끝난 주) digest 는 밤 digest 실행(`tybot-channel-digest`, 04:10)이 만든다.
+    기간이 끝난 뒤(다음 날·다음 월요일 00:00 KST 이후) 시작한 밤 실행 중 `done` 이 하나라도 있으면
+    준비됐다. 없으면 정한 시각 + `DIGEST_GRACE` 까지 미룬다 — 일부 채널만 만든 digest 로 보내면
+    같은 기간을 다시 보내지 않으므로 나머지가 영영 빠진다. 그 뒤에는 있는 것으로 보낸다.
     """
-    week_end = datetime.combine(start + timedelta(days=7), datetime.min.time(), tzinfo=KST)
+    length = timedelta(days=7 if kind == "weekly" else 1)
+    period_end = datetime.combine(start + length, datetime.min.time(), tzinfo=KST)
     try:
         with conn.cursor() as cur:
-            cur.execute(_NIGHTLY_SINCE, (week_end,))
+            cur.execute(_NIGHTLY_SINCE, (period_end,))
             states = [str(r["state"]) for r in cur.fetchall()]
-    except Exception:  # noqa: BLE001 - 원장을 못 읽으면 전처럼 있는 digest 로 보낸다
+    except Exception:  # noqa: BLE001 - 원장을 못 읽으면 있는 digest 로 보낸다
         conn.rollback()
         return "unknown"
     if "done" in states:
         return "ready"
-    if slot is not None and now >= slot + WEEKLY_GRACE:
+    if slot is not None and now >= slot + DIGEST_GRACE[kind]:
         return "digest_partial" if states else "digest_missing"
     if not states or states[0] == "running":
         return "digest_pending"
     return "digest_incomplete"
 
 
-def prepare_weekly(
-    conn, now: datetime, kinds: list[str], view_kinds: list[str], *, policy=None, forced=None
-) -> tuple[list[str], list[str], str]:
-    """주간 보고를 계획하기 전에 그 주 digest 가 준비됐는지 본다. 안 됐으면 두 쪽 모두 미룬다.
+def weekly_digest_state(conn, start: date, now: datetime, slot: datetime | None) -> str:
+    return digest_state(conn, "weekly", start, now, slot)
 
-    돌려주는 것: (조직장 보고 종류, 관점 보고 종류, 상태 코드). `--kind weekly` 로 직접 돌리면
+
+def prepare_periods(
+    conn, now: datetime, kinds: list[str], view_kinds: list[str], *, policy=None, forced=None
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """계획하기 전에 그 기간 digest 가 준비됐는지 본다. 안 됐으면 그 종류를 두 쪽 모두 미룬다.
+
+    돌려주는 것: (조직장 보고 종류, 관점 보고 종류, 종류별 상태 코드). `--kind` 로 직접 돌리면
     운영자가 정한 것이라 미루지 않는다.
     """
-    if "weekly" not in kinds and "weekly" not in view_kinds:
-        return list(kinds), list(view_kinds), ""
+    kinds, view_kinds, states = list(kinds), list(view_kinds), {}
+    wanted = [k for k in KINDS if k in kinds or k in view_kinds]
+    if not wanted:
+        return kinds, view_kinds, states
     if forced:
-        return list(kinds), list(view_kinds), "forced"
+        return kinds, view_kinds, {k: "forced" for k in wanted}
     policy = load_policy(conn) if policy is None else policy
-    start = period_of("weekly", now.astimezone(KST).date())
-    state = weekly_digest_state(conn, start, now, weekly_slot(policy.get("weekly"), now))
-    if state in WEEKLY_HOLD:
-        return (
-            [k for k in kinds if k != "weekly"],
-            [k for k in view_kinds if k != "weekly"],
-            state,
-        )
-    return list(kinds), list(view_kinds), state
+    for kind in wanted:
+        start = period_of(kind, now.astimezone(KST).date())
+        state = digest_state(conn, kind, start, now, report_slot(kind, policy.get(kind), now))
+        states[kind] = state
+        if state in DIGEST_HOLD:
+            kinds = [k for k in kinds if k != kind]
+            view_kinds = [k for k in view_kinds if k != kind]
+    return kinds, view_kinds, states
 
 
-def prepare_daily(
-    conn, root, now: datetime, kinds: list[str], *, forced: str | None = None, finalize=None
-) -> tuple[list[str], list[str]]:
-    """일일 보고를 계획하기 **전에** 당일 digest 를 확정한다(P1-1).
-
-    돌려주는 것: (조직장 보고 종류, 관점 보고 종류). 다른 digest 실행이 잠금을 쥐고 있어
-    확정하지 못하면(`busy`) 두 쪽 모두에서 일일을 뺀다 — 확정 전 digest 로 보고를 만들지
-    않고 다음 회차(5분 뒤)가 다시 본다. 확정은 하루 한 번이라 그 뒤 회차는 모델을 부르지 않는다.
-    """
+def view_kinds_due(conn, policy: dict, now: datetime, forced: str | None = None) -> list[str]:
+    """관점 보고(VIPBot) 종류. 시각·요일은 조직장 정책을 따르되 켜짐은 관점 정책이 정한다."""
     from . import perspective_report as pr
-    from . import report_day_digest as rdd
 
     try:
         view_policy = pr.load_policy(conn)
     except Exception:  # noqa: BLE001 - 관점 스키마 미적용이면 조직장 보고만
         conn.rollback()
-        view_policy = {}
-    enabled = {k: p for k, p in view_policy.items() if p.get("enabled")}
+        return []
+    if not any(p.get("enabled") for p in view_policy.values()):
+        return []
     if forced:
-        view_kinds = [forced] if enabled else []
-    elif enabled:
-        view_kinds = pr.due_kinds(load_policy(conn), view_policy, now)
-    else:
-        view_kinds = []
-    daily_views = (
-        sorted(k for k, p in enabled.items() if "daily" in p.get("kinds", []))
-        if "daily" in view_kinds
-        else []
-    )
-    org_daily = "daily" in kinds
-    if not (org_daily or daily_views):
-        return list(kinds), view_kinds
-    result = (finalize or rdd.finalize_for_report)(
-        conn, root, now.date(), org_daily=org_daily, perspective_keys=daily_views
-    )
-    logger.info("당일 digest 확정 %s", result)
-    # 확정이 실패했고 다시 할 기회가 남았으면 미룬다 — 일부 채널만 만든 digest 로 보내면
-    # 같은 날을 다시 보내지 않으므로 나머지가 그날 보고에서 영영 빠진다.
-    hold = result.get("state") == "busy" or (
-        result.get("state") == "failed" and result.get("retry")
-    )
-    if hold:
-        return [k for k in kinds if k != "daily"], [k for k in view_kinds if k != "daily"]
-    return list(kinds), view_kinds
+        return [forced]
+    return pr.due_kinds(policy, view_policy, now)
 
 
 def run_once(
@@ -859,9 +826,8 @@ def run_once(
     vip_clients=None,
     forced: str | None = None,
     limit: int = 50,
-    finalize=None,
 ) -> dict:
-    """타이머 한 회차: 정책 → (일일 digest 확정·주간 digest 준비 확인) → 계획 → 발송.
+    """타이머 한 회차: 정책 → digest 준비 확인 → 계획 → 발송(조직장 TYBot, 관점 VIPBot).
 
     `vip_clients` 가 None 이면 관점 정책이 켜져 있을 때만 VIPBot 클라이언트를 만든다.
     결과는 수량과 고정 사유 코드뿐이다(로그·콘솔용).
@@ -870,20 +836,17 @@ def run_once(
 
     policy = load_policy(conn)
     kinds = [forced] if forced else due_kinds(policy, now)
+    view_kinds = view_kinds_due(conn, policy, now, forced)
     out: dict = {}
     if not kinds:
         out["reason"] = (
             "not_due" if any((p or {}).get("enabled") for p in policy.values()) else "policy_off"
         )
-    # 일일은 당일 digest 를 먼저 확정한다(같은 batch 경로·batch 예산, 하루 한 번).
-    kinds, view_kinds = prepare_daily(conn, archive, now, kinds, forced=forced, finalize=finalize)
-    kinds, view_kinds, weekly_state = prepare_weekly(
+    kinds, view_kinds, states = prepare_periods(
         conn, now, kinds, view_kinds, policy=policy, forced=forced
     )
-    if weekly_state:
-        out["weeklyDigest"] = weekly_state
-    # B-110: VIPBot 이 연결된 워크스페이스. 관점 정책이 모두 꺼져 있으면 토큰을 읽지 않는다.
-    # 조직장 보고가 본부장을 VIPBot 에 넘길지(hq_handover)도 이 목록으로 판단한다.
+    if states:
+        out["digest"] = states
     vip = perspective_report.clients_if_enabled(conn) if vip_clients is None else vip_clients
     planned = {}
     for kind in kinds:
@@ -891,9 +854,7 @@ def run_once(
             conn,
             archive,
             kind,
-            period_of(kind, now.date()),
-            vip_workspaces=sorted(vip),
-            now=now,
+            period_of(kind, now.astimezone(KST).date()),
             workspaces=sorted(clients),
         )
         planned[kind] = stats.to_json()

@@ -116,6 +116,8 @@ def build_router(
                         "title": p.title,
                         "perOrg": p.per_org,
                         "designated": p.designated,
+                        # org_head: 조직장 보고 대상 조직 전부(코드 상수가 아니다) · VIPBot 권한 '공통'
+                        "dynamic": p.dynamic,
                         "orgs": [
                             {"code": o, "name": names.get(o, ""), "active": o in names}
                             for o in p.orgs
@@ -176,7 +178,7 @@ def build_router(
         if not p.designated:
             raise HTTPException(
                 status_code=422,
-                detail="본부장 관점은 본부 '공통' 인원이 받습니다. 지정하지 않습니다.",
+                detail="본부장·조직장 관점은 그 조직 '공통' 인원이 받습니다. 지정하지 않습니다.",
             )
         emp_nos = sorted({e.strip() for e in body.empNos if e.strip()})
         with open_db() as conn:

@@ -1,5 +1,9 @@
 """17시 일일 보고 직전에 「당일」 digest 를 확정한다 (B-109 P1-1, 2026-12-10).
 
+> **2026-12-16 오너 결정으로 보고 경로에서 쓰지 않는다.** 일일 보고가 화~금 07:30 「전날」 로
+> 바뀌어 전날 digest 는 밤 04:10 정규 digest 가 만든다(`org_report.period_of`·`digest_state`).
+> 코드는 당일 보고로 되돌릴 때를 위해 남긴다 — `org_report` 는 이 모듈을 부르지 않는다.
+
 일일 보고는 전날이 아니라 **그날 00:00 ~ 보고 실행 시각** 을 다룬다. 밤 배치(04:10)는 아직
 끝나지 않은 오늘을 만들지 않으므로(`channel_digest_batch.nightly_window`), 보고가 돌기 직전에
 그날 digest 를 이 모듈이 만든다.
@@ -65,9 +69,7 @@ _FINALIZED = """SELECT state FROM digest_run
 def report_orgs(conn, *, org_daily: bool, perspective_keys=()) -> set[str]:
     """일일 보고가 다룰 조직 코드. 조직장 보고 대상 전부 + 관점 보고 조직.
 
-    본부장 관점으로 넘길 후보 본부도 빼지 않는다 — VIPBot 이 못 보내면 조직장 보고가 그 본부를
-    다시 맡는데(`perspective_report.hq_handover`), 그때 그 본부 당일 digest 가 없으면 아무도
-    못 받는다(2026-12-16 결함: 본부장 관점이 주간만 켜져 있으면 본부 일일이 통째로 빠졌다).
+    조직장 보고는 VIPBot 관점 보고와 무관하게 늘 가므로(2026-12-16) 본부를 빼지 않는다.
     """
     from . import org_report as rep
     from . import perspective_report as pr
@@ -186,7 +188,7 @@ def finalize(
             digest_jobs.finish_run(dconn, run_id, stats, state=state, error_code=error)
         out = {"state": state, "runId": run_id, "calls": the_plan.calls, **stats.to_json()}
         if state == "failed":
-            # 남은 기회가 있으면 일일 보고를 미루고 다음 회차가 다시 확정한다(prepare_daily).
+            # 남은 기회가 있으면 다음 회차가 다시 확정한다.
             out["retry"] = _states(dconn, day).count("failed") < MAX_FINALIZE_ATTEMPTS
         return out
     finally:

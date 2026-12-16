@@ -111,8 +111,8 @@ class _Cur:
         db, flat = self.db, " ".join(sql.split())
         db.log.append(flat)
         self.rows, self.rowcount = [], 0
-        if flat.startswith(
-            "SELECT kind, enabled, local_time, weekday, updated_at FROM report_policy"
+        if flat.startswith("SELECT kind, enabled, local_time, weekday,") and flat.endswith(
+            "FROM report_policy"
         ):
             self.rows = [{"kind": k, **v} for k, v in db.report_policy.items()]
         elif flat.startswith(
@@ -360,11 +360,12 @@ def install(monkeypatch, db: Db) -> None:
     monkeypatch.setattr(pr, "make_summarizer", lambda *a, **k: None)
 
 
-def policy(enabled: bool, local: time, weekday=None, updated_at=None) -> dict:
+def policy(enabled: bool, local: time, weekday=None, updated_at=None, weekdays=None) -> dict:
     return {
         "enabled": enabled,
         "local_time": local,
         "weekday": weekday,
+        "weekdays": weekdays,
         "updated_at": updated_at or datetime(2026, 1, 1, tzinfo=KST),
     }
 
@@ -377,17 +378,10 @@ def view(enabled: bool, kinds, updated_at=None) -> dict:
     }
 
 
-def tick(db: Db, at: datetime, *, tybot: dict, vip: dict, finalize=None) -> dict:
-    """타이머 한 회차. 일일 digest 확정은 대역(이미 확정)."""
+def tick(db: Db, at: datetime, *, tybot: dict, vip: dict) -> dict:
+    """타이머(5분) 한 회차."""
     db.now = at
-    return rep.run_once(
-        db,
-        "/archive",
-        at,
-        clients=tybot,
-        vip_clients=vip,
-        finalize=finalize or (lambda *a, **k: {"state": "already", "calls": 0}),
-    )
+    return rep.run_once(db, "/archive", at, clients=tybot, vip_clients=vip)
 
 
 def later(at: datetime, minutes: int) -> datetime:

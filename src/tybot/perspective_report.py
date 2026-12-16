@@ -21,6 +21,12 @@ perspective_policy(켜짐·종류) ─▶ 관점별 조직(코드 상수) ─▶
 
 보고·전달 행은 조직장 보고(B-109) 표를 같이 쓴다 — 콘솔의 보고 목록·재전송이 그대로 된다.
 전달 경로(`channel`)가 `vipbot` 이라 조직장 보고 발송기는 이 행을 건드리지 않는다.
+
+2026-12-16 오너 결정 — **조직장 관점(`org_head`)**: 조직장 보고 대상 조직(team·hq) 전부에 대해,
+그 조직 '공통' 인원 중 **VIPBot 권한**이 있고 VIPBot 워크스페이스 매핑이 있는 사람에게 자기
+조직(하위 포함) 범위 조직별 요약을 보낸다. 조직장 보고(TYBot, 채널별)와 **둘 다** 받는다 —
+12-10 「본부장은 한 통」은 폐기했다. 본부장 관점(`hq_head`)이 같은 종류로 켜져 있으면 그 본부는
+본부장 관점이 맡고 조직장 관점은 건너뛴다(같은 사람에게 VIPBot 두 통 방지).
 """
 
 from __future__ import annotations
@@ -52,6 +58,8 @@ class Perspective:
     per_org: bool = False
     #: 받는 사람을 콘솔 지정(`perspective_recipient`)으로 정하나. 아니면 그 조직의 '공통'.
     designated: bool = True
+    #: 묶는 조직을 상수가 아니라 조직장 보고 대상(`org_report.targets`)에서 읽나(org_head).
+    dynamic: bool = False
 
 
 #: 2026-12-10 오너 결정. 조직 코드는 `org_unit.code`(태영건설). 이름이 아니라 코드로 묶는다 —
@@ -77,6 +85,18 @@ PERSPECTIVES: dict[str, Perspective] = {
         per_org=True,
         designated=False,
     ),
+    # 2026-12-16 오너 결정: 조직장 보고 대상 조직 전부, VIPBot 권한 '공통' 조직장에게 자기 조직 범위.
+    "org_head": Perspective(
+        "org_head",
+        "조직장 관점",
+        orgs=(),
+        sections=(
+            "important", "achievements", "issues", "problems", "risks", "schedule", "figures",
+        ),
+        per_org=True,
+        designated=False,
+        dynamic=True,
+    ),
 }
 
 
@@ -85,7 +105,9 @@ def view_code(perspective: str, org_code: str = "") -> str:
 
 
 def parse_view(code: str) -> tuple[str, str] | None:
-    """`view:ceo` → ("ceo", ""), `view:hq_head:ABB300` → ("hq_head", "ABB300"). 아니면 None."""
+    """`view:ceo` → ("ceo", ""), `view:hq_head:ABB300` → ("hq_head", "ABB300"). 아니면 None.
+
+    `view:org_head:ABB110` → ("org_head", "ABB110")."""
     if not str(code or "").startswith(VIEW_PREFIX):
         return None
     key, _, org = code[len(VIEW_PREFIX) :].partition(":")
@@ -116,9 +138,7 @@ def load_policy(conn) -> dict[str, dict]:
 def catchup_policy(policy: dict[str, dict], report_policy: dict[str, dict], now: datetime):
     """주간 보충 회차(정한 요일이 지난 같은 주)면 그 시각 뒤에 켠 관점은 뺀다.
 
-    조직장 보고의 `org_report.due_kinds` 와 같은 규칙을 관점마다 적용한다. 본부장 인계 판단
-    (`hq_handover`)도 이 정책을 써야 「VIPBot 이 보낼 것」 으로 보고 넘겼는데 VIPBot 은 안 보내는
-    경우가 생기지 않는다.
+    조직장 보고의 `org_report.due_kinds` 와 같은 규칙을 관점마다 적용한다.
     """
     weekly = (report_policy or {}).get("weekly")
     if not rep.is_catchup(weekly, now):
@@ -211,6 +231,18 @@ class Unit:
 
 
 def units(conn, perspective: Perspective, vip_workspaces: list[str]) -> list[Unit]:
+    if perspective.dynamic:
+        # 조직장 보고와 같은 대상·같은 '공통' 판정. 한 질의로 읽고 VIPBot 워크스페이스 매핑만 남긴다.
+        allowed = set(vip_workspaces)
+        return [
+            Unit(
+                perspective,
+                view_code(perspective.key, t.org_code),
+                [t.org_code],
+                rep.one_per_person([r for r in t.recipients if r.workspace in allowed]),
+            )
+            for t in rep.targets(conn)
+        ]
     if perspective.per_org:
         return [
             Unit(
@@ -262,15 +294,33 @@ def plan(
     ]
     if not wanted or not vip_workspaces:
         return stats
+    from . import bot_access
+
     active = batch.active_channels(conn) if active is None else active
     channels = rep.org_channels(conn, root, active)
-    names = org_names(conn, {o for p in wanted for o in p.orgs})
-    for perspective in wanted:
-        for unit in units(conn, perspective, vip_workspaces):
+    by_hq = {o for p in wanted if p.key == "hq_head" for o in p.orgs}
+    planned = [(p, units(conn, p, vip_workspaces)) for p in wanted]
+    names = org_names(conn, {o for _p, us in planned for u in us for o in u.orgs})
+    for perspective, unit_list in planned:
+        for unit in unit_list:
             stats.orgs += 1
             if not any(org in names for org in unit.orgs):
                 stats.skipped["org_inactive"] = stats.skipped.get("org_inactive", 0) + 1
                 continue  # 묶을 조직이 모두 비활성·없음(예: 아직 없는 본부 코드)
+            if perspective.dynamic and unit.orgs[0] in by_hq:
+                stats.skipped["hq_head_view"] = stats.skipped.get("hq_head_view", 0) + 1
+                continue  # 본부장 관점이 같은 종류로 켜져 있으면 그 본부는 본부장 관점이 맡는다
+            if perspective.dynamic:
+                # 조직장 관점은 VIPBot 권한자만 받는다(오너 결정). 보내는 순간에도 다시 본다.
+                allowed = [
+                    r
+                    for r in unit.recipients
+                    if bot_access.decide_for_emp(conn, bot=BOT, emp_no=r.emp_no).allowed
+                ]
+                denied = len(unit.recipients) - len(allowed)
+                if denied:
+                    stats.skipped["no_grant"] = stats.skipped.get("no_grant", 0) + denied
+                unit.recipients = allowed
             if not unit.recipients:
                 stats.no_recipient += 1
                 continue  # 받을 사람이 없으면 만들지 않는다(콘솔 「단계 현황」 이 사유를 보인다)
@@ -291,18 +341,6 @@ def plan(
             if summarizer is not None:
                 summarizer(unit, rev, rid, start, blocks, set(names.values()))
     return stats
-
-
-def _tybot_has(conn, unit: Unit, kind: str, start: date, emp_no: str) -> bool:
-    """본부장 관점 보고 받는 사람에게 그 본부 조직장 보고(TYBot)가 이미 큐에 있거나 갔나.
-
-    VIPBot 이 못 해 조직장 보고로 넘어간(`hq_handover` 대체) 사람에게 VIPBot 이 뒤늦게 또
-    보내면 같은 기간 DM 이 두 통이다.
-    """
-    if not unit.perspective.per_org or len(unit.orgs) != 1:
-        return False
-    rows = rep.period_deliveries(conn, unit.orgs[0], kind, start, "slack", emp_no)
-    return any(r["status"] in ("sent", "queued") for r in rows)
 
 
 def _store(
@@ -326,132 +364,10 @@ def _store(
         )
         stats.reports += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
     for rec in unit.recipients:
-        if _tybot_has(conn, unit, kind, start, rec.emp_no):
-            stats.skipped["tybot_delivered"] = stats.skipped.get("tybot_delivered", 0) + 1
-            continue
         stats.deliveries += rep.queue_delivery(
             conn, rid, unit.code, kind, start, DELIVERY_CHANNEL, rec
         )
     return rev, rid
-
-
-# ---------------------------------------------------------------------------
-# 본부장 인계(B-110) — VIPBot 이 실제로 보낼 수 있을 때만 조직장 보고를 넘긴다
-# ---------------------------------------------------------------------------
-
-#: 넘긴다 — VIPBot 이 보낼 수 있다 / 이미 보냈다 / 큐에 있다(보내는 중).
-HANDOVER_READY = "vip_ready"
-HANDOVER_SENT = "vip_sent"
-HANDOVER_PENDING = "vip_pending"
-HANDOVER_SKIP = frozenset({HANDOVER_READY, HANDOVER_SENT, HANDOVER_PENDING})
-#: 넘기지 않는다(조직장 보고가 간다) — 사유 코드.
-HANDOVER_KIND_OFF = "vip_kind_off"  # 본부장 관점은 켜졌지만 이 종류(일일·주간)는 꺼짐
-HANDOVER_UNVERIFIED = "vip_unverified"  # VIPBot 연결 목록을 받지 못해 확인 불가
-HANDOVER_NO_CLIENT = "vip_no_client"  # VIPBot 이 연결된 워크스페이스가 없다
-HANDOVER_ORG_INACTIVE = "vip_org_inactive"
-HANDOVER_NO_RECIPIENT = "vip_no_recipient"  # VIPBot 워크스페이스에 그 사람 Slack 매핑이 없다
-HANDOVER_NO_GRANT = "vip_no_grant"  # VIPBot 사용 권한 없음·만료·퇴직
-HANDOVER_NO_SOURCE = "vip_no_source"  # VIP 근거 채널에 실을 블록이 없다
-HANDOVER_FAILED = "vip_failed"  # VIPBot 으로 보냈는데 영구 실패
-HANDOVER_EMPTY = "vip_empty"  # VIPBot 으로 보낼 때 볼 블록이 0
-
-
-@dataclass
-class HqHandover:
-    """본부 하나의 인계 판단. 사번별 코드, 없으면 `default`."""
-
-    default: str
-    by_emp: dict[str, str] = field(default_factory=dict)
-
-    def code(self, emp_no: str) -> str:
-        return self.by_emp.get(emp_no, self.default)
-
-
-def hq_handover(
-    conn,
-    kind: str,
-    start: date,
-    *,
-    vip_workspaces: list[str] | None,
-    channels: list | None = None,
-    now: datetime | None = None,
-    policy: dict | None = None,
-) -> dict[str, HqHandover]:
-    """본부장 관점 보고 후보 본부마다 사번별로 「VIPBot 에 넘길지」 를 정한다.
-
-    본부장 관점이 꺼져 있으면 빈 dict — 조직장 보고가 전처럼 간다(인계 대상 아님).
-    VIPBot 쪽이 실제로 보낼 수 있는지는 **비용 없이 볼 수 있는 것만** 본다: 종류 켜짐, VIPBot
-    연결 워크스페이스, 그 워크스페이스의 Slack 매핑('공통'), VIPBot 사용 권한(`bot_access`),
-    그 기간 본부 블록 중 VIP 근거 채널에 실을 것(stale 제외), 그리고 이미 보낸 VIPBot 전달 상태.
-    보내는 순간의 권한·근거 재검사(`send_due`)는 그대로다 — 여기서 통과해도 거기서 막히면
-    `vip_failed`·`vip_empty` 가 되어 다음 회차에 조직장 보고가 간다.
-    """
-    from . import bot_access
-
-    try:
-        policy = load_policy(conn) if policy is None else policy
-        if now is not None and kind == "weekly":
-            policy = catchup_policy(policy, rep.load_policy(conn), now)
-    except Exception:  # noqa: BLE001 - 관점 스키마 미적용이면 인계 없음(조직장 보고가 간다)
-        conn.rollback()
-        return {}
-    hq = policy.get("hq_head") or {}
-    view = PERSPECTIVES["hq_head"]
-    if not hq.get("enabled"):
-        return {}
-    if kind not in hq.get("kinds", []):
-        return {org: HqHandover(HANDOVER_KIND_OFF) for org in view.orgs}
-    if vip_workspaces is None:
-        return {org: HqHandover(HANDOVER_UNVERIFIED) for org in view.orgs}
-    if not vip_workspaces:
-        return {org: HqHandover(HANDOVER_NO_CLIENT) for org in view.orgs}
-    names = org_names(conn, view.orgs)
-    sources = None
-    out: dict[str, HqHandover] = {}
-    for org in view.orgs:
-        if org not in names:
-            out[org] = HqHandover(HANDOVER_ORG_INACTIVE)
-            continue
-        decision = HqHandover(HANDOVER_NO_RECIPIENT)
-        out[org] = decision
-        visible = None
-        for rec in recipients(conn, view, vip_workspaces, org):
-            rows = rep.period_deliveries(
-                conn, view_code(view.key, org), kind, start, DELIVERY_CHANNEL, rec.emp_no
-            )
-            statuses = {str(r["status"]) for r in rows}
-            if "sent" in statuses:
-                decision.by_emp[rec.emp_no] = HANDOVER_SENT
-                continue
-            if "queued" in statuses:
-                decision.by_emp[rec.emp_no] = HANDOVER_PENDING
-                continue
-            if "failed" in statuses:
-                decision.by_emp[rec.emp_no] = HANDOVER_FAILED
-                continue
-            if "empty" in statuses:
-                decision.by_emp[rec.emp_no] = HANDOVER_EMPTY
-                continue
-            if not bot_access.decide_for_emp(conn, bot=BOT, emp_no=rec.emp_no).allowed:
-                decision.by_emp[rec.emp_no] = HANDOVER_NO_GRANT
-                continue
-            if visible is None:
-                if sources is None:
-                    sources = bot_access.source_channels(conn, bot=BOT)
-                visible = _vip_visible(conn, kind, start, org, names[org], channels, sources)
-            decision.by_emp[rec.emp_no] = HANDOVER_READY if visible else HANDOVER_NO_SOURCE
-    return out
-
-
-def _vip_visible(conn, kind, start, org, name, channels, sources) -> int:
-    """그 본부의 그 기간 블록 중 VIPBot 이 실을 수 있는 수(관점 섹션·근거 채널·stale 제외)."""
-    if not sources:
-        return 0
-    scope = rep.org_scope(conn, org)
-    mine = [c for c in channels or () if c.org_code in scope]
-    got, _ids = rep.assemble(conn, kind, start, mine)
-    shaped = shape(got, PERSPECTIVES["hq_head"], org, name)
-    return len(rep.current_blocks(conn, kind, visible_blocks(shaped, sources)))
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +473,9 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
         cur.execute(_DUE, (DELIVERY_CHANNEL, limit))
         rows = cur.fetchall()
     sources = bot_access.source_channels(conn, bot=BOT) if rows else frozenset()
-    names = org_names(conn, {o for p in PERSPECTIVES.values() for o in p.orgs}) if rows else {}
+    codes = {o for p in PERSPECTIVES.values() for o in p.orgs}
+    codes |= {(parse_view(r["org_code"]) or ("", ""))[1] for r in rows} - {""}
+    names = org_names(conn, codes) if rows else {}
     for row in rows:
         client = clients.get(row["workspace"])
         status, code, shown, retry_at = "failed", "", 0, now
@@ -754,13 +672,10 @@ def make_summarizer(conn, now: datetime, counts: dict[str, int], *, router_facto
 
 __all__ = [
     "DELIVERY_CHANNEL",
-    "HANDOVER_SKIP",
     "PERSPECTIVES",
-    "HqHandover",
     "Perspective",
     "catchup_policy",
     "clients_if_enabled",
-    "hq_handover",
     "load_policy",
     "parse_view",
     "plan",

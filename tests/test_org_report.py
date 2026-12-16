@@ -359,6 +359,18 @@ def test_due_kinds_follow_the_policy():
     assert rep.due_kinds(policy, datetime(2026, 11, 17, 18, 0, tzinfo=KST)) == []
 
 
+def test_daily_runs_tue_to_fri_by_default_and_follows_the_weekday_list():
+    daily = {"enabled": True, "local_time": time(7, 30), "weekday": None, "weekdays": None}
+    tue, mon, sat = (datetime(2026, 12, d, 7, 31, tzinfo=KST) for d in (15, 14, 19))
+    assert rep.due_kinds({"daily": daily}, tue) == ["daily"]
+    assert rep.due_kinds({"daily": daily}, mon) == [] and rep.due_kinds({"daily": daily}, sat) == []
+    assert rep.due_kinds({"daily": daily}, datetime(2026, 12, 15, 7, 29, tzinfo=KST)) == []
+    assert rep.due_kinds({"daily": daily}, datetime(2026, 12, 15, 23, 59, tzinfo=KST)) == ["daily"]
+    every = {**daily, "weekdays": [1, 6]}
+    assert rep.due_kinds({"daily": every}, mon) == ["daily"]
+    assert rep.due_kinds({"daily": every}, tue) == []
+
+
 def test_weekly_catch_up_needs_the_policy_on_before_the_slot():
     on = {"enabled": True, "local_time": time(7, 30), "weekday": 1,
           "updated_at": datetime(2026, 11, 16, 7, 0, tzinfo=KST)}
@@ -397,14 +409,14 @@ def test_a_manager_mapped_in_two_workspaces_gets_one_dm_through_a_tybot_workspac
 
 
 def test_periods():
-    # 일일(17시)은 당일 — 보고 직전에 그날 digest 를 확정한다(P1-1, 2026-12-10)
-    assert rep.period_of("daily", DAY) == DAY
+    # 일일(화~금 07:30)은 전날 하루분 — 2026-12-16 오너 결정(밤 정규 digest 가 만든 판)
+    assert rep.period_of("daily", DAY) == date(2026, 11, 9)
     assert rep.period_of("weekly", date(2026, 11, 16)) == date(2026, 11, 9)
 
 
 def test_schema_defaults_off_and_applies_after_the_digest_tables():
     sql = (ROOT / "deploy/sql/org_report_schema.sql").read_text(encoding="utf-8")
-    assert "('daily', false, '17:00', NULL), ('weekly', false, '07:30', 1)" in sql
+    assert "('daily', false, '07:30', NULL, '{2,3,4,5}'), ('weekly', false, '07:30', 1, NULL)" in sql
     assert (
         "CONSTRAINT org_report_delivery_once UNIQUE (report_id, channel, recipient_emp_no)" in sql
     )
@@ -475,12 +487,22 @@ def test_turning_a_report_on_is_audited_and_weekly_needs_a_weekday(monkeypatch):
 
     endpoints, conn, audits = _console(monkeypatch)
     put = endpoints[("PUT", "/api/org-reports/policy/{kind}")]
-    got = put(kind="daily", body=PolicyBody(enabled=True, localTime=time(17), weekday=3, reason="시작"),
+    got = put(kind="daily", body=PolicyBody(enabled=True, localTime=time(7, 30), weekday=3,
+                                            weekdays=[5, 2, 3, 4, 2], reason="시작"),
               request=None, user=_admin())
-    assert got == {"kind": "daily", "enabled": True, "localTime": "17:00", "weekday": None}
+    assert got == {"kind": "daily", "enabled": True, "localTime": "07:30", "weekday": None,
+                   "weekdays": [2, 3, 4, 5]}
     assert audits[0]["action"] == "org_report_policy" and audits[0]["metadata"]["reason"] == "시작"
+    assert audits[0]["metadata"]["weekdays"] == [2, 3, 4, 5]
     update = next(p for s, p in conn.log if s.startswith("UPDATE report_policy"))
-    assert update[-1] == "daily" and update[3] == "owner@example.com"
+    assert update[-1] == "daily" and update[3] == [2, 3, 4, 5] and update[4] == "owner@example.com"
+    assert "COALESCE(%s::smallint[], weekdays)" in next(
+        s for s, _ in conn.log if s.startswith("UPDATE report_policy")
+    )
+    # 요일을 안 보내면 지금 값 유지(None → COALESCE)
+    put(kind="daily", body=PolicyBody(enabled=False, localTime=time(7, 30), reason="끔"),
+        request=None, user=_admin())
+    assert [p for s, p in conn.log if s.startswith("UPDATE report_policy")][-1][3] is None
     with pytest.raises(HTTPException) as caught:
         put(kind="weekly", body=PolicyBody(enabled=True, localTime=time(7, 30), reason="r"),
             request=None, user=_admin())
