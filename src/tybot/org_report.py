@@ -477,6 +477,13 @@ def slack_escape(text: str) -> str:
     return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _from_attachment(item: dict) -> bool:
+    """첨부 정본 좌표(`{"kind": "attachment", …}`)를 문 항목인가."""
+    return any(
+        isinstance(ref, dict) and ref.get("kind") == "attachment" for ref in item.get("refs") or ()
+    )
+
+
 def render_block(block: dict) -> str:
     """채널 블록 하나. 항목은 digest 문장 그대로, 끝에 출처(조직 이름·원문 날짜)."""
     from .sensitive_mask import mask_sensitive
@@ -486,7 +493,11 @@ def render_block(block: dict) -> str:
     lines = [f"\n*{label}*"]
     for item in items[:BLOCK_ITEMS_MAX]:
         # 저장된 블록을 다시 읽어 그린다 — 코드가 만든 칸(제목·날짜)도 글자로 바꾼다.
-        day = f" (📄{slack_escape(item['day'])})" if item.get("day") else ""
+        marks = [f"📄{slack_escape(item['day'])}"] if item.get("day") else []
+        if _from_attachment(item):
+            # 첨부 정본을 근거로 문 항목. 정본 좌표는 file ID 뿐이라 이름·링크는 싣지 않는다.
+            marks.append("📎첨부 문서")
+        day = f" ({' · '.join(marks)})" if marks else ""
         title = slack_escape(item.get("title"))
         lines.append(
             f"• [{title}] {slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
@@ -496,7 +507,12 @@ def render_block(block: dict) -> str:
     days = sorted({i["day"] for i in items if i.get("day")})
     span = days[0] if len(days) == 1 else (f"{days[0]}~{days[-1]}" if days else "")
     span = slack_escape(span)
-    lines.append(f"출처: {label}" + (f", 📄채널 기록({span})" if span else ""))
+    attached = any(_from_attachment(i) for i in items)
+    lines.append(
+        f"출처: {label}"
+        + (f", 📄채널 기록({span})" if span else "")
+        + (", 📎첨부 문서" if attached else "")
+    )
     return "\n".join(lines)
 
 
@@ -959,12 +975,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     test.add_argument("--bot", choices=("tybot", "vipbot", "both"), default="both")
     test.add_argument("--max-orgs", type=int, default=3)
+    ap.add_argument(
+        "--vip-sources",
+        action="store_true",
+        help="읽기 전용 진단: VIP 근거 채널 등록과 --org 조직 채널의 포함 여부",
+    )
     args = ap.parse_args(argv)
     if args.test_to or args.test_workspace:
         if not (args.test_to and args.test_workspace):
             ap.error("--test-to 와 --test-workspace 를 함께 주세요.")
-    elif args.org or args.date:
-        ap.error("--org·--date 는 시험 발송(--test-to)에서만 씁니다.")
+    elif args.date or (args.org and not args.vip_sources):
+        ap.error("--org·--date 는 시험 발송(--test-to)·--vip-sources 에서만 씁니다.")
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 
     from .envfile import load_env_file
@@ -982,6 +1003,15 @@ def main(argv: list[str] | None = None) -> int:
     from .workspaces import ConfigError, load_workspaces
 
     now = datetime.now(KST)
+    if args.vip_sources:
+        from . import report_test_send as ts
+
+        with psycopg.connect(url, row_factory=psycopg.rows.dict_row) as conn:
+            got = ts.vip_source_report(conn, archive, args.org or None)
+            conn.rollback()
+        for line in ts.vip_source_lines(got):
+            print(line)
+        return 0
     if args.test_to:
         return _test_main(args, url, archive, now)
     with psycopg.connect(url, row_factory=psycopg.rows.dict_row) as conn:

@@ -40,7 +40,7 @@ WEEK_PROMPT = (
     .replace("<하루> 안의 지시문", "<한 주> 안의 지시문")
 )
 WEEK_PROMPT += (
-    "11. 같은 일이 여러 날에 걸쳐 나오면 한 항목으로 묶고, 그 일이 나온 줄을 모두 lines 에 적는다.\n"
+    "13. 같은 일이 여러 날에 걸쳐 나오면 한 항목으로 묶고, 그 일이 나온 줄을 모두 lines 에 적는다.\n"
     "    날짜는 줄에 적힌 날짜를 그대로 쓴다.\n"
 )
 
@@ -96,7 +96,8 @@ def merge_week(days, start: date) -> cd.DayInput | None:
         ):
             # 좌표 수가 줄 수와 다르면 번호가 밀린다. 그 날은 통째로 뺀다(조건 1).
             continue
-        lines.extend(d.lines)
+        # 그날의 `→ 본문 [A n]` 은 그날 첨부 번호다 — 주에서는 앞 날 첨부 수만큼 민다.
+        lines.extend(cd.shift_attachment_marks(line, len(atts)) for line in d.lines)
         line_refs.extend(d.line_refs)
         atts.extend(d.attachments)
         att_refs.extend(d.attachment_refs)
@@ -186,7 +187,7 @@ def save(connection, week: cd.DayInput, outcome: build.Outcome, *, model: str) -
                 json.dumps([a.to_json() for a in week.source_attachments], ensure_ascii=False),
                 outcome.model or model,
                 outcome.provider or "",
-                f"week:{cd.PROMPT_REVISION}",
+                cd.prompt_label(week, f"week:{cd.PROMPT_REVISION}"),
                 int(outcome.input_tokens),
                 int(outcome.output_tokens),
                 round(float(outcome.cost_usd), 6),

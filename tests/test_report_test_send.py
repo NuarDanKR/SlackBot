@@ -308,3 +308,85 @@ def test_console_rejects_bad_scope(monkeypatch):
     assert caught.value.status_code == 422
     with pytest.raises(ValidationError):
         TestSendBody(workspace="mgmt", slackUsers=["UE1"], kind="daily", mode="blast", reason="r")
+
+
+# --- VIP 근거 채널이 아니라서 빠지는 채널을 이름으로 말한다 (2026-12-17) -------------------
+
+
+def test_vip_no_source_names_the_channels_to_register(monkeypatch):
+    db = _tester_world(monkeypatch, grants=("E1",))
+    digests(db, "daily")
+    # 다른 워크스페이스 채널만 등록돼 있다. 같은 채널 ID 가 다른 키로 등록된 것도 있다.
+    db.sources = {("other", "C110"), ("other", "C999")}
+    got = _run(db, tybot=Slack(), vip=Slack(), dry_run=True)
+    assert _status(got, "UE1", "vipbot") == [("ABB110", "skipped", "vip_no_source")]
+    assert got["vipSources"] == {"other": 2}
+    missing = {(m["workspace"], m["channelId"]): m for m in got["vipExcluded"]["ABB110"]}
+    assert set(missing) == {("mgmt", "C110"), ("mgmt", "C111")}
+    assert missing[("mgmt", "C110")]["elsewhere"] == ["other"]  # 워크스페이스가 달라 안 열린다
+    assert missing[("mgmt", "C111")]["elsewhere"] == []
+    lines = "\n".join(ts.format_lines(got))
+    assert "VIP 근거 채널(bot_source_channel, vipbot): other 2개" in lines
+    assert "mgmt:C111" in lines and "다른 워크스페이스(other)" in lines
+    assert "공정 현안" not in lines  # 본문은 싣지 않는다
+
+
+def test_partially_registered_org_lists_only_the_missing_channel(monkeypatch):
+    db = _tester_world(monkeypatch, grants=("E1",))
+    digests(db, "daily")
+    db.sources = {("mgmt", "C110")}
+    got = _run(db, tybot=Slack(), vip=Slack(), dry_run=True)
+    assert _status(got, "UE1", "vipbot") == [("ABB110", "would_send", "")]
+    assert [m["channelId"] for m in got["vipExcluded"]["ABB110"]] == ["C111"]
+
+
+def test_vip_source_diagnosis_is_read_only_and_per_org(monkeypatch):
+    db = _tester_world(monkeypatch)
+    db.sources = {("mgmt", "C110"), ("other", "C111")}
+    got = ts.vip_source_report(db, "/archive", ["abb110"])
+    assert got["counts"] == {"mgmt": 1, "other": 1}
+    (org,) = got["orgs"]
+    rows = {r["channelId"]: r for r in org["channels"]}
+    assert rows["C110"]["source"] is True
+    assert rows["C111"]["source"] is False and rows["C111"]["elsewhere"] == ["other"]
+    lines = "\n".join(ts.vip_source_lines(got))
+    assert "조직 ABB110: 수집 중인 조직 채널 2개 중 VIP 근거 1개" in lines
+    assert "other 로 등록됨" in lines
+
+
+def test_cli_vip_sources_accepts_org_without_test_to(monkeypatch):
+    with pytest.raises(SystemExit):
+        rep.main(["--date", "2026-12-15", "--vip-sources"])
+
+
+def test_vip_sources_match_the_channel_home_workspace_not_the_recipients(monkeypatch):
+    """받는 사람은 exec 워크스페이스, 채널·근거 등록은 mgmt — 근거는 채널의 워크스페이스로 판정한다."""
+    db = _tester_world(monkeypatch, grants=("E1",))
+    digests(db, "daily")
+    db.sources = {("mgmt", "C110"), ("mgmt", "C111")}
+    vip = Slack()
+    got = ts.run(
+        db, "/archive", workspace="exec", slack_users=["XE1"], kind="daily", now=TUESDAY,
+        orgs=["ABB110"], bots=("vipbot",), vip_client=vip, dry_run=False,
+    )
+    assert _status(got, "XE1", "vipbot") == [("ABB110", "sent", "")]
+    (text,) = [t for _, t in vip.posts]
+    assert "C110 공정 현안" in text and "C111 공정 현안" in text
+    blocks = got["vipBlocks"]["ABB110"]["blocks"]
+    assert {(b["workspace"], b["channelId"], b["source"]) for b in blocks} == {
+        ("mgmt", "C110", True), ("mgmt", "C111", True)
+    }
+
+
+def test_registered_channel_without_digest_that_period_is_named(monkeypatch):
+    db = _tester_world(monkeypatch, grants=("E1",))
+    digests(db, "daily", channels=("C111",))
+    db.sources = {("mgmt", "C110")}  # 등록은 C110, 그날 digest 는 C111 뿐
+    got = _run(db, tybot=Slack(), vip=Slack(), dry_run=True)
+    assert _status(got, "UE1", "vipbot") == [("ABB110", "skipped", "vip_no_source")]
+    diag = got["vipBlocks"]["ABB110"]
+    assert [(b["channelId"], b["source"]) for b in diag["blocks"]] == [("C111", False)]
+    assert [c["channelId"] for c in diag["registeredNoDigest"]] == ["C110"]
+    lines = "\n".join(ts.format_lines(got))
+    assert "mgmt:C110 — 근거로 등록됐지만 그 기간 digest 블록 없음" in lines
+    assert "mgmt:C111 항목 1 — 근거 아님" in lines

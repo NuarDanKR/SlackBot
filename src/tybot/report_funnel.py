@@ -158,6 +158,7 @@ _DELIVERIES_SQL = """SELECT r.org_code, d.channel, d.status, d.error_code, count
  WHERE r.kind = %s AND r.period_start = %s
  GROUP BY r.org_code, d.channel, d.status, d.error_code"""
 
+
 def _digested(conn, kind: str, start: date) -> set[tuple[str, str]]:
     with conn.cursor() as cur:
         cur.execute(_DIGESTED[kind], (start,))
@@ -349,6 +350,12 @@ def vipbot_pipeline(conn, root, kind: str, now: datetime, *, policy, ctx: dict) 
                     "channels": len(mine),
                     "digested": len(dig),
                     "sourceChannels": len(src),
+                    # digest 는 있는데 VIP 근거가 아니라 빠지는 채널 — 등록할 (워크스페이스:채널).
+                    "notSource": [
+                        f"{c.workspace}:{c.channel_id}"
+                        for c in dig
+                        if (c.workspace, c.channel_id) not in sources
+                    ][:10],
                 }
             )
         per_view[key] = unit_rows

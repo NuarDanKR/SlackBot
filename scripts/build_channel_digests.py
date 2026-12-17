@@ -181,6 +181,10 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"  만들 날(LLM 호출) {report['calls']} · 추정 입력 토큰 {report['est_input_tokens']:,}"
         )
+        print(
+            f"  그중 첨부 있는 날 {report['attachment_days']} · "
+            f"첨부 본문 추정 토큰 {report['est_attachment_tokens']:,}"
+        )
         if stats is None:
             print("  (dry-run — 만들려면 --apply)" if not args.apply else "  만들 것이 없습니다")
         else:

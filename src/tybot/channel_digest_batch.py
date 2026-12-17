@@ -112,6 +112,14 @@ class Plan:
     unchanged: int = 0
     todo: list = field(default_factory=list)  # list[DayInput]
     input_chars: int = 0
+    #: 만들 날 중 첨부가 있는 날·그 첨부 본문 글자(2026-12-17). 첨부 규칙 판이 바뀌면 이 날들만
+    #: 다시 만든다 — 비용 변화를 미리 보이려고 센다.
+    attachment_days: int = 0
+    attachment_chars: int = 0
+
+    @property
+    def est_attachment_tokens(self) -> int:
+        return int(self.attachment_chars / CHARS_PER_TOKEN)
 
     @property
     def calls(self) -> int:
@@ -128,6 +136,8 @@ class Plan:
             "unchanged": self.unchanged,
             "calls": self.calls,
             "est_input_tokens": self.est_input_tokens,
+            "attachment_days": self.attachment_days,
+            "est_attachment_tokens": self.est_attachment_tokens,
         }
 
 
@@ -154,6 +164,9 @@ def plan(
                 continue
             out.todo.append(day)
             out.input_chars += len(channel_digest.render_input(day).text)
+            if channel_digest.has_attachments(day):
+                out.attachment_days += 1
+                out.attachment_chars += sum(len(text) for _name, text in day.attachments)
     return out
 
 

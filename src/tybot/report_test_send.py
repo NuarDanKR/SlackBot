@@ -129,6 +129,8 @@ class OrgPreview:
     used: list = field(default_factory=list)
     #: 빈 값이면 블록이 있다. 아니면 `org_inactive`·`no_channel`·`digest_missing`.
     reason: str = ""
+    #: 조직(하위 포함) 범위의 수집 중 채널(`OrgChannel`). 진단용 — 등록됐는데 digest 가 없는 채널을 가린다.
+    channels: list = field(default_factory=list)
 
     def to_json(self) -> dict:
         return {
@@ -146,7 +148,7 @@ def _preview(conn, code: str, name: str, kind: str, start: date, channels) -> Or
     if not mine:
         return OrgPreview(code, name, reason="no_channel")
     blocks, used = rep.assemble(conn, kind, start, mine)
-    return OrgPreview(code, name, blocks, used, "" if blocks else "digest_missing")
+    return OrgPreview(code, name, blocks, used, "" if blocks else "digest_missing", mine)
 
 
 def collect_orgs(
@@ -407,6 +409,64 @@ def _vip_summary_calls(conn, orgs: list[OrgPreview], kind: str, start: date, row
     return calls
 
 
+def not_source(blocks: list[dict], sources) -> list[dict]:
+    """VIP 근거 채널이 아니라서 VIPBot 보고에서 빠지는 채널 블록 — 운영자가 무엇을 등록할지 알게.
+
+    채널 표시 이름·워크스페이스·채널 ID 만 낸다(본문 없음). 같은 채널 ID 가 **다른 워크스페이스
+    키로** 등록돼 있으면 그 키를 함께 낸다 — 근거 판정은 (워크스페이스, 채널) 쌍이라 그 등록은
+    이 채널을 열지 않는다(원칙 4: 워크스페이스를 넘겨 짐작하지 않는다).
+    """
+    by_channel: dict[str, set[str]] = {}
+    for ws, ch in sources or ():
+        by_channel.setdefault(ch, set()).add(ws)
+    out = []
+    for b in blocks:
+        key = (b.get("workspace"), b.get("channelId"))
+        if key in (sources or ()):
+            continue
+        out.append(
+            {
+                "workspace": key[0],
+                "channelId": key[1],
+                "label": b.get("label") or key[1],
+                "elsewhere": sorted(by_channel.get(key[1], set()) - {key[0]}),
+            }
+        )
+    return out
+
+
+def block_sources(org: OrgPreview, blocks: list[dict], sources) -> dict:
+    """한 조직의 VIP 근거 판정 진단 — 블록마다 (워크스페이스, 채널 ID)와 근거 여부, 그리고 근거로
+    등록됐지만 그 기간 digest 블록이 없는 조직 채널. 이름·좌표뿐이다(본문 없음)."""
+    shown = {(b.get("workspace"), b.get("channelId")) for b in blocks}
+    return {
+        "blocks": [
+            {
+                "workspace": b.get("workspace"),
+                "channelId": b.get("channelId"),
+                "label": b.get("label") or b.get("channelId"),
+                "items": len(b.get("items") or ()),
+                "source": (b.get("workspace"), b.get("channelId")) in (sources or ()),
+            }
+            for b in blocks
+        ],
+        "registeredNoDigest": [
+            {"workspace": c.workspace, "channelId": c.channel_id, "label": c.label}
+            for c in org.channels
+            if (c.workspace, c.channel_id) in (sources or ())
+            and (c.workspace, c.channel_id) not in shown
+        ],
+    }
+
+
+def source_counts(sources) -> dict[str, int]:
+    """워크스페이스별 VIP 근거 채널 수."""
+    out: dict[str, int] = {}
+    for ws, _ch in sources or ():
+        out[ws] = out.get(ws, 0) + 1
+    return dict(sorted(out.items()))
+
+
 def run(
     conn,
     root,
@@ -469,6 +529,17 @@ def run(
         if summarize and not dry_run and "vipbot" in bots
         else None
     )
+    if "vipbot" in bots:
+        out["vipSources"] = source_counts(sources)
+        excluded, diag = {}, {}
+        for org in chosen:
+            shaped = pr.shape(org.blocks, pr.PERSPECTIVES["org_head"], org.code, org.name)
+            missing = not_source(shaped, sources)
+            if missing:
+                excluded[org.code] = missing
+            diag[org.code] = block_sources(org, shaped, sources)
+        out["vipExcluded"] = excluded
+        out["vipBlocks"] = diag
     rows = []
     for org in chosen:
         for tester in testers:
@@ -513,6 +584,85 @@ def run(
     return out
 
 
+def _label(root, workspace: str, channel_id: str) -> str:
+    from .channels import source_label
+
+    try:
+        name = rep.channel_name(root, workspace, channel_id)
+    except Exception:  # noqa: BLE001 - 이름을 몰라도 좌표는 낸다
+        return ""
+    return source_label(name) if name else ""
+
+
+def vip_source_report(conn, root, orgs: list[str] | None = None, *, active=None) -> dict:
+    """읽기 전용 진단 — VIP 근거 채널 등록(워크스페이스별)과, 조직마다 그 채널이 들어 있는지.
+
+    쓰지 않는다. 채널 표시 이름·워크스페이스·채널 ID·등록 여부만 낸다(본문·사람 없음).
+    """
+    from . import bot_access
+    from . import channel_digest_batch as batch
+    from . import perspective_report as pr
+
+    sources = bot_access.source_channels(conn, bot=pr.BOT)
+    out: dict = {"counts": source_counts(sources), "orgs": []}
+    active = batch.active_channels(conn) if active is None else active
+    names = {(c.workspace, c.channel_id): c for c in rep.org_channels(conn, root, active)}
+    out["registered"] = [
+        {
+            "workspace": ws,
+            "channelId": ch,
+            "label": names[(ws, ch)].label if (ws, ch) in names else _label(root, ws, ch),
+            "active": (ws, ch) in set(active),
+        }
+        for ws, ch in sorted(sources)
+    ]
+    codes = list(dict.fromkeys(o.strip().upper() for o in orgs or () if o.strip()))
+    by_channel: dict[str, set[str]] = {}
+    for ws, ch in sources:
+        by_channel.setdefault(ch, set()).add(ws)
+    for code in codes:
+        scope = rep.org_scope(conn, code)
+        rows = []
+        for c in sorted(names.values(), key=lambda c: (c.workspace, c.channel_id)):
+            if c.org_code not in scope:
+                continue
+            rows.append(
+                {
+                    "workspace": c.workspace,
+                    "channelId": c.channel_id,
+                    "label": c.label,
+                    "source": (c.workspace, c.channel_id) in sources,
+                    "elsewhere": sorted(by_channel.get(c.channel_id, set()) - {c.workspace}),
+                }
+            )
+        out["orgs"].append({"code": code, "channels": rows})
+    return out
+
+
+def vip_source_lines(report: dict) -> list[str]:
+    counts = report["counts"]
+    lines = [
+        "VIP 근거 채널(vipbot, 해제 안 된 것): "
+        + (", ".join(f"{ws} {n}개" for ws, n in counts.items()) if counts else "없음")
+    ]
+    for r in report["registered"]:
+        tail = "" if r["active"] else " (수집 중 아님 — digest 가 만들어지지 않음)"
+        lines.append(f"  {r['workspace']}:{r['channelId']} [{r['label'] or '?'}]{tail}")
+    for org in report["orgs"]:
+        rows = org["channels"]
+        inside = sum(1 for r in rows if r["source"])
+        lines.append(f"조직 {org['code']}: 수집 중인 조직 채널 {len(rows)}개 중 VIP 근거 {inside}개")
+        for r in rows:
+            mark = "근거" if r["source"] else "근거 아님"
+            extra = (
+                f" — 같은 채널 ID 가 {', '.join(r['elsewhere'])} 로 등록됨(워크스페이스가 달라 안 열림)"
+                if r["elsewhere"]
+                else ""
+            )
+            lines.append(f"  [{r['label']}] {r['workspace']}:{r['channelId']} {mark}{extra}")
+    return lines
+
+
 def format_lines(result: dict) -> list[str]:
     """CLI 출력. 운영자가 좁힐 수 있게 후보 조직 목록과 줄마다 사유를 보인다."""
     lines = [
@@ -543,6 +693,38 @@ def format_lines(result: dict) -> list[str]:
         extra = f" 블록 {r['blocks']}" if r.get("blocks") else ""
         code = f" ({r['code']})" if r["code"] else ""
         lines.append(f"  {r['user']} · {r['org']} · {r['bot']}: {r['status']}{code}{extra}")
+    if "vipSources" in result:
+        counts = result["vipSources"]
+        lines.append(
+            "  VIP 근거 채널(bot_source_channel, vipbot): "
+            + (", ".join(f"{ws} {n}개" for ws, n in counts.items()) if counts else "없음")
+        )
+        for code, got in (result.get("vipBlocks") or {}).items():
+            lines.append(f"  {code} 블록별 VIP 근거 판정 (워크스페이스:채널 ID):")
+            for b in got["blocks"]:
+                mark = "근거" if b["source"] else "근거 아님"
+                lines.append(
+                    f"    [{b['label']}] {b['workspace']}:{b['channelId']} 항목 {b['items']} — {mark}"
+                )
+            for c in got["registeredNoDigest"]:
+                lines.append(
+                    f"    [{c['label']}] {c['workspace']}:{c['channelId']} — 근거로 등록됐지만 "
+                    "그 기간 digest 블록 없음"
+                )
+        for code, missing in (result.get("vipExcluded") or {}).items():
+            lines.append(f"  {code} 에서 VIP 근거가 아니라 VIPBot 보고에서 빠지는 채널 {len(missing)}개:")
+            for m in missing:
+                extra = (
+                    f" — 같은 채널 ID 가 다른 워크스페이스({', '.join(m['elsewhere'])})로 등록됨"
+                    if m["elsewhere"]
+                    else ""
+                )
+                lines.append(f"    [{m['label']}] {m['workspace']}:{m['channelId']}{extra}")
+        if result.get("vipExcluded"):
+            lines.append(
+                "  → 콘솔의 VIPBot 근거 채널 등록(/api/bot-sources, bot=vipbot)에 위 (워크스페이스, 채널)을 "
+                "넣으면 실립니다."
+            )
     lines.append(f"  합계 {result['totals']}")
     if "summaryCalls" in result:
         lines.append(f"  실제 발송 시 조직장 관점 머리 요약(LLM) 호출 {result['summaryCalls']}회")
@@ -585,11 +767,16 @@ __all__ = [
     "BOTS",
     "REASONS",
     "Tester",
+    "block_sources",
     "clients_for",
     "collect_orgs",
     "format_lines",
+    "not_source",
     "period_for",
     "resolve_testers",
     "run",
+    "source_counts",
     "validate",
+    "vip_source_lines",
+    "vip_source_report",
 ]
