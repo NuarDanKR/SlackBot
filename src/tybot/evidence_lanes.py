@@ -1076,6 +1076,17 @@ def note_lanes(stats: dict) -> None:
     trail.append(dict(stats))
 
 
+def annotate_last(path: str, extra: dict) -> None:
+    """방금 남긴 `path` 기록에 키를 더한다(예: 호출 뒤에야 아는 `inputBudget`). 없으면 새로 남긴다."""
+    trail = _lane_trail.get()
+    if trail is None:
+        return
+    if trail and trail[-1].get("path") == path:
+        trail[-1].update(extra)
+        return
+    note_lanes({"path": path, **extra})
+
+
 # --- 파일 추적(QA `lane_stats.fileTrace`, B-113 3-3) ---------------------------------
 #
 # 계약: lane 기록 한 건마다 `fileTrace` 사전 하나. **파일 ID 와 고정 코드뿐**이다(이름·본문 없음).
