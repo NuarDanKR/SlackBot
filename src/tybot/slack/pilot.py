@@ -35,6 +35,7 @@ from .. import (
     evidence_view,
     heartbeat,
     master_planner,
+    ops_facts,
     reviewers,
     schedule_dm,
     specialist_router,
@@ -4189,6 +4190,8 @@ class WorkspaceBot:
                     client=client,
                     user_id=user_id,
                     asks_about_our_sources=task.asks_about_our_sources,
+                    # 명단 공개는 DM 에서만 — 채널 답은 다른 사람도 본다(원칙 3).
+                    private_place=str(channel_id or "").startswith("D"),
                 ))
                 continue
             # 아카이브 근거 답변은 엔진 출력을 **그대로** 쓴다 - 출처가 붙어 있으므로
@@ -5084,6 +5087,7 @@ class WorkspaceBot:
         client,
         user_id: str,
         asks_about_our_sources: bool = False,
+        private_place: bool = False,
     ) -> str:
         """봇 자신에 대한 답변. 사실은 코드가, 문장은 LLM 이 만든다.
 
@@ -5092,6 +5096,18 @@ class WorkspaceBot:
         LLM 은 '질문에 대한 첫 문장'만 쓴다.
         """
         router = getattr(self.engine, "router", None)
+        if kind == ops_facts.KIND:
+            # 운영 사실(누가 봇을 쓸 수 있나·봇 연결)은 **정본 DB 고정 질의**로만 답한다.
+            # LLM 이 문장을 다시 쓰지 않는다 — 판정 코드·인원 수가 조용히 바뀔 수 있다.
+            # TYBot·VIPBot 이 같은 함수를 부른다(봇별 런타임 없음, B-105).
+            return ops_facts.answer(
+                question,
+                connect=db_connect,
+                workspace=self.workspace,
+                slack_user=str(user_id or ""),
+                current_bot=str(getattr(self, "bot_name", "") or ""),
+                private_place=private_place,
+            )
         if kind == "memory":
             command_reply = self._personal_memory_command(question, user_id)
             if command_reply is not None:

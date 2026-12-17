@@ -74,6 +74,8 @@ KIND_MAP = {
     "memory": SYSTEM,
     "smalltalk": SYSTEM,
     "out_of_scope": SYSTEM,
+    # 운영 사실(권한·봇 연결)은 정본 DB 고정 질의로 코드가 답한다 — 전문 봇·아카이브가 아니다.
+    "ops_fact": SYSTEM,
     "ingest": WRITE,
     "ingest_all": WRITE,
     "feedback": WRITE,

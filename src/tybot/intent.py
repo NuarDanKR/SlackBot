@@ -15,6 +15,7 @@ import string
 from dataclasses import dataclass, field, replace
 from time import monotonic as _monotonic
 
+from . import ops_facts
 from .gateway.base import Message, Sensitivity
 from .gateway.cost import CostLimitExceeded
 from .gateway.router import ModelNotAllowed, Router, UnknownModel
@@ -78,7 +79,7 @@ class PlannerOutputTruncated(PlannerOutputError):
 
 KINDS = (
     "status", "help", "summary", "search", "advice", "smalltalk", "out_of_scope",
-    "ingest", "ingest_all", "memory", "feedback",
+    "ingest", "ingest_all", "memory", "feedback", "ops_fact",
 )
 
 CLASSIFIER_PROMPT = """너는 사내 Slack 아카이브 봇의 **라우터**다. 질문에 답하지 말고 분류만 한다.
@@ -86,6 +87,11 @@ CLASSIFIER_PROMPT = """너는 사내 Slack 아카이브 봇의 **라우터**다.
 kind 를 하나 고른다:
 - status: 봇 자신의 상태를 **묻는** 질문 (연결·가동·수집 현황·사용 모델·설정)
   (예: "너 상태 어때", "연결됐어?", "잘 돌아가?", "무슨 모델 써?", "몇 건 모았어?")
+- ops_fact: **봇의 현재 운영 사실**을 묻는 질문 — 누가 어떤 봇(VIPBot 등)을 쓸 수 있는지·권한이
+  부여됐는지·봇 보고 DM 을 받는지·봇이 어느 워크스페이스에 연결됐는지
+  (예: "VIPBot과 DM 가능한 인원은 누구야?", "VIP봇 권한 있는 사람 명단", "나도 VIPBot 쓸 수 있어?")
+  주의: 답은 Slack 대화가 아니라 운영 DB 에 있다. 봇을 가리키지 않는 업무 권한·결재권 질문
+  ("법무팀 결재 권한 누구야?")은 ops_fact 가 아니라 search 다.
 - ingest: 지금 이 채널의 대화를 **수집하라는 지시** (질문이 아니라 명령)
   (예: "수집해", "내용 수집해", "이 채널 취합해줘", "대화 모아줘", "긁어와")
 - ingest_all: **모든 채널**을 수집하라는 지시 (예: "전체 수집해", "모든 채널 수집", "다 모아줘")
@@ -493,7 +499,10 @@ class Intent:
 # 출처가 붙어 있으므로 다시 생성하면 원칙 2(출처 강제)가 깨진다.
 ARCHIVE_KINDS = ("summary", "search", "advice")
 # 봇 자신에 대한 답변. 사실은 코드가 만들고 문장은 LLM 이 쓴다(compose.py).
-SELF_KINDS = ("status", "help", "memory", "smalltalk", "out_of_scope")
+#
+# `ops_fact` 는 아카이브가 아니라 **정본 DB 고정 질의**(`ops_facts`)로 답한다 — 권한·봇 연결 같은
+# 지금의 운영 상태는 대화에 적힌 사실이 아니다(2026-12-17 「VIPBot DM 가능 인원」 사례).
+SELF_KINDS = ("status", "help", "memory", "smalltalk", "out_of_scope", "ops_fact")
 # 쓰기 동작. 절대 다른 의도와 섞지 않는다 - 무엇을 실행하는지 모호하면 실행하지 않는다.
 WRITE_KINDS = ("ingest", "ingest_all", "feedback")
 
@@ -543,6 +552,9 @@ def classify_by_rule(text: str) -> Intent:
     """LLM 없이 판단. 분류기 장애 시 폴백 경로."""
     if MEMORY_RE.search(text):
         return Intent("memory", source="regex")
+    # 「VIPBot 과 대화 가능한 사람」 은 자료 능력 질문(`대화 … 가능`)보다 먼저 본다.
+    if ops_facts.asks_ops_fact(text):
+        return Intent("ops_fact", source="regex")
     if is_source_capability(text):
         return Intent("help", source="regex", asks_about_our_sources=True)
     if STATUS_RE.search(text):
@@ -915,7 +927,7 @@ def plan_by_rule(text: str) -> list[Intent]:
     return tasks
 
 
-_DETERMINISTIC_PLAN_KINDS = frozenset({"status", "help", "ingest", "ingest_all"})
+_DETERMINISTIC_PLAN_KINDS = frozenset({"status", "help", "ingest", "ingest_all", "ops_fact"})
 
 #: 규칙으로 확정해도 되는 「짧은 명령」 의 최대 길이(공백·구두점·멘션 제외).
 #: `도움말`·`상태`·`연결 상태 확인해줘` 는 들어오고, 문장으로 된 질문·불만은
@@ -1393,6 +1405,13 @@ def plan(
                     kind = "search"
             if asks_about_sources:
                 kind = "help"
+            # **운영 사실은 코드가 정본으로 보낸다.** 봇을 가리키는 권한·연결 질문을 분해기가
+            # search 로 보내면 Slack 원문에서 명단을 찾다 「없다」 고 답한다(2026-12-17). 반대로
+            # 봇을 가리키지 않는 조각을 ops_fact 로 고르면 업무 질문이 아카이브를 잃는다.
+            if kind != "ops_fact" and kind in ARCHIVE_KINDS and ops_facts.asks_ops_fact(question):
+                kind = "ops_fact"
+            elif kind == "ops_fact" and not ops_facts.mentions_bot(question):
+                kind = "search"
             # **범위와 문서 종류는 코드가 정한다.** 모델에게 맡기면 「보고」 에서
             # 「회계보고」·「사고보고」 로 번지거나, 「여태까지」 를 임의 기간으로
             # 바꿔 버린다. 둘 다 묻지 않은 자료를 근거에 섞는 길이다(§9).
