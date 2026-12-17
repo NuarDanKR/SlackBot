@@ -50,6 +50,42 @@ class AnthropicProvider:
             self._client = anthropic.Anthropic(api_key=self._api_key)
         return self._client
 
+    def count_tokens(
+        self,
+        spec: ModelSpec,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[ToolSpec] = (),
+        timeout_seconds: float | None = None,
+    ) -> int:
+        """`messages.count_tokens` — 보낼 요청과 **같은 모양**의 입력 토큰 수.
+
+        과금 없는 API 지만 별도 rate limit 과 왕복 지연이 있다. 게이트웨이 관문은 바이트
+        상한이 한도를 넘을 때만 이것을 부른다(`gateway.input_budget`).
+        """
+        client = self._get_client()
+        system = "\n\n".join(m.content for m in messages if m.role == "system")
+        request: dict = {
+            "model": spec.model,
+            "messages": [
+                {"role": m.role, "content": m.content}
+                for m in messages
+                if m.role in ("user", "assistant")
+            ],
+        }
+        if system:
+            request["system"] = [{"type": "text", "text": system}]
+        if tools:
+            request["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+                for t in tools
+            ]
+        if timeout_seconds is not None:
+            if timeout_seconds <= 0:
+                raise ProviderTimeout("남은 시간이 없어 토큰을 세지 않았습니다.")
+            request["timeout"] = timeout_seconds
+        return int(client.messages.count_tokens(**request).input_tokens)
+
     def complete(
         self,
         spec: ModelSpec,
