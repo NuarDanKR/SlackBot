@@ -36,7 +36,16 @@ from pathlib import Path
 from typing import ClassVar
 
 from . import clarify as _clarify
-from . import document_evidence, documents, evidence_lanes, file_cues, kst, summary_guide
+from . import (
+    document_evidence,
+    documents,
+    evidence_lanes,
+    file_cues,
+    kst,
+    ranked_summary,
+    summary_budget,
+    summary_guide,
+)
 from .access import RequestContext, can_access
 from .archive.attachment_reader import is_attachment_doc
 from .archive.store import (
@@ -51,7 +60,7 @@ from .audit import CONFIRM_MARK as _AUDIT_CONFIRM_MARK
 from .channel_context import CHANNEL_LIVE_MESSAGES
 from .channels import source_label
 from .evidence_refs import MAX_REFS, live_ref, ref_from_hit, refs_from_hits
-from .gateway.base import Message, Sensitivity
+from .gateway.base import InputBudgetExceeded, Message, Sensitivity
 from .gateway.cost import CostLimitExceeded
 from .gateway.router import ModelNotAllowed, Router, UnknownModel
 from .intent import (
@@ -1922,6 +1931,41 @@ def _with_coverage(text: str, coverage: str) -> str:
     return f"{body}\n\n{coverage}" if body else coverage
 
 
+#: 입력 한도 초과 때 근거를 줄여 다시 계획하는 횟수. 매번 입력이 절반 이하로 줄어든다.
+SUMMARY_REPLANS_MAX = 2
+
+
+def _input_too_large(model, hits: int, *, coverage: str = "") -> Answer:
+    """입력 한도 초과의 사용자 답. provider 원문·요청 ID 없이 고정 코드만(`failures`)."""
+    from .failures import INPUT_TOO_LARGE
+
+    return Answer(_with_coverage(INPUT_TOO_LARGE, coverage), [], model, 0.0, hits, "error")
+
+
+def _note_input_budget(*, resp=None, exc=None, replans: int = 0, fit=None) -> None:
+    """공통 요약 호출의 입력 판정을 QA(`lane_stats[].inputBudget`)에 남긴다. 본문 없음."""
+    if resp is not None:
+        info = {
+            "model": str(getattr(resp, "model", "") or ""),
+            "inputTokens": int(getattr(resp, "input_estimate_tokens", 0) or 0),
+            "inputLimit": int(getattr(resp, "input_limit_tokens", 0) or 0),
+            "method": str(getattr(resp, "input_estimate_method", "") or ""),
+            "replans": int(replans),
+        }
+    else:
+        info = {
+            "model": str(getattr(exc, "model", "") or ""),
+            "inputTokens": int(getattr(exc, "input_tokens", 0) or 0),
+            "inputLimit": int(getattr(exc, "limit", 0) or 0),
+            "method": str(getattr(exc, "method", "") or ""),
+            "replans": int(replans),
+            "error": InputBudgetExceeded.code,
+        }
+    if fit is not None:
+        info.update(fit.stats())
+    evidence_lanes.annotate_last(evidence_lanes.PATH_SUMMARIZE, {"inputBudget": info})
+
+
 def _blocks_from_hits(hits: list[SearchHit], ctx) -> tuple[list, list, list, int]:
     """복원된 근거 줄을 채널별 블록으로 묶는다.
 
@@ -2063,8 +2107,14 @@ class AnswerEngine:
         summary_model: str = "",
         live_reader=None,
         semantic_reader=None,
+        digest_reader=None,
     ) -> None:
         self._store = store
+        # 순위 요약(「top 10」)의 digest 항목 읽기 `(채널 쌍들, 시작일) -> [DigestItem] | None`.
+        # 비우면 운영 DB(`ranked_summary.db_digest_items`) — DB 가 없으면 원문 보완만 한다.
+        self._digest_reader = (
+            digest_reader if digest_reader is not None else ranked_summary.db_digest_items
+        )
         self._router = router
         if semantic_reader is None and isinstance(router, Router) and isinstance(store, ArchiveStore):
             from .semantic_retrieval import SemanticReader
@@ -2654,6 +2704,24 @@ class AnswerEngine:
         cutoff = "" if all_time else kst.period_cutoff(days)
         wanted_docs = [d for d in (document_query or []) if d]
         coverage = ""
+        # 「최근 N일 핵심 사안 top 10」 — 원문을 통째로 싣지 않고 digest 로 채널별 후보를 고른 뒤
+        # 원문으로 다시 확인해 쓴다(2026-12-17 VIPBot 입력 초과). 공통 요약 경로에서만 탄다.
+        ranked = (
+            None if (scoped or wanted_docs or all_time) else ranked_summary.parse(question or "")
+        )
+        if (
+            ranked is not None
+            and visible_docs
+            and days <= ranked_summary.MAX_DAYS
+            and (
+                self._summary_engine == "internal"
+                or (self._specialist is None and self._master_answers_allowed(ctx))
+            )
+        ):
+            return self._ranked_summary(
+                ctx, ranked, visible_docs, days=days, cutoff=cutoff, model=model,
+                question=question or "", task=task,
+            )
         if wanted_docs and not scoped:
             blocks, citations, specialist_parts, summary_hits, total, coverage = (
                 self._document_set_blocks(
@@ -3008,49 +3076,75 @@ class AnswerEngine:
 
         # 공통 요약 경로. `summary_engine=internal`(B-106) 이면 운영 봇의 길이고,
         # 아니면 전문 봇 계층이 없는 설치(단위 테스트)나 rollout 관문을 연 경우다.
+        # **근거 예산**(2026-12-17 입력 초과). 모델 입력 한도와 운영 상한 중 작은 쪽 안으로,
+        # 채널마다 고르게 줄인다 — 앞에서부터 자르면 뒤쪽 채널이 통째로 빠진다.
+        system_text = _with_user_memory(self._prompts.summary, ctx)
+        question_text = question or f"최근 {days}일 진행 상황을 정리해 주세요."
+        fit = summary_budget.fit_parts(
+            specialist_parts,
+            part_kinds,
+            self._summary_evidence_budget(model, system_text, question_text),
+        )
         _note_summary_lanes(
-            lane_stats,
-            [hits for _block, _cites, hits in specialist_parts],
+            {**lane_stats, **fit.stats()},
+            [hits for _block, _cites, hits in fit.parts],
             omitted_kinds=[],
             ms=lane_ms,
         )
-        source_parts = list(specialist_parts)
-        source_blocks = [
-            block.replace("\n", f" [SOURCE_{i}]\n", 1)
-            for i, (block, _, _) in enumerate(source_parts, 1)
-        ]
-        summary_prompt = (
-            "<원문>\n"
-            + "\n\n".join(source_blocks)
-            + f"\n</원문>\n\n질문: {question or f'최근 {days}일 진행 상황을 정리해 주세요.'}"
-            + "\n\n답변에 실제로 사용한 원문 블록마다 해당 문장 끝에 "
-            "[[SOURCE_번호]]를 붙이세요. 사용하지 않은 블록은 표시하지 마세요. "
-            "번호는 위 원문에 있는 것만 사용하세요."
-        )
-        summary_prompt = _with_table_directive(summary_prompt, question or "", task)
-        messages = [
-            Message("system", _with_user_memory(self._prompts.summary, ctx)),
-            Message("user", summary_prompt),
-        ]
-        try:
-            resp = self._router.complete(
-                messages,
-                model=model or self._summary_model or None,
-                sensitivity=self._sensitivity,
-                max_tokens=max(self._output_limit(2048), SUMMARY_OUTPUT_TOKENS),
-                cache_scope=_response_cache_scope(
-                    ctx,
-                    summary_hits,
-                    self._store.root,
-                    namespace=self._response_cache_namespace,
-                ),
+        replans = 0
+        while True:
+            source_parts = list(fit.parts)
+            source_blocks = [
+                block.replace("\n", f" [SOURCE_{i}]\n", 1)
+                for i, (block, _, _) in enumerate(source_parts, 1)
+            ]
+            summary_prompt = (
+                "<원문>\n"
+                + "\n\n".join(source_blocks)
+                + f"\n</원문>\n\n질문: {question_text}"
+                + "\n\n답변에 실제로 사용한 원문 블록마다 해당 문장 끝에 "
+                "[[SOURCE_번호]]를 붙이세요. 사용하지 않은 블록은 표시하지 마세요. "
+                "번호는 위 원문에 있는 것만 사용하세요."
             )
-        except (UnknownModel, ModelNotAllowed) as e:
-            return Answer(f"모델 선택 오류: {e}", [], model, 0.0, total, "error")
-        except CostLimitExceeded as e:
-            return Answer(
-                f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, total, "error"
-            )
+            summary_prompt = _with_table_directive(summary_prompt, question or "", task)
+            messages = [
+                Message("system", system_text),
+                Message("user", summary_prompt),
+            ]
+            try:
+                resp = self._router.complete(
+                    messages,
+                    model=model or self._summary_model or None,
+                    sensitivity=self._sensitivity,
+                    max_tokens=max(self._output_limit(2048), SUMMARY_OUTPUT_TOKENS),
+                    cache_scope=_response_cache_scope(
+                        ctx,
+                        summary_hits,
+                        self._store.root,
+                        namespace=self._response_cache_namespace,
+                    ),
+                )
+                break
+            except InputBudgetExceeded as exc:
+                # 같은 입력을 다시 보내지 않는다 — 예산을 절반으로 줄여 다시 고른다.
+                smaller = fit.used // 2
+                if replans >= SUMMARY_REPLANS_MAX or smaller < summary_budget.MIN_PART_BYTES:
+                    _note_input_budget(exc=exc, replans=replans)
+                    return _input_too_large(model, total)
+                replans += 1
+                logger.warning(
+                    "summary 입력 한도 초과 ws=%s tokens=%d limit=%d — 예산 %d→%d 로 재계획",
+                    ctx.workspace, exc.input_tokens, exc.limit, fit.used, smaller,
+                )
+                fit = summary_budget.fit_parts(specialist_parts, part_kinds, smaller)
+            except (UnknownModel, ModelNotAllowed) as e:
+                return Answer(f"모델 선택 오류: {e}", [], model, 0.0, total, "error")
+            except CostLimitExceeded as e:
+                return Answer(
+                    f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, total, "error"
+                )
+        _note_input_budget(resp=resp, replans=replans, fit=fit)
+        coverage = summary_budget.with_line(coverage, summary_budget.coverage_line(fit))
 
         generation_cost = resp.cost_usd
         retried_summary = False
@@ -3083,7 +3177,7 @@ class AnswerEngine:
                 )
                 generation_cost += resp.cost_usd
                 retried_summary = True
-            except (UnknownModel, ModelNotAllowed, CostLimitExceeded) as exc:
+            except (UnknownModel, ModelNotAllowed, CostLimitExceeded, InputBudgetExceeded) as exc:
                 logger.warning("summary empty-output retry failed: %s", type(exc).__name__)
                 return Answer(
                     "요약 모델이 본문을 생성하지 못했습니다. 범위를 좁혀 다시 요청해 주세요.",
@@ -3114,7 +3208,7 @@ class AnswerEngine:
                 generation_cost += shorter.cost_usd
                 if shorter.text.strip():
                     resp = shorter
-            except (UnknownModel, ModelNotAllowed, CostLimitExceeded) as exc:
+            except (UnknownModel, ModelNotAllowed, CostLimitExceeded, InputBudgetExceeded) as exc:
                 logger.warning("summary truncated-output retry failed: %s", type(exc).__name__)
         logger.info(
             "summary ws=%s engine=%s days=%d channels=%d lines=%d model=%s cost=$%.4f",
@@ -3170,6 +3264,100 @@ class AnswerEngine:
             attachment_refs=_attachment_refs(self._store.root, context_hits),
             subject_terms=list(terms or []),
             context_resolution="transmitted_evidence",
+        )
+
+    def _summary_evidence_budget(self, model, system_text: str, question_text: str) -> int:
+        """공통 요약 근거의 토큰 상한(UTF-8 바이트). 모델 허용 입력 − 프롬프트 몫, 운영 상한 안."""
+        cap = summary_budget.evidence_cap()
+        allowance = getattr(self._router, "input_allowance", None)
+        if allowance is None:
+            return cap
+        try:
+            allowed = allowance(
+                model or self._summary_model or None,
+                max_tokens=max(self._output_limit(2048), SUMMARY_OUTPUT_TOKENS),
+                sensitivity=self._sensitivity,
+            )
+        except Exception:  # noqa: BLE001 - 모델 오류는 호출 자리에서 사용자 문구로 낸다
+            return cap
+        overhead = (
+            len(system_text.encode("utf-8"))
+            + len(question_text.encode("utf-8"))
+            + summary_budget.PROMPT_SLACK_BYTES
+        )
+        return max(summary_budget.MIN_PART_BYTES, min(cap, int(allowed) - overhead))
+
+    def _ranked_summary(
+        self, ctx, ranked, visible_docs, *, days: int, cutoff: str, model, question: str, task
+    ) -> Answer:
+        """「top N」 순위 요약(`ranked_summary`). 출처는 원문 좌표, 범위는 코드가 센다."""
+        outcome = ranked_summary.run(
+            store=self._store,
+            router=self._router,
+            ctx=ctx,
+            question=question,
+            request=ranked,
+            days=days,
+            cutoff=cutoff,
+            end=kst.today().isoformat(),
+            visible_docs=visible_docs,
+            system_prompt=_with_user_memory(self._prompts.summary, ctx),
+            model=model or self._summary_model or None,
+            sensitivity=self._sensitivity,
+            max_tokens=max(self._output_limit(2048), SUMMARY_OUTPUT_TOKENS),
+            digest_reader=self._digest_reader,
+            table_directive=lambda text: _with_table_directive(text, question, task),
+        )
+        coverage = ranked_summary.coverage(outcome.stats)
+        evidence_lanes.note_lanes(
+            {
+                "path": evidence_lanes.PATH_SUMMARIZE,
+                "rankedSummary": outcome.stats.to_json(),
+                "inputBudget": dict(outcome.input_estimate) or {"replans": outcome.stats.replans},
+            }
+        )
+        logger.info(
+            "ranked summary ws=%s top=%d channels=%d digest=%d raw=%d final=%d calls=%d error=%s",
+            ctx.workspace, ranked.top_n, outcome.stats.channels_visible,
+            outcome.stats.channels_digest, outcome.stats.channels_raw, outcome.stats.final,
+            outcome.stats.llm_calls, outcome.error or "-",
+        )
+        if outcome.error == "input-too-large":
+            return _input_too_large(outcome.model, 0, coverage=coverage)
+        if outcome.error == "empty_output":
+            return Answer(
+                "요약 모델이 본문을 생성하지 못했습니다. 원문은 읽었지만 답변을 완료하지 "
+                "못했으므로, 범위를 좁혀 다시 요청해 주세요.",
+                [], outcome.model, outcome.cost, 0, "error",
+            )
+        if outcome.error or not outcome.text:
+            return Answer(
+                _with_coverage(
+                    f"최근 {days}일 자료에서 현재 권한으로 원문을 다시 확인할 수 있는 핵심 사안 후보를"
+                    " 찾지 못했습니다. 추측으로 답하지 않습니다.",
+                    coverage,
+                ),
+                [],
+                outcome.model,
+                outcome.cost,
+                0,
+                "no_hits",
+            )
+        used_hits = [hit for cand in outcome.used for hit in cand.hits]
+        context_hits = used_hits or [hit for cand in outcome.pool for hit in cand.hits]
+        citations = list(dict.fromkeys(_blocks_from_hits(used_hits, ctx)[1])) if used_hits else []
+        citations.extend(_attachment_source_links(used_hits))
+        return Answer(
+            _with_coverage(outcome.text, coverage),
+            citations,
+            outcome.model,
+            outcome.cost,
+            len(used_hits),
+            "answered",
+            evidence_refs=refs_from_hits(context_hits, self._store.root),
+            attachment_refs=_attachment_refs(self._store.root, context_hits),
+            context_resolution="transmitted_evidence",
+            required_capability=str(getattr(task, "required_capability", "") or ""),
         )
 
     def advise(

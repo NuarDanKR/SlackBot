@@ -163,6 +163,11 @@ def test_repeated_requests_do_not_grow_memory(tmp_path):
     store = ArchiveStore(tmp_path)
 
     store.visible_docs(CTX)  # 캐시 채우기
+    # 경로 조각 문자열을 측정 동안 살려 둔다. `pathlib` 은 조각을 `sys.intern` 하는데, 조각이
+    # 죽었다 살아나면 인터프리터 전역 intern 표가 측정 중에 한 번 재구성될 수 있다(수 MB).
+    # 그 시점은 프로세스에 든 문자열 총량(불러온 모듈 수·시험 순서)에 달려 있어 이 저장소의
+    # 코드와 무관하게 흔들렸다(2026-12-17). 여기서 재는 것은 **호출마다 쌓이는지**다.
+    alive = [p.resolve().parts for p in (tmp_path, *tmp_path.rglob("*"))]
     gc.collect()
     tracemalloc.start()
     try:
@@ -175,6 +180,7 @@ def test_repeated_requests_do_not_grow_memory(tmp_path):
         current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
+    assert alive
 
     # 첨부 본문 전체가 호출마다 다시 만들어지던 때는 여기서 수십 배가 났다.
     # 느슨하게 잡아도(1MiB) 고친 뒤 실측은 그 한참 아래다.
