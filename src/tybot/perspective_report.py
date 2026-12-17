@@ -365,7 +365,7 @@ def _store(
         stats.reports += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
     for rec in unit.recipients:
         stats.deliveries += rep.queue_delivery(
-            conn, rid, unit.code, kind, start, DELIVERY_CHANNEL, rec
+            conn, rid, unit.code, kind, start, DELIVERY_CHANNEL, rec, stats.skipped
         )
     return rev, rid
 
@@ -386,13 +386,16 @@ def title_of(org_code: str, org_names_by_code: dict[str, str] | None = None) -> 
     return title
 
 
-def render(title: str, kind: str, start: date, blocks: list[dict], *, summary: str = "") -> str:
+def render(
+    title: str, kind: str, start: date, blocks: list[dict], *, summary: str = "", head: str = ""
+) -> str:
     """조직마다 머리를 달고 채널 블록을 그린다. 블록 그리기는 조직장 보고와 같은 함수다.
 
     `summary` 는 받는 사람에게 보이는 문장만 남긴 관점 머리 요약이다(없으면 조립만).
+    `head` 를 주면 머리를 바꾼다(시험 발송).
     """
     parts = [
-        rep.report_head(title, kind, start),
+        head or rep.report_head(title, kind, start),
         "봇이 팀 채널 기록을 자동으로 정리했습니다. 숫자·날짜는 원문을 따릅니다.",
     ]
     if summary:
@@ -601,7 +604,7 @@ def run(
             conn,
             archive,
             kind,
-            rep.period_of(kind, now.date()),
+            rep.period_of(kind, now.astimezone(KST).date()),
             vip_workspaces=vip_workspaces,
             policy=catchup_policy(policy, report_policy, now) if kind == "weekly" else policy,
             summarizer=summarizer,

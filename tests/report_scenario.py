@@ -312,6 +312,14 @@ class _Cur:
             ]
         elif flat.startswith("SELECT state FROM digest_run WHERE kind = 'report_day'"):
             self.rows = [{"state": "done"}]  # 대역의 일일 확정은 언제나 끝나 있다
+        elif flat.startswith("SELECT i.emp_no, e.active FROM user_identity i"):
+            ws, su = params
+            self.rows = [
+                {"emp_no": emp, "active": (db.employees.get(emp) or {}).get("active", True)
+                 if emp in db.employees else None}
+                for emp, w, s in db.identities
+                if w == ws and s == su
+            ]
         elif "FROM perspective_summary" in flat:
             self.rows = []
         else:

@@ -37,7 +37,7 @@
 | **WC-32** | 높음 | 의미검색의 답변 사용 정책 (B-112) | 웹콘솔 | 🔴 요청됨 — API 구현 · 정책 화면 연결 필요(B-112) | [열기](#wc-32) |
 | **WC-33** | 높음 | 소급 작업 종류·파일 탭 분량 표시 (B-113 단계 B 보완) | 웹콘솔 | 🔴 요청됨 — 소급 화면에 종류 선택·파일 탭 분량 표 필요 | [열기](#wc-33) |
 | **WC-34** | 높음 | 표가 섞였을 수 있는 옛 이미지 전사 미리보기·재처리 (B-81 후속) | 웹콘솔 | 🔴 요청됨 — API 구현 · 이미지 설명 화면에 탭 필요 | [열기](#wc-34) |
-| **WC-35** | 높음 | 보고 DM 단계 현황·새 일정·조직장 관점 — 조직장(TYBot)·관점(VIPBot) | 웹콘솔 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표·요일 칸·조직장 관점 필요 | [열기](#wc-35) |
+| **WC-35** | 높음 | 보고 DM 단계 현황·새 일정·조직장 관점 — 조직장(TYBot)·관점(VIPBot) | 웹콘솔 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표·요일 칸·조직장 관점·시험 발송 필요 | [열기](#wc-35) |
 | **WC-02** | 보통 | 봇 배포와 콘솔 배포를 끝까지 가른다 | 봇개발 | 🟠 진행중 — 배포 감지·health 완료 · 조건부 재시작 남음 | [열기](#wc-02) |
 | **WC-04** | 보통 | 콘솔 TLS — 평문 HTTP 로 운영 중 | 봇개발 | 🟠 진행중 — 화면 몫 완료 · 8787 TLS·쿠키 플래그 남음 | [열기](#wc-04) |
 | **WC-05** | 보통 | 보존 기간과 명시적 영구 보관 | 양쪽 | 🟠 진행중 — 화면 일부 완료 · 미리보기·영구보관 API 대기 | [열기](#wc-05) |
@@ -3205,7 +3205,7 @@ Vision 배치가 정책·ACL·무료 한도를 다시 본 뒤 한다. 새 결과
 
 | | |
 |---|---|
-| 상태 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표·요일 칸·조직장 관점 필요 |
+| 상태 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표·요일 칸·조직장 관점·시험 발송 필요 |
 | 우선 | 높음 |
 | 담당 | 웹콘솔 |
 | 등록 | 2026-12-16 |
@@ -3249,6 +3249,30 @@ Vision 배치가 정책·ACL·무료 한도를 다시 본 뒤 한다. 새 결과
 | 채널·digest | `no_channel`·`digest_missing`·`digest_pending`·`digest_incomplete`(보류)·`digest_partial` |
 | VIP 권한·근거 | `vip_no_client`·`vip_no_grant`·`vip_no_source`·`vip_org_inactive` |
 | 전달 | `queued`·`empty`·`slack_failed`(+ `stages.deliveries.errors` 의 Slack 코드)·`superseded` |
+
+**4) 시험 발송 — 조직장에게 가기 전에 지정한 사람에게만 (2026-12-17 추가)**
+- `POST /api/org-reports/test-send` (전체 워크스페이스 관리자, CSRF, 감사 `org_report_test_send`).
+  본문 `{workspace, slackUsers[1~5], kind: daily|weekly, date?(YYYY-MM-DD), orgs?[≤10],
+  maxOrgs?(1~10, 기본 3), bots?[tybot|vipbot](기본 둘 다), mode: preview|send, reason}`.
+- `date` 가 없으면 실제 회차와 같은 기간(일일=전날, 주간=끝난 주). 주간에 날짜를 주면 그 주 월요일.
+  `orgs` 가 없으면 조직장 보고 대상 중 그 기간 digest 가 있는 조직을 받는 사람이 볼 블록이 많은
+  순으로 `maxOrgs` 곳 — 응답 `candidates[]` 로 전체 후보를 보여 주니 화면에서 골라 좁힌다.
+- 조직장 보고(TYBot, 채널별)와 조직장 관점(VIPBot)을 만들어 **지정한 Slack 사용자에게만** DM 한다.
+  DM 머리는 「🧪 [시험] 조직장 보고 미리보기 · 조직 · 기간」. **전달 행을 쓰지 않아** 뒤의 실제
+  조직장 발송을 막지 않고, 정책·타이머가 꺼져 있어도 돈다(정책을 바꾸지 않는다).
+- 권한은 실제 발송과 같다: 그 워크스페이스의 사번 매핑(`user_identity`) → TYBot 은 받는 사람의
+  현재 채널 멤버십, VIPBot 은 VIPBot 권한 + VIP 근거 채널, 둘 다 stale 제외. 없으면 보내지 않고 사유.
+- 화면: 입력(워크스페이스·Slack ID·종류·날짜·조직)과 사유 → **「미리보기」 먼저**(`mode=preview` —
+  아무 것도 보내지 않음, `summaryCalls` = 실제 발송 시 조직장 관점 머리 요약 LLM 호출 수) →
+  확인 후 「보내기」(`mode=send`). 조직장 관점 머리 요약은 실제 회차와 같은 키로 만들어 재사용된다.
+- 응답 `{workspace, kind, periodStart, dryRun, bots, digestState, users[{user,mapped,code}],
+  candidates?[], orgs[{code,name,channels,items,reason}], results[{user,org,bot,status,code,blocks?}],
+  totals{status:수}, summaryCalls?, summaries?, reasons{code:문구}}`. **본문 없음.**
+  `status` = `would_send`·`sent`·`skipped`·`failed`. `code` 는 `no_recipient_mapping`·`inactive_employee`·
+  `org_inactive`·`no_channel`·`digest_missing`·`no_client`·`membership_unreadable`·`empty`·
+  `vip_no_client`·`vip_no_grant:<판정 코드>`·`vip_no_source`·`slack_failed:<Slack 코드>`.
+- 서버 CLI(같은 함수): `python -m tybot.org_report --test-to U… --test-workspace <ws> --kind daily
+  [--org CODE …] [--date YYYY-MM-DD] [--bot tybot|vipbot|both] [--dry-run]`.
 
 # 99. 새 요청 — 여기에 적어 주세요
 

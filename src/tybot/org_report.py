@@ -303,7 +303,14 @@ def period_deliveries(conn, org_code: str, kind: str, start: date, channel: str,
 
 
 def queue_delivery(
-    conn, report_id_: str, org_code: str, kind: str, start: date, channel: str, rec: Recipient
+    conn,
+    report_id_: str,
+    org_code: str,
+    kind: str,
+    start: date,
+    channel: str,
+    rec: Recipient,
+    skipped: dict | None = None,
 ) -> int:
     """받는 사람·기간마다 **한 통만** 큐에 넣는다. 넣었으면 1.
 
@@ -314,11 +321,21 @@ def queue_delivery(
       두 판이 모두 큐에 있으면 같은 기간 DM 이 두 통 간다(2026-12-16 결함)
     - `empty`·`failed` 는 받은 것이 아니다. 새 판에서 볼 블록이 생겼으면 다시 넣는다
       (전에는 `empty` 가 그 기간을 영원히 막았다)
+
+    `skipped` 를 주면 넣지 않은 까닭을 센다(`already_sent`·`already_<상태>`) — 「계획은 됐는데
+    0 통」 이 로그에서 설명되게 한다.
     """
     rows = period_deliveries(conn, org_code, kind, start, channel, rec.emp_no)
+    why = ""
     if any(r["status"] == "sent" for r in rows):
-        return 0
-    if any(r["report_id"] == report_id_ for r in rows):
+        why = "already_sent"
+    else:
+        same = [r for r in rows if r["report_id"] == report_id_]
+        if same:
+            why = f"already_{same[0]['status']}"
+    if why:
+        if skipped is not None:
+            skipped[why] = skipped.get(why, 0) + 1
         return 0
     old = [r["id"] for r in rows if r["status"] == "queued"]
     with conn.cursor() as cur:
@@ -415,7 +432,9 @@ def plan(
             )
             stats.reports += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         for rec in recipients:
-            stats.deliveries += queue_delivery(conn, rid, target.org_code, kind, start, "slack", rec)
+            stats.deliveries += queue_delivery(
+                conn, rid, target.org_code, kind, start, "slack", rec, stats.skipped
+            )
         conn.commit()
     return stats
 
@@ -498,10 +517,12 @@ def clip(text: str) -> str:
     )
 
 
-def render(org_name: str, kind: str, start: date, blocks: list[dict]) -> str:
-    """Slack 본문. 머리 · 안내 한 줄 · 채널 블록들."""
+def render(
+    org_name: str, kind: str, start: date, blocks: list[dict], *, head: str = ""
+) -> str:
+    """Slack 본문. 머리 · 안내 한 줄 · 채널 블록들. `head` 를 주면 머리를 바꾼다(시험 발송)."""
     parts = [
-        report_head(org_name, kind, start),
+        head or report_head(org_name, kind, start),
         "봇이 채널 기록을 자동으로 정리했습니다. 숫자·날짜는 원문을 따릅니다.",
     ]
     parts.extend(render_block(block) for block in blocks)
@@ -848,17 +869,18 @@ def run_once(
     if states:
         out["digest"] = states
     vip = perspective_report.clients_if_enabled(conn) if vip_clients is None else vip_clients
-    planned = {}
+    planned, periods = {}, {}
     for kind in kinds:
-        stats = plan(
-            conn,
-            archive,
-            kind,
-            period_of(kind, now.astimezone(KST).date()),
-            workspaces=sorted(clients),
-        )
+        start = period_of(kind, now.astimezone(KST).date())
+        periods[kind] = start.isoformat()
+        stats = plan(conn, archive, kind, start, workspaces=sorted(clients))
         planned[kind] = stats.to_json()
     out["planned"] = planned
+    if periods:
+        # 일일은 **전날**이다. 「오늘 것을 보냈는데 안 왔다」 를 가르려면 기간이 로그에 있어야 한다.
+        out["periods"] = periods
+    if not clients:
+        out["tybotClients"] = 0
     out["sent"] = send_due(conn, clients, limit=limit, now=now).to_json()
     # 관점 정책이 꺼져 있으면 아무것도 안 한다.
     out["views"] = perspective_report.run(
@@ -867,16 +889,82 @@ def run_once(
     return out
 
 
+def explain(result: dict) -> list[str]:
+    """조직장 보고(TYBot)가 한 통도 안 나간 회차의 까닭(사람이 읽는 문장). 나갔으면 빈 목록.
+
+    2026-12-17: `--kind daily` 로 돌렸는데 아무 것도 안 왔다는 보고가 있었다. 결과 JSON 의
+    수량만으로는 「digest 가 없어 보고를 안 만들었다」(emptyOrgs)와 「보고는 만들었는데 볼 채널이
+    없다」(empty)와 「이미 보낸 기간」(already_sent)이 한눈에 갈리지 않는다.
+    """
+    sent = result.get("sent") or {}
+    if sent.get("sent"):
+        return []
+    out = []
+    if result.get("reason"):
+        out.append(f"정책 단계: {result['reason']}")
+    for kind, state in (result.get("digest") or {}).items():
+        if state in DIGEST_HOLD:
+            out.append(f"{kind}: digest 준비 안 됨({state}) — 보고를 미룸")
+    if result.get("tybotClients") == 0:
+        out.append("TYBot 워크스페이스 클라이언트가 하나도 없음(토큰 설정 확인)")
+    periods = result.get("periods") or {}
+    for kind, stats in (result.get("planned") or {}).items():
+        period = periods.get(kind, "?")
+        orgs, empty = int(stats.get("orgs") or 0), int(stats.get("emptyOrgs") or 0)
+        if not orgs:
+            out.append(f"{kind}({period}): 받을 조직장이 TYBot 워크스페이스에 없음")
+        elif empty == orgs:
+            out.append(
+                f"{kind}({period}): 대상 조직 {orgs}곳 모두 그 기간 digest 항목 없음 — 보고를 만들지 않음"
+            )
+        else:
+            out.append(
+                f"{kind}({period}): 보고 {orgs - empty}곳·새 전달 {stats.get('deliveries', 0)}건"
+                f"(digest 없음 {empty}곳)"
+            )
+        for code, n in sorted((stats.get("skipped") or {}).items()):
+            out.append(f"  넣지 않음 {code}={n}")
+    if sent.get("empty"):
+        out.append(f"받는 사람이 볼 채널 블록 없음(empty) {sent['empty']}건 — 조직장이 그 채널 멤버가 아님")
+    if sent.get("failed"):
+        out.append(f"Slack 발송 실패 {sent['failed']}건(콘솔 보고 목록의 오류 코드)")
+    if sent.get("retried"):
+        out.append(f"재시도 대기 {sent['retried']}건")
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    ap = argparse.ArgumentParser(description="조직장 자동 보고(정책이 켜진 것만)")
+    ap = argparse.ArgumentParser(
+        description="조직장 자동 보고(정책이 켜진 것만) · --test-to 로 지정 사용자에게 시험 발송"
+    )
     ap.add_argument(
         "--dry-run", action="store_true", help="단계별 수량·미발송 사유만 센다(쓰지 않음)"
     )
     ap.add_argument("--kind", choices=KINDS, help="정책·시각과 무관하게 이 종류만 계획한다")
     ap.add_argument("--limit", type=int, default=50)
+    test = ap.add_argument_group(
+        "시험 발송", "지정한 Slack 사용자에게만 보고를 DM 한다(전달 행·정책 변경 없음, 권한은 그대로)"
+    )
+    test.add_argument(
+        "--test-to", action="append", default=[], metavar="SLACK_ID", help="받을 Slack 사용자 ID"
+    )
+    test.add_argument("--test-workspace", default="", help="그 사용자의 워크스페이스 키")
+    test.add_argument(
+        "--org", action="append", default=[], metavar="CODE", help="조직 코드(없으면 앞 몇 곳)"
+    )
+    test.add_argument(
+        "--date", type=date.fromisoformat, help="기간(일일=그날, 주간=그 주). 없으면 실제 회차와 같음"
+    )
+    test.add_argument("--bot", choices=("tybot", "vipbot", "both"), default="both")
+    test.add_argument("--max-orgs", type=int, default=3)
     args = ap.parse_args(argv)
+    if args.test_to or args.test_workspace:
+        if not (args.test_to and args.test_workspace):
+            ap.error("--test-to 와 --test-workspace 를 함께 주세요.")
+    elif args.org or args.date:
+        ap.error("--org·--date 는 시험 발송(--test-to)에서만 씁니다.")
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 
     from .envfile import load_env_file
@@ -894,6 +982,8 @@ def main(argv: list[str] | None = None) -> int:
     from .workspaces import ConfigError, load_workspaces
 
     now = datetime.now(KST)
+    if args.test_to:
+        return _test_main(args, url, archive, now)
     with psycopg.connect(url, row_factory=psycopg.rows.dict_row) as conn:
         if args.dry_run:
             # 단계별 수량과 미발송 사유만 센다(쓰지 않음, Slack·모델 호출 없음).
@@ -911,6 +1001,44 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         result = run_once(conn, archive, now, clients=clients, forced=args.kind, limit=args.limit)
     logger.info("보고 회차 %s", json.dumps(result, ensure_ascii=False, sort_keys=True))
+    for line in explain(result):
+        logger.info("보낸 조직장 보고 0통 — %s", line)
+    return 0
+
+
+def _test_main(args, url: str, archive: str, now: datetime) -> int:
+    """`--test-to` 시험 발송. 정책·타이머와 무관하게 돌고 전달 행을 쓰지 않는다."""
+    import psycopg
+
+    from . import report_test_send as ts
+
+    problem = ts.validate(args.test_workspace, args.test_to)
+    if problem:
+        logger.error("%s", problem)
+        return 2
+    kind = args.kind or "daily"
+    bots = ts.BOTS if args.bot == "both" else (args.bot,)
+    tybot, vip = ts.clients_for(args.test_workspace, bots)
+    with psycopg.connect(url, row_factory=psycopg.rows.dict_row) as conn:
+        result = ts.run(
+            conn,
+            archive,
+            workspace=args.test_workspace,
+            slack_users=args.test_to,
+            kind=kind,
+            now=now,
+            day=args.date,
+            orgs=args.org or None,
+            bots=bots,
+            max_orgs=args.max_orgs,
+            tybot_client=tybot,
+            vip_client=vip,
+            dry_run=args.dry_run,
+        )
+        if args.dry_run:
+            conn.rollback()
+    for line in ts.format_lines(result):
+        print(line)
     return 0
 
 

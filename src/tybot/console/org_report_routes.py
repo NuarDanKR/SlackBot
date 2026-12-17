@@ -11,14 +11,18 @@ CLAUDE.md 「운영 기능은 콘솔에」 — 보고 일정을 켜고 끄는 �
 - 재전송은 **이미 만든 보고를 다시 보낼 차례로 돌리는 것**이다. 모델을 부르지 않고 본문도
   새로 만들지 않는다. 보낼 때 받는 사람의 **그때 권한**으로 다시 거른다(`send_due`).
   이미 받은 사람(`sent`)에게는 다시 보내지 않는다 — 같은 DM 이 두 번 간다
+- 시험 발송(`POST /api/org-reports/test-send`)은 지정한 Slack 사용자에게만, 전달 행 없이,
+  실제와 같은 권한으로 보낸다. 미리보기(`mode=preview`)로 먼저 센다
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import os
 from collections.abc import Callable
-from datetime import time
+from datetime import datetime, time
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,6 +51,32 @@ class PolicyBody(BaseModel):
     #: 일일 보고 요일(ISO, 1=월). 없으면 지금 값 유지(행에 없으면 기본 화~금).
     weekdays: list[int] | None = Field(default=None, min_length=1, max_length=7)
     reason: str = Field(min_length=1, max_length=500)
+
+
+class TestSendBody(BaseModel):
+    """시험 발송 범위 — 무엇을 누구에게 보낼지 전부 명시한다(CLAUDE.md: 비용 드는 동작은 범위 명시)."""
+
+    __test__ = False  # pytest 가 시험 클래스로 모으지 않게
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    workspace: str = Field(min_length=1, max_length=40)
+    slackUsers: list[str] = Field(min_length=1, max_length=5)
+    kind: Literal["daily", "weekly"]
+    #: 없으면 실제 회차와 같은 기간(일일=전날, 주간=끝난 주).
+    day: dt.date | None = Field(default=None, alias="date")
+    #: 없으면 digest 가 있는 대상 조직 앞 `maxOrgs` 곳.
+    orgs: list[str] | None = Field(default=None, max_length=10)
+    maxOrgs: int = Field(default=3, ge=1, le=10)
+    bots: list[Literal["tybot", "vipbot"]] = Field(default=["tybot", "vipbot"], min_length=1)
+    #: preview = 수량·사유만(보내지 않음, LLM 호출 수 추정), send = 실제 DM.
+    mode: Literal["preview", "send"]
+    reason: str = Field(min_length=1, max_length=500)
+
+
+def _now() -> datetime:
+    from ..channel_digest import KST
+
+    return datetime.now(KST)
 
 
 def _master():
@@ -264,6 +294,68 @@ def build_router(
             "note": "다음 보고 타이머 회차(5분 안)에 받는 사람의 현재 권한으로 다시 걸러 보냅니다.",
         }
 
+    @router.post("/api/org-reports/test-send")
+    def test_send(body: TestSendBody, request: Request, user: ConsoleUser = user_dependency) -> dict:
+        """보고 DM 시험 발송(2026-12-17) — 지정한 Slack 사용자에게만.
+
+        조직장 보고(TYBot)와 조직장 관점(VIPBot)을 고른 조직·기간으로 만들어 지정한 사람에게만
+        보낸다. 정책·타이머와 무관하고, **전달 행을 쓰지 않아** 실제 조직장 발송을 막지 않는다.
+        권한은 실제 발송과 같다 — 매핑·VIPBot 권한·채널 멤버십·VIP 근거 채널·stale.
+        `preview` 는 보내지 않고 사람·조직·봇별 결과와 머리 요약(LLM) 호출 수만 센다.
+        응답에 본문은 없다.
+        """
+        _full_admin(user)
+        check_write_request(request)
+        from .. import report_test_send as ts
+
+        problem = ts.validate(body.workspace, body.slackUsers)
+        if problem:
+            raise HTTPException(status_code=422, detail=problem)
+        dry_run = body.mode == "preview"
+        bots = tuple(dict.fromkeys(body.bots))
+        tybot, vip = ts.clients_for(body.workspace, bots)
+        archive = os.getenv("ARCHIVE_DIR", "").strip()
+        with open_db() as conn:
+            result = ts.run(
+                conn,
+                archive,
+                workspace=body.workspace,
+                slack_users=body.slackUsers,
+                kind=body.kind,
+                now=_now(),
+                day=body.day,
+                orgs=body.orgs or None,
+                bots=bots,
+                max_orgs=body.maxOrgs,
+                tybot_client=tybot,
+                vip_client=vip,
+                dry_run=dry_run,
+            )
+            if dry_run:
+                conn.rollback()
+        try:
+            audit_event(
+                actor=user.email,
+                category="operations",
+                action="org_report_test_send",
+                target_type="org_report",
+                target_id=f"{body.kind}:{result['periodStart']}",
+                outcome="succeeded",
+                metadata={
+                    "mode": body.mode,
+                    "workspace": body.workspace,
+                    "slackUsers": list(body.slackUsers),
+                    "orgs": [o["code"] for o in result["orgs"]],
+                    "bots": list(bots),
+                    "sent": result["totals"].get("sent", 0),
+                    "totals": result["totals"],
+                    "reason": body.reason[:500],
+                },
+            )
+        except Exception:  # noqa: BLE001 - 감사 실패가 발송을 되돌리지는 못한다
+            logger.warning("조직장 보고 시험 발송 감사 기록 실패")
+        return result
+
     @router.get("/api/org-reports/funnel")
     def funnel(user: ConsoleUser = user_dependency) -> dict:
         """TYBot·VIPBot × 일일·주간 보고의 단계별 수량과 미발송 사유(2026-12-16).
@@ -316,4 +408,4 @@ def build_router(
     return router
 
 
-__all__ = ["RESENDABLE", "PolicyBody", "ResendBody", "build_router"]
+__all__ = ["RESENDABLE", "PolicyBody", "ResendBody", "TestSendBody", "build_router"]
