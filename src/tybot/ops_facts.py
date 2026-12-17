@@ -362,21 +362,15 @@ def self_status(
 
 
 def roster_admin(conn, *, workspace: str, slack_user: str) -> bool:
-    """이 Slack 사용자가 **타인 명단(이름·사번)** 을 볼 승인된 관리자인가.
+    """콘솔에 지정된 유효한 VIPBot 권한자는 개인 DM에서 명단을 볼 수 있다.
 
-    지금은 언제나 거짓이다 — 막는 쪽이 기본값(원칙 3). Slack 사용자 ↔ 명단 관리자의 정본이
-    없다. 있는 것은 서로 다른 권한이다:
-
-    - 콘솔 `console_user.role = 'admin'`: 콘솔 로그인 계정(이메일). Slack 사용자와 이어진
-      정본 매핑이 없고, 콘솔 권한이 Slack 답변 권한을 뜻하지도 않는다
-    - `EXEC_USERS`: 전 자료 통합조회. 인사·권한 명단 공개 승인이 아니다
-    - `CHANNEL_ADMIN_USERS`·Slack 워크스페이스 관리자: 채널 관리 위임
-    - `bot_access`: 봇 **사용** 권한. 명단 열람 권한이 아니다
-
-    오너가 정본(예: 콘솔에서 관리하는 「명단 열람 관리자」 사번 목록)을 정하면 여기서만 읽는다.
-    그 전까지 명단은 콘솔 > 사용자(관리자 로그인)에서 본다.
+    2026-12-17 오너 결정: 별도 관리자 명단 없이 기존 ``bot_access`` 정본을
+    명단 열람 권한으로도 쓴다. Slack 사용자와 사번 매핑, 재직, 권한 만료·철회는
+    실제 봇 사용과 동일한 ``may_use_bot`` 판정으로 확인한다.
     """
-    return False
+    return bot_access.may_use_bot(
+        conn, bot="vipbot", workspace=workspace, slack_user=slack_user
+    ).allowed
 
 
 # --- 실행 ---------------------------------------------------------------------

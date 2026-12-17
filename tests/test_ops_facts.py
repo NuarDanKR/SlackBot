@@ -11,7 +11,7 @@
 - 봇을 가리키는 운영 사실 질문은 `ops_fact` — 정본 DB 고정 질의로 답한다(아카이브 검색 없음)
 - 「권한 부여」·「지금 DM 사용 가능」·「보고 DM 수신자」 를 가른다. 모호하면 되묻는다
 - 판정은 `bot_access.decide_for_emp`·`may_use_bot` 을 **호출**한다
-- 타인 명단은 승인된 관리자 + DM 에서만. 그 밖은 본인 상태·인원 수
+- 타인 명단은 콘솔에 지정된 유효한 VIPBot 권한자 + DM 에서만. 그 밖은 본인 상태·인원 수
 - DB 오류·연결 확인 실패는 「확인하지 못함」 — 0명이 아니다
 """
 
@@ -370,10 +370,12 @@ def test_admin_in_channel_does_not_get_names():
     assert "가나다" not in reply and ops_facts.ROSTER_NOTICE in reply
 
 
-def test_default_admin_check_is_closed():
-    """승인된 명단 관리자의 정본이 아직 없다 — 기본은 막는다."""
+def test_default_admin_check_uses_vipbot_grant():
+    """실제 경로도 콘솔 VIPBot 권한으로 판정한다."""
     db = FakeDB()
-    assert ops_facts.roster_admin(db, workspace="tyexec", slack_user="UE1") is False
+    assert ops_facts.roster_admin(db, workspace="tyexec", slack_user="UE1") is True
+    for user in ("UE2", "UE3", "UE4", "UE6", "UNKNOWN"):
+        assert ops_facts.roster_admin(db, workspace="tyexec", slack_user=user) is False
     reply = ops_facts.answer(
         QUESTION,
         connect=db.connect,
@@ -384,7 +386,28 @@ def test_default_admin_check_is_closed():
         now=NOW,
         workspaces_fn=lambda bot: list(VIP_WS),
     )
-    assert "가나다" not in reply
+    assert "가나다(E1)" in reply
+
+
+def test_default_roster_stays_private_and_fails_closed():
+    db = FakeDB()
+    params = dict(
+        connect=db.connect, workspace="tyexec", current_bot="vipbot",
+        now=NOW, workspaces_fn=lambda bot: list(VIP_WS),
+    )
+    channel_reply = ops_facts.answer(
+        QUESTION, slack_user="UE1", private_place=False, **params
+    )
+    assert "가나다(E1)" not in channel_reply
+    revoked_reply = ops_facts.answer(
+        QUESTION, slack_user="UE4", private_place=True, **params
+    )
+    assert "가나다(E1)" not in revoked_reply
+    db.fail_on = "FROM user_identity"
+    failed_reply = ops_facts.answer(
+        QUESTION, slack_user="UE1", private_place=True, **params
+    )
+    assert "가나다(E1)" not in failed_reply
 
 
 def test_own_status_for_user_without_grant():
@@ -571,8 +594,7 @@ def test_common_pilot_path_answers_from_db_not_archive(tmp_path, monkeypatch, vi
     assert "지금 VIPBot DM 을 쓸 수 있는 사람" in text
     assert "KST" in text
     assert "명단이 없" not in text
-    assert "가나다" not in text  # 관리자 정본이 없으니 명단은 닫힌다
-    assert "회원님 상태:" in text
+    assert "가나다(E1)" in text  # 콘솔 VIPBot 권한자는 개인 DM에서 명단을 본다
 
 
 def test_tybot_question_about_tybot_is_not_a_roster():
