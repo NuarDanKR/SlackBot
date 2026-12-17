@@ -11,7 +11,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from threading import Lock
 
+from . import input_budget
 from .base import (
+    InputBudgetExceeded,
     LLMResponse,
     Message,
     ModelSpec,
@@ -94,42 +96,54 @@ class ModelNotAllowed(PermissionError):
 DEFAULT_REGISTRY: dict[str, ModelSpec] = {
     "claude-opus-4-8": ModelSpec(
         "claude-opus-4-8", "anthropic", 5.0, 25.0, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=1_000_000,
         supports_sampling=False,
     ),
     # 현행 Opus. **RPC worker 의 기본 모델이다**(`HERMES_RPC_MODEL` 기본값).
     "claude-opus-5-5": ModelSpec(
         "claude-opus-5-5", "anthropic", 4.0, 20.0, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=1_000_000,
         supports_sampling=False, cache_read_multiplier=0.05,
     ),
     "claude-sonnet-5-5": ModelSpec(
         "claude-sonnet-5-5", "anthropic", 2.0, 10.0, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=1_000_000,
         supports_sampling=False, cache_read_multiplier=0.05,
     ),
     "claude-sonnet-5": ModelSpec(
         "claude-sonnet-5", "anthropic", 2.0, 10.0, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=1_000_000,
         supports_sampling=False,
     ),
     "claude-haiku-5-5": ModelSpec(
         "claude-haiku-5-5", "anthropic", 0.10, 0.50, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=1_000_000,
     ),
     # 민감도는 모델 티어가 아니라 **벤더 계약(DPA/zero-retention)** 단위로 정한다.
     # Anthropic 계약 하나로 묶이므로 haiku 도 confidential 허용.
     "claude-opus-5": ModelSpec(
         "claude-opus-5", "anthropic", 5.0, 25.0, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=1_000_000,
         # 샘플링 파라미터를 제거한 모델. 보내면 400 이다.
         supports_sampling=False,
     ),
     "claude-haiku-4-5": ModelSpec(
-        "claude-haiku-4-5", "anthropic", 1.0, 5.0, Sensitivity.CONFIDENTIAL
+        "claude-haiku-4-5", "anthropic", 1.0, 5.0, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=200_000,
     ),
     # 날짜 꼬리를 붙인 옛 표기. **모델 ID 에 날짜를 붙이지 않는다** — 위가 맞는 값이다.
     # 설정에 이 값이 남아 있을 수 있어 지우지 않고 같은 자리를 가리키게 둔다.
     "claude-haiku-4-5-20251001": ModelSpec(
-        "claude-haiku-4-5", "anthropic", 1.0, 5.0, Sensitivity.CONFIDENTIAL
+        "claude-haiku-4-5", "anthropic", 1.0, 5.0, Sensitivity.CONFIDENTIAL,
+        max_input_tokens=200_000,
     ),
     # OpenAI 모델 ID/단가는 배포 시 확정. 기본은 사내(internal) 이하로 제한.
-    "gpt-4o": ModelSpec("gpt-4o", "openai", 2.5, 10.0, Sensitivity.INTERNAL),
-    "gpt-4o-mini": ModelSpec("gpt-4o-mini", "openai", 0.15, 0.6, Sensitivity.INTERNAL),
+    "gpt-4o": ModelSpec(
+        "gpt-4o", "openai", 2.5, 10.0, Sensitivity.INTERNAL, max_input_tokens=128_000
+    ),
+    "gpt-4o-mini": ModelSpec(
+        "gpt-4o-mini", "openai", 0.15, 0.6, Sensitivity.INTERNAL, max_input_tokens=128_000
+    ),
 }
 
 
@@ -458,6 +472,16 @@ class Router:
     def default_model(self) -> str:
         return self._default_model
 
+    def input_allowance(
+        self, model: str | None, *, max_tokens: int, sensitivity: Sensitivity = Sensitivity.INTERNAL
+    ) -> int:
+        """이 모델·출력 예약으로 보낼 수 있는 입력 토큰(여유 뺀 값). 호출부의 근거 예산 계획용.
+
+        관문(`complete`)과 **같은 식**이다. 계획이 이 값 안에서 근거를 고르면 관문에서 막히지
+        않는다 — 그래도 막히면 호출부는 더 좁게 다시 계획한다.
+        """
+        return input_budget.allowed_input(self.resolve(model, sensitivity), max_tokens)
+
     def restricted_to(self, model: str, *, sensitivity: Sensitivity) -> Router:
         """Share accounting but expose only one approved model and no fallback."""
         spec = self.resolve(model, sensitivity)
@@ -599,6 +623,10 @@ class Router:
         # 설정으로 받는다(`fallback_models`). 비어 있으면 폴백하지 않는다 —
         # 조용히 다른 벤더로 보내는 것이 더 나쁘다.
         last_error: Exception | None = None
+        # 입력 한도 초과는 **따로 든다.** 모든 후보가 실패했을 때 호출자가 받아야 하는 것은
+        # 「더 좁게 다시 계획하라」 는 이 예외다 — 마지막 후보의 다른 오류로 덮이면 안 된다.
+        budget_error: InputBudgetExceeded | None = None
+        estimate: input_budget.InputEstimate | None = None
         started = time.monotonic()
         for candidate in self._candidates(spec, sensitivity):
             left = _left(timeout_seconds, started)
@@ -616,6 +644,23 @@ class Router:
                     "남은 시간이 없어 다음 모델을 시작하지 않았습니다."
                 )
             provider = self._providers[candidate.provider]
+            # **호출 전 입력 관문**(모든 호출 공통). 시스템·문맥·근거·도구·출력 예약을 함께
+            # 보고, 모델 문맥 창을 넘으면 보내지 않는다 — 넘는 입력은 400 이 확실하고, 그
+            # 원문(요청 ID 포함)이 사용자 답변까지 흘렀다(2026-12-17).
+            try:
+                estimate = input_budget.check(
+                    candidate, messages, max_tokens=max_tokens, tools=tools,
+                    provider=provider, timeout_seconds=left,
+                )
+            except InputBudgetExceeded as exc:
+                budget_error = exc
+                last_error = exc
+                logger.warning(
+                    "llm_input_budget 초과 model=%s tokens=%d limit=%d method=%s"
+                    " — 보내지 않음",
+                    candidate.model, exc.input_tokens, exc.limit, exc.method,
+                )
+                continue
             try:
                 # **도구가 없으면 인자를 넘기지 않는다.** `system` · `temperature`
                 # 와 같은 이유다 — 안 쓰는 것을 보내면 그것을 모르는 구현이
@@ -628,6 +673,17 @@ class Router:
                     temperature=temperature, **extra,
                 )
             except Exception as exc:  # noqa: BLE001 - 다음 후보로 넘긴다
+                if input_budget.is_too_long_error(exc):
+                    # 관문을 지났는데 provider 가 같은 이유로 거절했다(틀 토큰이 예상보다
+                    # 컸다). 원문 대신 **고정 코드 예외**로 바꿔 올린다.
+                    exc = InputBudgetExceeded(
+                        model=candidate.model,
+                        input_tokens=input_budget.provider_tokens(exc) or estimate.tokens,
+                        limit=estimate.limit,
+                        method=input_budget.METHOD_PROVIDER,
+                        output_reserve=max_tokens,
+                    )
+                    budget_error = exc
                 last_error = exc
                 # **예외 종류만 찍으면 원인을 못 가린다.** 400 의 이유는 응답
                 # 본문에 있다(2026-09-08 실측: `error=BadRequestError` 한 줄뿐이라
@@ -647,7 +703,15 @@ class Router:
                 )
             break
         else:
+            if budget_error is not None:
+                raise budget_error
             raise last_error if last_error else UnknownModel("호출할 모델이 없습니다")
+        resp = replace(
+            resp,
+            input_estimate_tokens=estimate.tokens,
+            input_estimate_method=estimate.method,
+            input_limit_tokens=estimate.limit,
+        )
         self._cost.record(resp.cost_usd)
         cache_stats = self._record_prompt_cache(resp, candidate)
         # **어느 워크스페이스가 썼는지 로그에 남긴다.** 안 남기면 「누가 지갑을
@@ -655,6 +719,7 @@ class Router:
         workspace = current_workspace()
         logger.info(
             "llm_call model=%s provider=%s ws=%s in=%d out=%d cost=$%.4f"
+            " in_est=%d in_limit=%d in_method=%s"
             " cache_write=%d cache_read=%d cache_eligible=%s"
             " cache_hits=%d/%d cache_net_saved=$%.4f"
             " ws_today=$%.2f spent_today=$%.2f",
@@ -664,6 +729,9 @@ class Router:
             resp.input_tokens,
             resp.output_tokens,
             resp.cost_usd,
+            resp.input_estimate_tokens,
+            resp.input_limit_tokens,
+            resp.input_estimate_method,
             resp.cache_creation_input_tokens,
             resp.cache_read_input_tokens,
             resp.prompt_cache_eligible,

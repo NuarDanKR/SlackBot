@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+import re
+
 AUTH = (
     "⚠️ LLM 인증에 실패했습니다(401). 답변을 만들 수 없습니다.\n"
     "서버 관리자: `ANTHROPIC_API_KEY` 를 확인하세요 — 만료·오타이거나 값에 "
@@ -25,6 +27,15 @@ WRITE = (
     "⚠️ 저장 경로에 쓸 수 없습니다. 원문이 저장되지 않습니다.\n"
     "서버 관리자: `ARCHIVE_DIR`/`QA_LOG_DIR` 설정과 디렉터리 권한을 확인하세요."
 )
+#: 입력 한도 초과(2026-12-17 VIPBot top 10). provider 400 원문·요청 ID 는 싣지 않는다.
+INPUT_TOO_LARGE = (
+    "⚠️ 요청 범위가 너무 넓어 한 번에 처리하지 못했습니다. "
+    "기간·채널·주제를 좁혀 다시 요청해 주세요.\n"
+    "관리자 확인용 코드: `input-too-large`"
+)
+# provider HTTP 오류의 흔적. 이런 예외의 문구에는 요청 본문 조각·요청 ID 가 섞이므로
+# 사용자 답변에는 **고정 코드**만 싣는다(상세는 journald 의 `error_reason`).
+_PROVIDER_ERROR = re.compile(r"Error code: \d{3}|request_id|\breq_[A-Za-z0-9]{6,}")
 
 
 def failure_message(e: Exception) -> str:
@@ -36,8 +47,17 @@ def failure_message(e: Exception) -> str:
             "⚠️ 지금은 요청을 분류할 수 없어 답변을 만들지 않았습니다. "
             "잠시 뒤 다시 요청해 주세요."
         )
+    from .gateway.base import InputBudgetExceeded
+    from .gateway.input_budget import is_too_long_error
+
+    if isinstance(e, InputBudgetExceeded):
+        return INPUT_TOO_LARGE
     s = f"{e.__class__.__name__}: {e}"
     low = s.lower()
+    status = getattr(e, "status_code", None)
+    provider_error = isinstance(status, int) or bool(_PROVIDER_ERROR.search(s))
+    if provider_error and is_too_long_error(e):
+        return INPUT_TOO_LARGE
 
     # 비용 상한 등 우리가 직접 만든 한국어 메시지는 그대로 보여주는 게 가장 정확하다.
     if "한도" in s or "상한" in s:
@@ -52,6 +72,12 @@ def failure_message(e: Exception) -> str:
         return SCOPE
     if "read-only" in low or "readonly" in low or "permission denied" in low:
         return WRITE
+    if provider_error:
+        code = f"llm-provider-{status}" if isinstance(status, int) else "llm-provider-error"
+        return (
+            "⚠️ LLM 요청이 거절돼 답변을 만들지 못했습니다.\n"
+            f"관리자 확인용 코드: `{code}`"
+        )
     return (
         "⚠️ 요청을 처리하다 오류가 났습니다. 답변을 만들지 못했습니다.\n"
         f"관리자 확인용: `{s[:200]}`"

@@ -1,4 +1,5 @@
 """게이트웨이 공통 타입 및 프로바이더 프로토콜."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -13,6 +14,39 @@ class ProviderTimeout(TimeoutError):
     **거절과 구별한다.** 400·401 은 고칠 것이 있고 timeout 은 다시 시도하거나
     예산을 늘릴 일이다 — 한 코드로 뭉치면 둘 다 "Provider 오류" 로만 보인다.
     """
+
+
+class InputBudgetExceeded(ValueError):
+    """모델 입력 한도를 넘는 요청을 **보내기 전에** 막았다(또는 provider 가 같은 이유로 거절했다).
+
+    2026-12-17 VIPBot 「top 10」 이 `prompt is too long: 1127030 tokens > 1000000` 400 으로
+    실패했고, 그 원문(요청 ID 포함)이 사용자 답변에 그대로 붙었다. 이 예외는 **고정 코드**와
+    숫자만 든다 — 사용자 문구는 `failures.failure_message` 가 코드로 만든다.
+
+    호출자는 이 예외를 받으면 **더 좁은 입력으로만** 다시 계획한다. 같은 입력을 다시 보내면
+    같은 400 이고 비용·지연만 는다.
+    """
+
+    code = "input-too-large"
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        input_tokens: int,
+        limit: int,
+        method: str,
+        output_reserve: int = 0,
+    ) -> None:
+        self.model = model
+        self.input_tokens = int(input_tokens)
+        self.limit = int(limit)
+        self.method = method
+        self.output_reserve = int(output_reserve)
+        super().__init__(
+            f"{self.code} model={model} input_tokens={self.input_tokens} "
+            f"limit={self.limit} method={method}"
+        )
 
 
 class Sensitivity(str, Enum):  # noqa: UP042 - StrEnum 은 3.11+ 이지만 기존 직렬화 호환 유지
@@ -58,6 +92,10 @@ class ModelSpec:
     # 모델별 cache read 할인이 다를 수 있어 레지스트리가 사실을 소유한다.
     cache_write_5m_multiplier: float = 1.25
     cache_read_multiplier: float = 0.10
+    # 문맥 창(입력 + 출력 `max_tokens`) 토큰 수. **모델이 정하는 사실**이라 레지스트리가 든다.
+    # 호출 전 관문(`gateway.input_budget`)이 「입력 ≤ 이 값 − max_tokens − 여유」 를 본다.
+    # 모르는 모델은 작은 값(200K)으로 막는 쪽이 기본이다 — 크게 잡으면 400 을 provider 가 낸다.
+    max_input_tokens: int = 200_000
 
     def cost(self, input_tokens: int, output_tokens: int) -> float:
         return (
@@ -131,6 +169,11 @@ class LLMResponse:
     response_cache_saved_input_tokens: int = 0
     response_cache_saved_output_tokens: int = 0
     response_cache_saved_usd: float = 0.0
+    # 호출 전 입력 관문이 잰 값(`gateway.input_budget`). QA 에 그대로 남긴다.
+    # method: `utf8_bound`(바이트 상한) · `count_tokens`(provider 계산) · ``(관문을 안 거침: 캐시 적중)
+    input_estimate_tokens: int = 0
+    input_estimate_method: str = ""
+    input_limit_tokens: int = 0
 
     @property
     def wants_tools(self) -> bool:
