@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# B-114 업무 코드 실행기 — **root 절반**. tybot-business-executor.timer 가 1분마다 부른다.
+#
+# 설계: docs/design/bot-tool-servers.md §4.2 · B-104 실행기(deploy/tybot-bot-executor)와 같은 규칙
+#
+#   1) tybot 으로 내려가 `prepare` — 검역한 소스 묶음을 spool 에 풀고 지시(*.job)·desired 를 쓴다
+#   2) 지시마다 값을 **다시 검사**하고 고정 helper 를 정해진 인자로 부른다(build)
+#   3) desired 대로 맞춘다 — 적용 판의 digest 는 apply(health 포함), 아니면 stop
+#   4) 결과를 tybot 권한으로 spool 에 넘기고 `record`
+#
+# root 는 tybot 이 쓸 수 있는 코드를 root 로 실행하지 않는다. spool 은 신뢰하지 않는 입력이다.
+# 퇴역한 독립 실행 봇(tybot-specialist@)·Hermes 는 건드리지 않는다.
+set -uo pipefail
+
+APP_DIR=/opt/tybot
+PY="$APP_DIR/.venv/bin/python"
+ENV_FILE=${TYBOT_ENV_FILE:-/etc/tybot/tybot.env}
+SPOOL=/var/lib/tybot/business-executor
+BUILD_SRC=/var/lib/tybot-subbots/business-src
+SECRETS=/var/lib/tybot-subbots/toolserver/secrets
+BUILD=/usr/local/libexec/tybot-business-build
+DEPLOY=/usr/local/libexec/tybot-toolserver-deploy
+LOCK=/run/tybot-business-executor.lock
+RUN_DIR=/run/tybot-business-executor
+
+KEY_RE="^[a-z][a-z0-9-]{1,31}$"
+ID_RE="^[0-9]{1,12}$"
+DIGEST_RE="^sha256:[0-9a-f]{64}$"
+SHA_RE="^[0-9a-f]{64}$"
+VERSION_RE="^[0-9]+[.][0-9]+[.][0-9]+$"
+
+log() { echo "tybot-business-executor: $*" >&2; }
+
+[[ $# -eq 0 ]] || { log "인자를 받지 않습니다"; exit 2; }
+[[ $EUID -eq 0 ]] || { log "root 로 실행합니다"; exit 2; }
+
+exec 9>"$LOCK"
+flock -n 9 || { log "이전 실행이 아직 돕니다"; exit 0; }
+
+as_tybot() {
+  runuser -u tybot -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+    TYBOT_ENV_FILE="$ENV_FILE" TYBOT_BUSINESS_SPOOL="$SPOOL" \
+    "$PY" -m tybot.console.business_executor "$@"
+}
+
+if [[ ! -e "$SPOOL" && ! -L "$SPOOL" ]]; then
+  mkdir -m 0700 "$SPOOL" && chown -h tybot:tybot "$SPOOL"
+fi
+[[ -d "$SPOOL" && ! -L "$SPOOL" ]] || { log "spool 이 디렉터리가 아닙니다"; exit 2; }
+install -o root -g root -d -m 0700 "$BUILD_SRC" "$RUN_DIR"
+
+as_tybot prepare || log "prepare 실패 — 이번 차례는 남은 지시만 처리합니다"
+
+RESULTS=$(mktemp "$RUN_DIR/results.XXXXXXXX") || { log "작업 파일을 만들지 못했습니다"; exit 1; }
+trap "rm -f -- $RESULTS" EXIT
+result() { printf "%s\n" "$*" >> "$RESULTS"; }
+
+declare -A J
+read_job() {
+  J=()
+  local line k v
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^([a-z]+)=([A-Za-z0-9._-]*)$ ]] || return 1
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    case "$k" in action|key|id|dir|version|sha) J[$k]=$v ;; *) return 1 ;; esac
+  done < "$1"
+  [[ "${J[action]:-}" == "build" && "${J[key]:-}" =~ $KEY_RE && "${J[id]:-}" =~ $ID_RE ]] || return 1
+  [[ "${J[dir]:-}" == "bsrc-${J[id]}" && "${J[version]:-}" =~ $VERSION_RE && "${J[sha]:-}" =~ $SHA_RE ]]
+}
+
+do_build() {
+  local key=${J[key]} id=${J[id]} src="$SPOOL/${J[dir]}" copy="$BUILD_SRC/${J[id]}" out digest code
+  if [[ -L "$src" || ! -d "$src" ]]; then result "build $id failed - source-missing"; return; fi
+  rm -rf -- "$copy"
+  # -P: 링크를 따라가지 않는다. 복사본은 root 소유 — 빌드 중 tybot 이 바꿔치기하지 못한다.
+  if ! cp -RP --no-preserve=ownership "$src" "$copy"; then
+    rm -rf -- "$copy"; result "build $id failed - copy-failed"; return
+  fi
+  runuser -u tybot -- /usr/bin/rm -rf -- "$src"
+  chown -R root:root "$copy"
+  chmod -R u=rwX,go=rX "$copy"
+  out=$("$BUILD" "$key" "$copy" "${J[version]}" "${J[sha]}" 2>/dev/null | tail -1)
+  rm -rf -- "$copy"
+  digest=$(sed -n "s/.*\"image_digest\":\"\(sha256:[0-9a-f]\{64\}\)\".*/\1/p" <<<"$out")
+  if [[ "$out" == *"\"status\":\"image_ready\""* && "$digest" =~ $DIGEST_RE ]]; then
+    result "build $id built $digest"
+    return
+  fi
+  code=$(sed -n "s/.*\"error_code\":\"\([a-z0-9-]*\)\".*/\1/p" <<<"$out")
+  result "build $id failed - ${code:-build-failed}"
+}
+
+install_secret() {
+  # 부모(/var/lib/tybot-subbots)는 root 소유다. 봇별 사용자 계정은 만들지 않는다 — 컨테이너는
+  # 봇마다 다른 host UID 범위(user namespace)로 돈다(tybot-toolserver-run).
+  local key=$1 src=$2
+  install -o root -g root -d -m 0700 "$SECRETS" "$SECRETS/$key" || return 1
+  install -o root -g root -m 0600 "$src" "$SECRETS/$key/hmac.new" || return 1
+  mv -f -- "$SECRETS/$key/hmac.new" "$SECRETS/$key/hmac"
+}
+
+take_secret() {
+  # tybot 권한으로 읽고 지운다. 링크로 바꿔치기해도 따라간 끝은 tybot 이 읽을 수 있는 파일뿐이다.
+  local key=$1 tmp
+  runuser -u tybot -- /usr/bin/test -f "$SPOOL/tsecret-$key" || return 0
+  tmp=$(mktemp "$RUN_DIR/secret.XXXXXXXX") || return 1
+  if runuser -u tybot -- /usr/bin/cat -- "$SPOOL/tsecret-$key" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+    install_secret "$key" "$tmp" || { rm -f -- "$tmp"; return 1; }
+  fi
+  rm -f -- "$tmp"
+  runuser -u tybot -- /usr/bin/rm -f -- "$SPOOL/tsecret-$key"
+}
+
+shopt -s nullglob
+for job in "$SPOOL"/build-*.job; do
+  [[ -L "$job" ]] && { runuser -u tybot -- /usr/bin/rm -f -- "$job"; continue; }
+  if read_job "$job"; then
+    do_build
+  else
+    log "형식이 어긋난 지시를 버립니다: $(basename "$job")"
+  fi
+  runuser -u tybot -- /usr/bin/rm -f -- "$job"
+done
+
+# desired: "<key> <digest> <revision> <sha> <version>" 또는 "<key> - 0 - -"(멈춤).
+if [[ -f "$SPOOL/desired" && ! -L "$SPOOL/desired" ]]; then
+  while read -r key digest revision sha version; do
+    [[ "$key" =~ $KEY_RE ]] || continue
+    if [[ "$digest" == "-" ]]; then
+      "$DEPLOY" stop "$key" >/dev/null 2>&1 || log "$key 중지 실패"
+      result "deploy $key 0 stopped"
+      continue
+    fi
+    if ! [[ "$digest" =~ $DIGEST_RE && "$revision" =~ ^[0-9]{1,9}$ && "$sha" =~ $SHA_RE \
+            && "$version" =~ $VERSION_RE ]]; then
+      log "형식이 어긋난 desired 줄을 버립니다"
+      continue
+    fi
+    if ! take_secret "$key"; then
+      result "deploy $key $revision failed $digest secret-missing"; continue
+    fi
+    if "$DEPLOY" apply "$key" "$digest" "$sha" >/dev/null 2>&1; then
+      result "deploy $key $revision running $digest"
+    else
+      result "deploy $key $revision failed $digest health-failed"
+    fi
+  done < <(runuser -u tybot -- /usr/bin/cat -- "$SPOOL/desired")
+fi
+
+# 결과를 spool 에 넘기는 것도 tybot 권한으로 한다(conv=excl: 이미 있는 이름이면 실패).
+FINAL="$SPOOL/results-$(date +%s)-$$"
+if ! (umask 077; runuser -u tybot -- /usr/bin/dd of="$FINAL" conv=excl status=none) < "$RESULTS"; then
+  log "결과 파일을 넘기지 못했습니다"; exit 1
+fi
+as_tybot record "$FINAL" || log "record 실패 — 결과 파일을 남겨 둡니다: $FINAL"

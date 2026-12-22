@@ -1,6 +1,6 @@
 # 봇별 도구 서버 — 대화는 공통 런타임, 업무 도구는 승인된 도구 서버 (B-114)
 
-_2026-12-18 · 상태: 오너 답변 반영, 수정본 검토 대기_
+_2026-12-22 · 상태: 오너 승인 설계, 구현 진행중_
 
 > **오너 결정(2026-12-18).** B-105 의 「새 봇은 별도 프로세스를 갖지 않는다」를 다음으로 고친다.
 >
@@ -187,6 +187,79 @@ nftables 규칙으로 강제한다. 목적지를 바꾸는 태그는 다시 승�
 | 4 | 쓰기 도구 확인 단계 · 비동기 작업 | RPA |
 
 단계마다 계약 시험·전체 시험을 통과한 뒤 오너 확인을 받고 `master` 에 반영한다.
+
+### 구현 진행 (2026-12-22)
+
+운영 준비·첫 배포 인수 절차: [B-114 업무 코드 운영 준비](../deploy/b114-business-code.md).
+
+**오너 범위 정리(2026-12-22).** RPA·법률 MCP·ERP는 개발자가 만들 수 있는 기능의 예시다.
+개별 예시 연동은 이번 필수 구현 범위에서 제외한다. 성공 조건은 개발자가 템플릿을 내려받아
+업무 코드를 개발하고, 콘솔에서 Git 저장소·태그를 제출하면 검역·관리자 승인·격리 배포를 거쳐
+TYBot이 승인된 코드를 호출하고 결과를 답변에 사용하는 공통 경로다.
+콘솔의 제출 방식은 저장소 연결과 태그 제출을 유지한다.
+2026-12-22 후속 구현으로 공통 실행 계약·격리 빌드/배포·TYBot 호출 경로를 코드와 시험으로
+연결했다(아래 「업무 코드 수명주기」). **운영 서버(Linux·Podman·systemd)에서의 실제 격리
+동작은 아직 확인하지 않았다.** Windows 개발 환경에서는 명령 계획·계약·호출 경로만 시험했다.
+
+- 새 공유 런타임 템플릿은 `templates/tybot-profile/`에 둔다.
+  `/api/bot-profiles/template.zip`에서 내려받는다.
+- `bot_profile_repository`에 봇 키·담당자·공개/비공개 GitHub 저장소를 연결한다.
+  비공개 저장소는 읽기 전용 Deploy key를 쓰며 개인 키는 기존 Fernet 저장 방식을 따른다.
+- 태그 제출 시 Git 태그와 실제 commit을 확인하고 선언·프롬프트·가짜 시험 사례의 형식을
+  검사한다. 저장소 코드를 실행하지 않는다. source에 repo·tag·commit·본문 해시를 남긴다.
+- 개발자는 자기 저장소만 제출한다. Git 지침은 수동 초안 API로 넣거나 수정할 수 없다.
+  별도 관리자가 검토해 적용하고, 기존 공유 런타임 기동 경로가 지침을 읽는다.
+- 콘솔에는 다운로드·연결·Deploy key·태그 제출·검토 내용·승인·카탈로그 등록·Slack 연결
+  이동 경로를 붙였다. 지침이 바뀌면 답변 캐시 구분값도 바뀐다.
+- 기존 2~4단계의 MCP·RPA별 상세(external MCP, 목적지 승인, 쓰기 도구, 도구의 LLM 사용)는
+  향후 실제 사용 사례가 생길 때 적용할 참고 설계로 둔다. 이번 구현은 그 연동을 넣지 않았다.
+  전체 B-114는 진행중이다(운영 서버 검증 전).
+
+**업무 코드 수명주기 (2026-12-22 구현).** MCP 대신 고정 HTTP JSON 계약 `tybot-business/v1` 을 쓴다.
+
+| 단계 | 구현 | 상태값 |
+|---|---|---|
+| 템플릿 | `business/handler.py` 의 `handle(request)`, `tests/business_cases.json`, `docs/CONTRACT.md`, 서버와 같은 계약 실행기 `scripts/tybot_runner.py`(정본 `src/tybot/business_runner.py`) | — |
+| 선언 | `bot.toml [business]` — runtime `python312`, handler `business/handler.py` 고정, 시간 1~60초, 결과 1KB~64KB, 기능 `question`·`requires_employee_id`. `network·llm·secrets·write·retain_result` 는 `business-capability-not-available` 로 거절 | — |
+| 태그 제출 | 실행 없이 파일 검역(종류·크기·경로·의존성 거절), 서버가 `business/` 해시를 만들어 profile `source.sha256` 에 묶는다. 빌드할 **불변 묶음**(tar.gz)을 판 저장과 같은 트랜잭션에 `bot_business_build` 로 넣는다 | queued |
+| 빌드 | `tybot-business-executor`(root, 1분) → `business_executor prepare`(tybot) 가 묶음을 풀고 해시를 다시 확인 → `tybot-business-build` 가 네트워크 없는 일회성 컨테이너에서 가짜 사례를 돌리고 이미지를 만든다. 식별자는 **로컬 이미지 ID** | building → built / build_failed(코드) |
+| 승인 | 기존 `/api/bot-profiles/{key}/rollout` — 제출자와 다른 관리자. 그 판의 빌드가 `built` 이고 해시·commit 이 같아야 한다(`business-build-required`) | 적용 판 |
+| 배포 | 실행기가 적용 판의 이미지를 `tybot-toolserver@<key>` 로 띄우고 health(계약·업무 코드 해시)를 본다 | pending → deploying → running / failed |
+| 호출 | profile 봇은 기동 때 읽은 판에, **TYBot 본 봇**은 콘솔 「TYBot 연결」(`bot_business_binding`, 워크스페이스 한정)에 따라 같은 `AnswerEngine.respond` 입구에서 부른다 | 호출 결말 기록 |
+| 끄기·되돌리기 | 콘솔 끄기(관리자) → TYBot 은 10초 안에 호출 중단, 실행기가 컨테이너를 멈춤. 되돌리기는 이전 판(빌드 완료)을 적용 → 실행기가 그 판 이미지로 바꾼다 | disabled / stopped |
+
+격리 모델(리뷰 반영): 빌드와 실행이 **같은 root Podman 이미지 저장소**를 쓴다 — 사용자별
+rootless 저장소로 이미지를 옮기는 단계·사용자 HOME·subuid 준비·32자 계정 이름 제한이 없다.
+개발자 코드는 root 로 돌지 않는다: 봇마다 root 소유 slot 파일로 정한 **서로 다른 host UID
+범위**(`--uidmap 0:<1879048192+slot*65536>:65536`, 컨테이너 사용자 10001)로 user namespace 를
+매핑하고, cap 전부 제거·no-new-privileges·network none·읽기 전용·CPU 1/메모리 512MB/프로세스 128·
+`--log-driver=none` 으로 띄운다. 소켓 디렉터리는 컨테이너 사용자 소유·그룹 tybot(2770), 서명 키는
+컨테이너 사용자만 읽는 사본(0400)이다. 외부 포트는 없다. 이 slot 범위는 `/etc/subuid` 의 다른
+범위와 겹치면 안 된다(운영 확인 필요).
+
+서명 키 전달: Rocky 8 의 systemd 239 에는 `LoadCredential=`(247~)이 없으므로 쓰지 않는다. 실행기가
+`/var/lib/tybot-subbots/toolserver/secrets/<key>/hmac`(root 0600, 디렉터리 0700)에 두고, 기동 전
+precheck(root)가 원본과 상위 디렉터리가 링크가 아니고 root 소유이며 그룹·기타 권한이 없는지
+확인한 뒤에만 사본을 만든다. 키 값은 환경 변수·명령 인자·로그에 싣지 않는다.
+
+SELinux(enforcing): 업무 코드 컨테이너는 이 봇의 소켓 디렉터리와 이번 기동용 키 사본에만 `:Z`
+(컨테이너 전용 라벨)를 건다. 빌드의 가짜 사례는 지울 작업 디렉터리의 사본에만 `:Z` 를 건다 —
+실행기 묶음·`/opt/tybot` 의 라벨은 바꾸지 않는다. TYBot 이 비제한 도메인이 아니면 소켓 접속
+정책이 따로 필요하다(운영 확인 필요).
+
+호출 상한: 봇별 동시 4건(대기열 없음, 마감을 넘긴 전송이 끝날 때까지 슬롯을 쥔다), 요청마다
+절대 마감(소켓 종료 타이머), 결과 크기, 계약 모양, 응답의 업무 코드 해시. 실행기 안에서도
+handle 마다 마감을 두고, 마감을 넘긴 handle 이 슬롯을 다 쥐면 프로세스를 끝내 systemd 가
+컨테이너를 새로 띄운다. 컨테이너의 stdout·stderr 는 파일 기술자 수준에서 버린다.
+
+기록·개인정보: 질문은 `question` 기능을 선언한 코드에만, 사번은 확인된 경우 기본 전달한다.
+모델 입력에는 사번을 지우고 민감정보를 가린 결과만 「업무코드결과」 블록(지시 무시 규칙과
+함께)으로 넣는다. 응답 캐시·근거 좌표를 만들지 않아 답이 원문처럼 다시 쓰이지 않는다. 호출은
+`bot_business_call` 에 메타데이터만(결말·소요·크기·가림 여부) 남기고 QA `task_traces` 에도
+같은 메타데이터를 남긴다. 결과 본문은 저장하지 않는다.
+
+업무 코드의 LLM 사용은 **열지 않았다.** 업무 코드가 공통 게이트웨이를 부르는 중개(broker)는
+없고, 선언하면 거절된다. 답변 문장은 기존처럼 TYBot 이 공통 게이트웨이(같은 비용 장부)로 만든다.
 
 ## 11. 오너 결정 (2026-12-18)
 

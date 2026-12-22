@@ -299,6 +299,16 @@ class _Runtime:
         return hits[0]
 
 
+def test_main_tybot_engine_gets_the_business_code_dispatcher(monkeypatch):
+    """B-114: 콘솔에서 TYBot 에 연결한 업무 코드는 본 TYBot 의 평소 답변 입구가 부른다."""
+    from tybot.business_code import BusinessDispatcher
+
+    rt = _Runtime(monkeypatch)
+    rt.build()
+    tybot = [kw for _, kw in rt.made if kw.get("bot_name") is None]
+    assert tybot and isinstance(tybot[0]["engine"].kwargs["business_code"], BusinessDispatcher)
+
+
 def test_the_generic_bot_is_built_in_the_same_process_on_shared_objects(monkeypatch):
     rt = _Runtime(monkeypatch)
 

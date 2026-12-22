@@ -128,6 +128,7 @@ def clone_tag(
     *,
     private_key: bytes | None = None,
     run: Callable = subprocess.run,
+    require_tag: bool = False,
 ) -> str:
     """태그 하나를 `dest` 로 가져오고 **커밋 SHA** 를 돌려준다. `.git` 은 지운다."""
     match = OWNER_REPO_RE.fullmatch(repository_url)
@@ -160,6 +161,14 @@ def clone_tag(
         )
         if result.returncode != 0:
             raise ExecutorError("fetch-failed", (result.stderr or "").strip()[-300:])
+        if require_tag:
+            tag_ref = run(
+                [*base, "-C", str(dest), "rev-parse", "--verify",
+                 f"refs/tags/{tag}^{{commit}}"],
+                env=env, capture_output=True, text=True, timeout=30, check=False,
+            )
+            if tag_ref.returncode != 0:
+                raise ExecutorError("tag-required")
         head = run(
             [*base, "-C", str(dest), "rev-parse", "HEAD^{commit}"],
             env=env, capture_output=True, text=True, timeout=30, check=False,
@@ -167,6 +176,8 @@ def clone_tag(
         commit = (head.stdout or "").strip()
         if head.returncode != 0 or not COMMIT_RE.fullmatch(commit):
             raise ExecutorError("commit-unknown")
+        if require_tag and (tag_ref.stdout or "").strip() != commit:
+            raise ExecutorError("tag-commit-mismatch")
     shutil.rmtree(dest / ".git", ignore_errors=True)
     return commit
 

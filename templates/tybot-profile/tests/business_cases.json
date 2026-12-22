@@ -1,0 +1,14 @@
+[
+  {
+    "id": "calculate-total",
+    "question": "수량 3 단가 1200 합계 알려줘",
+    "expect_status": "ok",
+    "expect_summary_contains": ["3,600"]
+  },
+  {
+    "id": "not-my-question",
+    "question": "이번 주 회의 일정 알려줘",
+    "expect_status": "not_applicable",
+    "expect_summary_contains": []
+  }
+]

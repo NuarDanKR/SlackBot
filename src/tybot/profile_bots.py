@@ -11,6 +11,7 @@ TYBot 과 같은 프로세스 안에 `WorkspaceBot` 변형을 만든다. 새 봇
 | LLM gateway·비용 장부 | TYBot 라우터의 `with_default_model` 보기 — **같은 CostGuard**(일 상한·워크스페이스 상한·`on_spend` 원장) |
 | Slack 연결 | `bot_connection` 정본(`console.bot_identity.runtime_workspaces/runtime_tokens`). env 를 읽지 않는다 |
 | hook | `bot_profile_hooks` 레지스트리의 순수 함수만 |
+| 업무 코드(B-114) | 승인된 판의 격리 컨테이너를 부르는 호출기(`business_code`). 개발자 코드는 이 프로세스에서 돌지 않는다 |
 
 ## 근거 정책 — 새로 만들지 않는다
 
@@ -91,11 +92,24 @@ def engine_options(profile: BotProfile) -> dict:
     from .master_v2_rollout import is_enabled as master_v2_enabled
 
     prompts, max_output_tokens = _prompt_set(profile.prompt_set)
+    cache_namespace = profile.key
+    if profile.answer_instructions:
+        import hashlib
+        from dataclasses import replace
+
+        from .answer import AnswerPrompts
+
+        base = prompts or AnswerPrompts()
+        prompts = replace(
+            base, answer=base.answer + "\n\n승인된 업무 지침\n" + profile.answer_instructions
+        )
+        instruction_hash = hashlib.sha256(profile.answer_instructions.encode("utf-8")).hexdigest()
+        cache_namespace = f"{profile.key}:{instruction_hash[:16]}"
     options: dict = {
         "prompts": prompts,
         "max_output_tokens": max_output_tokens,
         # 답변 캐시는 봇마다 따로 — 근거 범위가 다른 봇끼리 답을 나눠 쓰면 권한이 샌다.
-        "response_cache_namespace": profile.key,
+        "response_cache_namespace": cache_namespace,
         "planner_model": profile.judge_model,
         "summary_engine": profile.summary_engine,
         "summary_model": profile.summary_model,
@@ -238,6 +252,7 @@ def build_profile_bots(
     catalog: Callable[[], list[dict]] | None = None,
     workspaces: Callable[[str], list[str]] | None = None,
     tokens: Callable[[str, str], tuple[str, str]] | None = None,
+    make_business: Callable[[BotProfile, int], object] | None = None,
 ) -> list[BuildResult]:
     """적용된 새 profile 봇을 전부 만든다. 봇마다 결과(`BuildResult`)를 돌려준다.
 
@@ -248,6 +263,8 @@ def build_profile_bots(
     from .workspaces import WorkspaceConfig
 
     read_keys = read_keys or profile_store.profile_bot_keys
+    if make_business is None:
+        from .business_code import client_for as make_business
     resolve = resolve or (lambda key: profile_store.resolve_generic(key))
     record = record if record is not None else profile_store.record_runtime
     if workspaces is None or tokens is None:
@@ -300,6 +317,8 @@ def build_profile_bots(
                 tokens=tokens,
                 question_transform=question_transform,
                 config_type=WorkspaceConfig,
+                make_business=make_business,
+                revision=loaded.revision,
             )
             if result.code:
                 result.loaded = Loaded(profile, loaded.revision, False, result.code)
@@ -331,6 +350,8 @@ def _build_one(
     tokens,
     question_transform,
     config_type,
+    make_business=None,
+    revision: int = 0,
 ) -> str:
     key = profile.key
     if catalog_rows is None:
@@ -351,6 +372,10 @@ def _build_one(
         return code
     try:
         bot_router = router.with_default_model(profile.answer_model)
+        extra: dict = {}
+        if profile.business is not None and make_business is not None:
+            # 기동 때 읽은 판에 묶는다. 되돌리기·끄기 뒤 재시작 전이면 판이 달라 부르지 않는다.
+            extra["business_code"] = make_business(profile, revision)
         engine = make_engine(
             store,
             bot_router,
@@ -358,6 +383,7 @@ def _build_one(
             live_reader=live_reader if profile.has("realtime") else None,
             workspace_labels=dict(labels),
             **engine_options(profile),
+            **extra,
         )
         qa_log = make_qa_log(key)
         transform = question_transform(profile)

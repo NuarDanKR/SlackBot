@@ -13,6 +13,7 @@ def _helper_output() -> str:
         [
             "tybot-account-sync.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-bot-executor.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
+            "tybot-business-executor.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-channel-digest.timer\tenabled\tactive\twaiting\t-\t-\tsuccess\tdefault",
             "tybot-collect.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
             "tybot-embedding-index.timer\tdisabled\tinactive\tdead\t-\t-\tunknown\tdefault",
@@ -37,7 +38,7 @@ def test_timer_snapshot_reports_real_systemd_state(monkeypatch):
     rows = timer_manager.snapshot()
 
     # 헬퍼는 퇴역한 실행기 타이머도 보고하지만, 콘솔 표에는 없다(B-105).
-    assert len(rows) == 11
+    assert len(rows) == 12  # B-114 업무 코드 실행기 타이머가 더해졌다
     digest = next(row for row in rows if row["unit"] == "tybot-channel-digest.timer")
     assert digest["scheduleLabel"] == "매일 04:10(고정)" and digest["scheduleEditable"] is False
     assert all(row["unit"] != "tybot-bot-executor.timer" for row in rows)
@@ -86,7 +87,7 @@ def test_timer_action_uses_fixed_helper_arguments(monkeypatch):
     assert calls[0][-3:] == ["schedule", "tybot-tidy.timer", "30m"]
     assert calls[1][-1] == "list"
     # 헬퍼는 퇴역한 실행기 타이머도 보고하지만, 콘솔 표에는 없다(B-105).
-    assert len(rows) == 11
+    assert len(rows) == 12  # B-114 업무 코드 실행기 타이머가 더해졌다
     assert all(row["unit"] != "tybot-bot-executor.timer" for row in rows)
 
 

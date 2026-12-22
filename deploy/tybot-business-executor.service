@@ -1,0 +1,14 @@
+[Unit]
+# B-114 업무 코드 실행기 — 검역한 소스의 격리 빌드, 승인된 판의 배포·health·멈춤.
+# 설계: docs/design/bot-tool-servers.md §4.2
+#
+# root 로 돈다. Podman·systemd 를 다루는 고정 helper 를 부르기 때문이다. DB 작업은
+# 스크립트 안에서 runuser 로 tybot 권한에 내려가서 한다. 업무 코드가 없으면 할 일이 없다.
+Description=TYBot 업무 코드 실행기
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/tybot-business-executor
+TimeoutStartSec=1800
+Nice=10

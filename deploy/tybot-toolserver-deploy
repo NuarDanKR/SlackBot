@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# B-114 업무 코드 배포 helper — 승인된 이미지로 맞추고 health 를 본다.
+#
+#   tybot-toolserver-deploy apply <key> <sha256:image-id> <business-sha256>
+#   tybot-toolserver-deploy stop  <key>
+#
+# apply 는 멱등이다. 떠 있는 이미지가 같고 health 가 맞으면 재시작하지 않는다.
+# health 는 계약 판과 **업무 코드 해시**까지 본다 — 다른 판이 떠 있으면 실패다.
+# 봇마다 UID slot 을 한 번 정해 root 소유 파일에 남긴다(tybot-toolserver-run 이 읽는다).
+set -euo pipefail
+
+ACTION=${1:-}
+KEY=${2:-}
+DIGEST=${3:-}
+SHA=${4:-}
+
+DROPIN_DIR=/etc/systemd/system
+RUN_DIR=/run/tybot-tools
+STATE=/var/lib/tybot-subbots/toolserver
+PODMAN=/usr/bin/podman
+SMOKE_TIMEOUT=15
+MAX_SLOT=4095
+
+die() { echo "tybot-toolserver-deploy: $*" >&2; exit 1; }
+
+[[ "$KEY" =~ ^[a-z][a-z0-9-]{1,31}$ ]] || die "key 형식이 올바르지 않습니다"
+unit() { echo "tybot-toolserver@$KEY.service"; }
+
+allocate_slot() {
+  install -d -o root -g root -m 0700 "$STATE" "$STATE/slots"
+  [[ -L "$STATE/slots/$KEY" ]] && die "slot 파일이 링크입니다"
+  [[ -f "$STATE/slots/$KEY" ]] && return 0
+  (
+    flock -x 8
+    used=" $(cat "$STATE"/slots/[a-z]* 2>/dev/null | tr "\n" " ") "
+    next=1
+    while [[ "$used" == *" $next "* ]]; do next=$(( next + 1 )); done
+    (( next <= MAX_SLOT )) || exit 1
+    printf "%s\n" "$next" > "$STATE/slots/.$KEY.new"
+    chmod 0600 "$STATE/slots/.$KEY.new"
+    mv -f "$STATE/slots/.$KEY.new" "$STATE/slots/$KEY"
+  ) 8>"$STATE/slots.lock" || die "UID slot 을 정하지 못했습니다"
+}
+
+write_dropin() {
+  local dir
+  dir="$DROPIN_DIR/$(unit).d"
+  install -o root -g root -d -m 0755 "$dir"
+  printf "[Service]\nEnvironment=TYBOT_TOOLSERVER_IMAGE=%s\n" "$IMAGE_ID" > "$dir/.image.conf.new"
+  chmod 0644 "$dir/.image.conf.new"
+  mv -f "$dir/.image.conf.new" "$dir/image.conf"
+  systemctl daemon-reload
+}
+
+smoke() {
+  local socket="$RUN_DIR/$KEY/run.sock" body
+  for _ in $(seq 1 "$SMOKE_TIMEOUT"); do
+    [[ -S "$socket" ]] && break
+    sleep 1
+  done
+  [[ -S "$socket" ]] || return 1
+  body=$(curl --silent --fail --max-time 5 --unix-socket "$socket" http://localhost/v1/health) \
+    || return 1
+  grep -q "\"contract\":\"tybot-business/v1\"" <<<"$body" || return 1
+  grep -q "\"source_sha256\":\"$SHA\"" <<<"$body"
+}
+
+case "$ACTION" in
+apply)
+  [[ $# -eq 4 ]] || die "인자는 apply <key> <image-id> <sha> 입니다"
+  [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || die "이미지 ID 형식이 올바르지 않습니다"
+  [[ "$SHA" =~ ^[0-9a-f]{64}$ ]] || die "업무 코드 해시 형식이 올바르지 않습니다"
+  IMAGE_ID=${DIGEST#sha256:}
+  "$PODMAN" image exists "$IMAGE_ID" || die "승인된 이미지가 저장소에 없습니다"
+  allocate_slot
+  have=$(systemctl show "$(unit)" --property=Environment --value 2>/dev/null \
+         | tr " " "\n" | sed -n "s/^TYBOT_TOOLSERVER_IMAGE=//p")
+  if [[ "$have" != "$IMAGE_ID" ]]; then
+    write_dropin
+    systemctl restart "$(unit)" || die "기동 실패"
+  elif ! systemctl is-active --quiet "$(unit)"; then
+    systemctl restart "$(unit)" || die "기동 실패"
+  fi
+  smoke || die "health 실패"
+  systemctl enable "$(unit)" >/dev/null 2>&1 || true
+  echo "running"
+  ;;
+stop)
+  [[ $# -eq 2 ]] || die "인자는 stop <key> 입니다"
+  systemctl disable --now "$(unit)" >/dev/null 2>&1 || true
+  rm -f "$RUN_DIR/$KEY/run.sock"
+  echo "stopped"
+  ;;
+*)
+  die "허용된 동작은 apply|stop 뿐입니다"
+  ;;
+esac

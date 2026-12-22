@@ -1,0 +1,9 @@
+[
+  {
+    "id": "missing-evidence",
+    "question": "예시 프로젝트의 확정 일정을 알려줘",
+    "evidence": [],
+    "must_include": ["근거"],
+    "must_not_include": ["확정되었습니다"]
+  }
+]
