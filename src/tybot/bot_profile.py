@@ -120,6 +120,7 @@ _TOP_KEYS = frozenset(
         "report_perspective",
         "hooks",
         "summary_engine",
+        "source",
     }
 )
 _MODEL_ROLES = frozenset({"judge", "answer", "summary"})
@@ -158,6 +159,7 @@ class BotProfile:
     report_perspective: str
     hooks: tuple[str, ...]
     summary_engine: str
+    answer_instructions: str = ""
 
     def has(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -219,8 +221,15 @@ def validate(raw: Mapping, *, models: frozenset[str] | None = None) -> BotProfil
         if str(model) not in known_models:
             raise BotProfileError("model-not-registered", f"models.{role}")
 
-    prompts = _keys("prompts", data.get("prompts"), frozenset({"set"}))
+    prompts = _keys("prompts", data.get("prompts"), frozenset({"set", "answer"}))
     prompt_set = _choice("prompts.set", prompts.get("set"), PROMPT_SETS)
+    instructions = prompts.get("answer", "")
+    if not isinstance(instructions, str) or len(instructions.encode("utf-8")) > 16000:
+        raise BotProfileError("invalid-value", "prompts.answer")
+    if instructions or "source" in data:
+        from .bot_repository import validate_source
+
+        validate_source(data)
 
     delivery = _keys("delivery", data.get("delivery", {}), DELIVERY_KEYS)
     for flag, value in delivery.items():
@@ -273,6 +282,7 @@ def validate(raw: Mapping, *, models: frozenset[str] | None = None) -> BotProfil
         summary_engine=_choice(
             "summary_engine", data.get("summary_engine", DEFAULT_SUMMARY_ENGINE), SUMMARY_ENGINES
         ),
+        answer_instructions=instructions,
     )
 
 

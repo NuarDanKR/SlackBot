@@ -3935,6 +3935,12 @@ app.include_router(
 )
 
 # B-105 2단계: 봇 profile 판 원장·적용·되돌리기·런타임 반영 상태. 쓰기는 전체 관리자만.
+from . import bot_repository_routes  # noqa: E402
+
+app.include_router(bot_repository_routes.build_router(
+    current_user=current_user, check_write_request=_check_write_request, audit_event=_audit_event,
+))
+
 from . import bot_profile_routes  # noqa: E402
 
 app.include_router(

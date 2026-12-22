@@ -12,6 +12,25 @@
 
 BEGIN;
 
+CREATE TABLE IF NOT EXISTS bot_profile_repository (
+    bot_key text PRIMARY KEY CHECK (bot_key ~ '^[a-z][a-z0-9-]{1,31}$'),
+    owner_email text NOT NULL,
+    repository_url text NOT NULL,
+    repository_private boolean NOT NULL DEFAULT false,
+    deploy_key_ciphertext bytea,
+    deploy_public_key text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON bot_profile_repository FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
+        GRANT SELECT, INSERT ON TABLE bot_profile_repository TO tyslackai;
+        GRANT UPDATE (deploy_key_ciphertext, deploy_public_key) ON TABLE bot_profile_repository TO tyslackai;
+    END IF;
+END
+$$;
+
 -- 판 원장. append-only — 저장할 때마다 한 행이고 고치지 않는다.
 CREATE TABLE IF NOT EXISTS bot_profile_revision (
     bot_key     text NOT NULL CHECK (bot_key ~ '^[a-z][a-z0-9-]{1,31}$'),

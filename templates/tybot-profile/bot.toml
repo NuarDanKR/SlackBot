@@ -1,0 +1,26 @@
+schema = "tybot-bot-profile/v1"
+key = "example-bot"
+display_name = "예시 업무 봇"
+version = "0.1.0"
+slack_connection = "bot_connection"
+evidence_policy = "requester_acl"
+capabilities = ["answer", "summarize", "realtime"]
+summary_engine = "internal"
+report_perspective = "none"
+hooks = []
+
+[delivery]
+private_answers = false
+prefer_canvas = false
+
+[models]
+judge = "claude-haiku-4-5-20251001"
+answer = "claude-sonnet-5"
+summary = "claude-sonnet-5-5"
+
+[prompts]
+set = "tybot"
+answer_file = "prompts/answer.md"
+
+[cost]
+pool = "interactive"

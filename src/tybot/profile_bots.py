@@ -91,11 +91,24 @@ def engine_options(profile: BotProfile) -> dict:
     from .master_v2_rollout import is_enabled as master_v2_enabled
 
     prompts, max_output_tokens = _prompt_set(profile.prompt_set)
+    cache_namespace = profile.key
+    if profile.answer_instructions:
+        import hashlib
+        from dataclasses import replace
+
+        from .answer import AnswerPrompts
+
+        base = prompts or AnswerPrompts()
+        prompts = replace(
+            base, answer=base.answer + "\n\n승인된 업무 지침\n" + profile.answer_instructions
+        )
+        instruction_hash = hashlib.sha256(profile.answer_instructions.encode("utf-8")).hexdigest()
+        cache_namespace = f"{profile.key}:{instruction_hash[:16]}"
     options: dict = {
         "prompts": prompts,
         "max_output_tokens": max_output_tokens,
         # 답변 캐시는 봇마다 따로 — 근거 범위가 다른 봇끼리 답을 나눠 쓰면 권한이 샌다.
-        "response_cache_namespace": profile.key,
+        "response_cache_namespace": cache_namespace,
         "planner_model": profile.judge_model,
         "summary_engine": profile.summary_engine,
         "summary_model": profile.summary_model,

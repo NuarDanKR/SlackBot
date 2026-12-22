@@ -312,6 +312,20 @@ ERROR_CODES = frozenset(
         "runtime-field-fixed",
         "key-mismatch",
         "revision-missing",
+        "repository-import-required",
+        "separation-required",
+        "repository-tag-already-submitted",
+        "repository-source-required",
+        "repository-source-invalid",
+        "repository-source-hash-mismatch",
+        "repository-version-or-key-mismatch",
+        "repository-prompt-path",
+        "repository-prompt-too-large",
+        "repository-prompt-empty",
+        "repository-manifest-too-large",
+        "repository-cases-too-large",
+        "repository-cases-invalid",
+        "repository-sensitive-content",
     }
     | RUNTIME_FAILURE_CODES
 )
@@ -392,12 +406,15 @@ def latest_revision(key: str, conn=None) -> int:
 
 
 def save_draft(
-    raw: Mapping, *, key: str, actor: str, reason: str, expected_latest: int, conn=None
+    raw: Mapping, *, key: str, actor: str, reason: str, expected_latest: int, conn=None,
+    repository_import: bool = False,
 ) -> int:
     """새 판을 저장한다(적용 아님). 돌려주는 값은 새 판 번호.
 
     `expected_latest` 는 화면이 본 마지막 판(없으면 0). 다르면 `StoreConflict`.
     """
+    if ("source" in raw or "answer" in (raw.get("prompts") or {})) and not repository_import:
+        raise BotProfileError("repository-import-required")
     profile = bot_profile.validate(raw)
     if profile.key != key:
         raise BotProfileError("key-mismatch", f"{profile.key} != {key}")
@@ -415,6 +432,14 @@ def save_draft(
         current = int(row["n"])
         if current != int(expected_latest):
             raise StoreConflict(f"다른 판이 먼저 저장됐습니다(현재 {current}).")
+        if repository_import:
+            previous = c.execute(
+                f"SELECT 1 FROM {REVISION_TABLE} WHERE bot_key=%s"
+                " AND body->'source'->>'tag'=%s",
+                (key, raw["source"]["tag"]),
+            ).fetchone()
+            if previous:
+                raise BotProfileError("repository-tag-already-submitted")
         revision = current + 1
         c.execute(
             f"INSERT INTO {REVISION_TABLE} (bot_key, revision, body, created_by, reason)"
@@ -464,6 +489,17 @@ def set_active(
             ).fetchone()
             if not row:
                 raise BotProfileError("revision-missing", str(target))
+            if row["body"].get("source"):
+                from .console.specialist_runtime_store import RuntimeStoreError, check_separation
+
+                author = c.execute(
+                    f"SELECT created_by FROM {REVISION_TABLE} WHERE bot_key=%s AND revision=%s",
+                    (key, target),
+                ).fetchone()
+                try:
+                    check_separation(str(author["created_by"]), actor)
+                except RuntimeStoreError:
+                    raise BotProfileError("separation-required") from None
             check_runtime_fit(row["body"])
         current = _rollout_row(c, key, lock=True)
         active = int(current["active_revision"]) if current else 0
