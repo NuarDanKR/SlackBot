@@ -326,6 +326,15 @@ ERROR_CODES = frozenset(
         "repository-cases-too-large",
         "repository-cases-invalid",
         "repository-sensitive-content",
+        # B-114 업무 코드
+        "business-handler-path",
+        "business-capability-not-available",
+        "business-source-required",
+        "business-files-invalid",
+        "business-dependencies-unsupported",
+        "business-cases-invalid",
+        "business-build-required",
+        "business-approval-required",
     }
     | RUNTIME_FAILURE_CODES
 )
@@ -500,6 +509,11 @@ def set_active(
                     check_separation(str(author["created_by"]), actor)
                 except RuntimeStoreError:
                     raise BotProfileError("separation-required") from None
+            if row["body"].get("business"):
+                # 승인·되돌리기 모두 그 판의 업무 코드가 검역한 파일로 빌드된 뒤에만.
+                from . import business_store
+
+                business_store.require_built(c, key, target, row["body"])
             check_runtime_fit(row["body"])
         current = _rollout_row(c, key, lock=True)
         active = int(current["active_revision"]) if current else 0

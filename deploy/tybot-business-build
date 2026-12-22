@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# B-114 업무 코드 무시크릿 빌드 — 일회성 컨테이너, 네트워크 없음.
+#
+# 설계: docs/design/bot-tool-servers.md §4.2 · §10 구현 진행
+#
+#   tybot-business-build <key> <source-dir> <version> <business-sha256>
+#
+# 소스는 실행기가 **검역 때 저장한 묶음**(bot.toml·business/·tests/business_cases.json)을 푼
+# 것이다. Git 을 다시 가져오지 않는다. 실행 형태는 여기서 고정한다 — Python 3.12 와 서버의
+# 계약 실행기(/opt/tybot/src/tybot/business_runner.py). 저장소는 Dockerfile·명령·의존성·
+# 네트워크를 고르지 못한다. 자격(/etc/tybot·DB·Podman socket·아카이브)은 하나도 걸지 않는다.
+# 출력은 stdout JSON 한 줄이다. 빌드 로그는 흘리지 않는다.
+#
+# SELinux(enforcing): 컨테이너는 container_file_t 라벨만 읽는다. 원본(실행기 묶음·/opt/tybot)에는
+# 라벨을 붙이지 않는다 — 가짜 사례에 쓸 파일을 지울 작업 디렉터리에 복사하고 **그 사본에만**
+# `:Z`(이 컨테이너 전용 라벨)를 건다. SELinux 가 꺼진 서버에서 `:Z` 는 아무것도 하지 않는다.
+set -euo pipefail
+
+KEY=${1:-}
+SRC=${2:-}
+VERSION=${3:-}
+SHA=${4:-}
+
+PODMAN=/usr/bin/podman
+BASE="docker.io/library/python:3.12-slim"
+RUNNER=/opt/tybot/src/tybot/business_runner.py
+BUILD_ROOT=/var/lib/tybot-subbots/build
+BUILD_TIMEOUT=${TYBOT_BUILD_TIMEOUT:-600}
+
+die() { printf "{\"status\":\"build_failed\",\"error_code\":\"%s\"}\n" "$1"; exit 1; }
+
+[[ $# -eq 4 ]] || die "invalid-args"
+[[ "$KEY" =~ ^[a-z][a-z0-9-]{1,31}$ ]] || die "invalid-key"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid-version"
+[[ "$SHA" =~ ^[0-9a-f]{64}$ ]] || die "invalid-sha"
+[[ -d "$SRC" && ! -L "$SRC" ]] || die "source-missing"
+[[ -f "$SRC/business/handler.py" && -f "$SRC/tests/business_cases.json" ]] || die "handler-missing"
+[[ -z "$(find "$SRC" -type l -print -quit)" ]] || die "symlink-denied"
+[[ -f "$RUNNER" ]] || die "runner-missing"
+command -v "$PODMAN" >/dev/null || die "podman-missing"
+
+WORK=$(mktemp -d "$BUILD_ROOT/XXXXXXXX" 2>/dev/null) || die "workspace-failed"
+cleanup() { rm -rf -- "$WORK"; }
+trap cleanup EXIT
+install -d -m 0755 "$WORK/ctx" "$WORK/ctx/.tybot-runner" "$WORK/case" "$WORK/case/tests" \
+  "$WORK/runner"
+cp -R --no-preserve=ownership "$SRC/business" "$WORK/ctx/business" || die "copy-failed"
+install -m 0644 "$RUNNER" "$WORK/ctx/.tybot-runner/runner.py"
+# 가짜 사례용 사본 — 이것만 컨테이너에 걸고 라벨을 바꾼다. 실행 사용자(10002)가 읽을 수 있게 연다.
+cp -R --no-preserve=ownership "$SRC/business" "$WORK/case/business" || die "copy-failed"
+install -m 0644 "$SRC/tests/business_cases.json" "$WORK/case/tests/business_cases.json" \
+  || die "copy-failed"
+install -m 0644 "$RUNNER" "$WORK/runner/runner.py" || die "copy-failed"
+chmod -R u=rwX,go=rX "$WORK/case" "$WORK/runner" || die "copy-failed"
+
+# --- 1) 가짜 사례: 저장소 코드가 처음 실행되는 자리. 네트워크·자격 없음 -------------
+timeout "$BUILD_TIMEOUT" "$PODMAN" run --rm \
+  --name "tybot-business-test-$KEY" \
+  --network=none \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+  --security-opt=no-new-privileges \
+  --cap-drop=ALL \
+  --cpus=1 --memory=512m --memory-swap=512m --pids-limit=128 \
+  --user 10002:10002 \
+  --volume "$WORK/case:/work:ro,Z,noexec,nosuid,nodev" \
+  --volume "$WORK/runner:/runner:ro,Z,noexec,nosuid,nodev" \
+  --env HOME=/tmp --env PYTHONDONTWRITEBYTECODE=1 \
+  "$BASE" python -I /runner/runner.py --cases /work/tests/business_cases.json --root /work \
+  >/dev/null 2>&1 || die "test-failed"
+
+# --- 2) 이미지: 업무 코드와 계약 실행기만. 파일은 root 소유라 실행 사용자가 못 고친다 ------
+cat > "$WORK/ctx/Containerfile" <<CONTAINERFILE
+FROM $BASE
+COPY business /app/business
+COPY .tybot-runner/runner.py /opt/tybot-runner/runner.py
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TYBOT_BOT_VERSION=$VERSION TYBOT_SOURCE_SHA256=$SHA
+USER 10001:10001
+CMD ["python", "-I", "/opt/tybot-runner/runner.py", "--serve", "/run/business/run.sock", "--root", "/app"]
+CONTAINERFILE
+
+IMAGE="localhost/tybot-toolserver/$KEY"
+# 태그는 지우지 않는다 — 태그 없는 이미지는 `podman image prune` 이 지운다. 운영은 태그가 아니라
+# **로컬 이미지 ID** 로만 가리킨다(로컬 빌드에는 레지스트리 digest 가 없다).
+TAG="$IMAGE:src-${SHA:0:32}"
+"$PODMAN" build \
+  --network=none \
+  --pull=never \
+  --file "$WORK/ctx/Containerfile" \
+  --tag "$TAG" \
+  --label "tybot.contract=tybot-business/v1" \
+  --label "tybot.bot=$KEY" \
+  --label "tybot.source_sha256=$SHA" \
+  --squash-all \
+  "$WORK/ctx" >/dev/null 2>&1 || die "image-failed"
+
+IMAGE_ID=$("$PODMAN" image inspect "$TAG" --format "{{.Id}}" 2>/dev/null || true)
+IMAGE_ID=${IMAGE_ID#sha256:}
+[[ "$IMAGE_ID" =~ ^[0-9a-f]{64}$ ]] || die "image-id-missing"
+
+printf "{\"status\":\"image_ready\",\"image_digest\":\"sha256:%s\"}\n" "$IMAGE_ID"

@@ -21,6 +21,14 @@ TIMERS = {
         "default": "fixed-twice-daily",
         "presets": {},
     },
+    "tybot-business-executor.timer": {
+        "label": "업무 코드 빌드·배포(B-114)",
+        "description": "제출된 업무 코드 판을 네트워크 없는 컨테이너에서 빌드·가짜 사례 시험하고, "
+        "관리자가 승인한 판만 격리 컨테이너로 띄워 health 를 봅니다. 끄면 새 빌드·배포·health "
+        "확인이 멈춥니다(TYBot 은 업무 코드 없이 답합니다). 업무 코드 봇이 없으면 할 일이 없습니다.",
+        "default": "fixed-1m",
+        "presets": {},
+    },
     "tybot-channel-digest.timer": {
         "label": "자동 요약(일일·주간·소급)",
         "description": "매일 밤 수집 중 전 채널의 최근 3일·끝난 주를 요약하고 소급 큐를 처리합니다. "

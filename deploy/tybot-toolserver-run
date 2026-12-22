@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# B-114 업무 코드 컨테이너 기동 helper — 허용 목록에 있는 동작만 한다.
+#
+#   tybot-toolserver-run precheck <key>
+#   tybot-toolserver-run start    <key>
+#   tybot-toolserver-run stop     <key>
+#
+# ## 격리 모델
+#
+# 빌드와 실행이 **같은 root 이미지 저장소**를 쓴다(이미지 전송·사용자별 저장소가 없다).
+# 컨테이너 프로세스는 root 가 아니다 — 봇마다 고정된 **서로 다른 host UID 범위**로
+# user namespace 를 매핑한다(`--uidmap 0:<base>:65536`). 컨테이너 안 10001 은 host 의
+# base+10001 이고, 이 값은 봇마다 다르다(slot 파일, root 소유). 그 위에 cap 전부 제거,
+# no-new-privileges, network none, 읽기 전용, 자원 상한, 로그 끔(--log-driver=none).
+#
+# 인자는 동작과 key 뿐이다. 이미지는 drop-in(TYBOT_TOOLSERVER_IMAGE)의 **로컬 이미지 ID**
+# (64자 hex)로만 오고, 서명 키는 실행기가 둔 고정 경로(STATE/secrets/<key>/hmac)에서만 읽는다.
+#
+# ## 서명 키
+#
+# Rocky 8 의 systemd 239 에는 LoadCredential=(247~)이 없다. 그래서 precheck(root)가 원본을 직접
+# 읽는다. 원본·그 위 디렉터리가 링크가 아니고 root 소유이며 그룹·기타 권한이 없을 때만 쓴다
+# (실행기가 0700/0600 으로 만든다). 키는 파일로만 옮긴다 — 환경 변수·인자·로그에 싣지 않는다.
+#
+# ## SELinux
+#
+# enforcing 에서 컨테이너(container_t)는 /run 의 기본 라벨(var_run_t)에 소켓을 만들지도, 서명 키를
+# 읽지도 못한다. 그래서 두 볼륨에 `:Z` 를 건다 — 이 봇의 소켓 디렉터리와 이번 기동용 키 사본만
+# 이 컨테이너 전용 라벨(container_file_t + MCS)로 바뀐다. 상위 /run·다른 봇·/opt/tybot 은 그대로다.
+# 호스트의 TYBot 은 이 라벨과 무관하게 접속한다고 본다(비제한 도메인, 예: unconfined_service_t).
+# TYBot 을 제한 도메인으로 돌리면 container_t 소켓 connectto 를 따로 허용해야 한다.
+set -euo pipefail
+
+ACTION=${1:-}
+KEY=${2:-}
+
+PODMAN=/usr/bin/podman
+RUN_DIR=/run/tybot-tools
+SECRET_RUN=/run/tybot-toolserver-secrets
+STATE=/var/lib/tybot-subbots/toolserver
+SECRET_STORE=$STATE/secrets
+#: 봇 UID 범위의 시작. /etc/subuid 의 다른 범위와 겹치지 않게 높게 둔다(slot 은 1..4095).
+UID_BASE=1879048192
+APP_UID=10001
+
+die() { echo "tybot-toolserver-run: $*" >&2; exit 1; }
+
+[[ "$KEY" =~ ^[a-z][a-z0-9-]{1,31}$ ]] || die "key 형식이 올바르지 않습니다"
+[[ $# -eq 2 ]] || die "인자는 <동작> <key> 둘뿐입니다"
+
+CONTAINER="tybot-toolserver-$KEY"
+SOCKET_DIR="$RUN_DIR/$KEY"
+SECRET="$SECRET_RUN/$KEY/hmac"
+IMAGE=${TYBOT_TOOLSERVER_IMAGE:-}
+
+slot_base() {
+  local slot
+  [[ -f "$STATE/slots/$KEY" && ! -L "$STATE/slots/$KEY" ]] || die "UID slot 이 없습니다"
+  slot=$(<"$STATE/slots/$KEY")
+  [[ "$slot" =~ ^[0-9]{1,4}$ ]] && (( slot >= 1 && slot <= 4095 )) || die "UID slot 이 잘못됐습니다"
+  echo $(( UID_BASE + slot * 65536 ))
+}
+
+check_image() {
+  [[ "$IMAGE" =~ ^[0-9a-f]{64}$ ]] || die "이미지는 로컬 이미지 ID(64자 hex)여야 합니다"
+}
+
+# root_only <경로> <dir|file> <금지 권한(8진)> — 링크가 아니고 helper(root) 소유이며 금지 권한이
+# 없다. find 는 조건이 맞을 때만 경로를 찍는다 — find 가 실패해도 통과하지 않는다.
+root_only() {
+  local path=$1 kind=$2 deny=$3
+  [[ ! -L "$path" && -O "$path" ]] || return 1
+  if [[ "$kind" == dir ]]; then [[ -d "$path" ]] || return 1
+  else [[ -f "$path" && -s "$path" ]] || return 1
+  fi
+  find "$path" -maxdepth 0 ! -perm "/$deny" -print 2>/dev/null | grep -q .
+}
+
+# 서명 키 원본. 다른 사용자가 바꾸거나 링크로 바꿔치울 수 있는 자리면 쓰지 않는다.
+check_secret() {
+  root_only "${STATE%/*}" dir 022 \
+    && root_only "$STATE" dir 077 \
+    && root_only "$SECRET_STORE" dir 077 \
+    && root_only "$SECRET_STORE/$KEY" dir 077 \
+    && root_only "$SECRET_STORE/$KEY/hmac" file 077 \
+    || die "서명 키 원본이 없거나 root 전용 파일이 아닙니다"
+}
+
+case "$ACTION" in
+precheck)
+  check_image
+  command -v "$PODMAN" >/dev/null || die "podman 이 없습니다"
+  "$PODMAN" image exists "$IMAGE" || die "승인된 이미지가 저장소에 없습니다"
+  check_secret
+  base=$(slot_base)
+  host_uid=$(( base + APP_UID ))
+  # 소켓 디렉터리: 컨테이너 사용자 소유, 그룹 tybot(setgid) — TYBot 만 들어와 부른다.
+  install -d -o root -g root -m 0755 "$RUN_DIR"
+  install -d -o "$host_uid" -g tybot -m 2770 "$SOCKET_DIR"
+  rm -f "$SOCKET_DIR/run.sock"
+  # 서명 키: 컨테이너 사용자만 읽는 사본(0400). 부모는 root 0700 이라 다른 봇이 못 본다.
+  install -d -o root -g root -m 0700 "$SECRET_RUN"
+  install -d -o root -g root -m 0711 "$SECRET_RUN/$KEY"
+  install -o "$host_uid" -g root -m 0400 "$SECRET_STORE/$KEY/hmac" "$SECRET"
+  ;;
+start)
+  check_image
+  base=$(slot_base)
+  exec "$PODMAN" run \
+    --rm \
+    --name "$CONTAINER" \
+    --replace \
+    --pull=never \
+    --log-driver=none \
+    --network=none \
+    --read-only \
+    --read-only-tmpfs \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+    --security-opt=no-new-privileges \
+    --cap-drop=ALL \
+    --pids-limit=128 \
+    --cpus=1 \
+    --memory=512m \
+    --memory-swap=512m \
+    --uidmap "0:$base:65536" \
+    --gidmap "0:$base:65536" \
+    --user "$APP_UID:$APP_UID" \
+    --ipc=private \
+    --volume "$SOCKET_DIR:/run/business:rw,Z,noexec,nosuid,nodev" \
+    --volume "$SECRET:/run/secrets/hmac:ro,Z,noexec,nosuid,nodev" \
+    --env TYBOT_HMAC_FILE=/run/secrets/hmac \
+    "$IMAGE"
+  ;;
+stop)
+  "$PODMAN" rm -f -i "$CONTAINER" >/dev/null 2>&1 || true
+  rm -f "$SOCKET_DIR/run.sock" "$SECRET"
+  ;;
+*)
+  die "허용된 동작은 precheck|start|stop 뿐입니다"
+  ;;
+esac

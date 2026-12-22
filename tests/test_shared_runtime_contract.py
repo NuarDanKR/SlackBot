@@ -76,6 +76,11 @@ ALLOWED_UNITS = {
     "deploy/tybot-tidy.timer": SHARED,
     "deploy/tybot-update.service": SHARED,
     "deploy/tybot-update.timer": SHARED,
+    # B-114(2026-12-18 오너 결정) — 대화 봇이 아니라 TYBot 이 부르는 승인된 업무 코드 격리 실행.
+    # Slack·LLM·아카이브 연결이 없다. 실행기는 승인된 판만 배포한다.
+    "deploy/tybot-business-executor.service": "B-114 업무 코드 빌드·배포 실행기",
+    "deploy/tybot-business-executor.timer": "B-114 업무 코드 빌드·배포 실행기",
+    "deploy/tybot-toolserver@.service": "B-114 승인된 업무 코드 격리 컨테이너(봇별 인스턴스)",
     # 사람 요약 승인 — B-107 에서 끈다
     "deploy/tybot-review-dm.service": "B-107 퇴역(사람 요약 승인 폐지 · RETIRED_TIMERS)",
     "deploy/tybot-review-dm.timer": "B-107 퇴역(사람 요약 승인 폐지 · RETIRED_TIMERS)",

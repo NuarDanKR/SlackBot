@@ -57,6 +57,7 @@ from .archive.store import (
 )
 from .attachment_review import find_sendable, status_line
 from .audit import CONFIRM_MARK as _AUDIT_CONFIRM_MARK
+from .business_code import FAILED_NOTICE as BUSINESS_FAILED_NOTICE
 from .channel_context import CHANNEL_LIVE_MESSAGES
 from .channels import source_label
 from .evidence_refs import MAX_REFS, live_ref, ref_from_hit, refs_from_hits
@@ -908,6 +909,8 @@ class Answer:
     # 코드가 센 **빠진 요구**(B-108 P1-3). 여러 하위질문 중 일부만 근거를 찾았을 때 그
     # 하위질문 문장이다. 비어 있으면 답변 문장의 표시(`PARTIAL_MARK`)만 본다.
     missing_items: list[str] = field(default_factory=list)
+    # B-114 승인된 업무 코드 호출의 **메타데이터**(봇·판·결말·소요·크기). 결과 본문은 없다.
+    business_call: dict = field(default_factory=dict)
 
     @property
     def doc_count(self) -> int:
@@ -2108,6 +2111,7 @@ class AnswerEngine:
         live_reader=None,
         semantic_reader=None,
         digest_reader=None,
+        business_code=None,
     ) -> None:
         self._store = store
         # 순위 요약(「top 10」)의 digest 항목 읽기 `(채널 쌍들, 시작일) -> [DigestItem] | None`.
@@ -2130,6 +2134,9 @@ class AnswerEngine:
         # 넣어 준다. 그래야 엔진 테스트가 DB 없이 돌고, 전문가가 없는 설치에서도
         # 이 파일이 그대로 쓰인다.
         self._specialist = specialist
+        # B-114 승인된 업무 코드 호출기 `(question, ctx) -> business_code.BusinessCall`.
+        # 개발자 코드는 이 프로세스에서 돌지 않는다 — 호출기가 격리 컨테이너를 부른다.
+        self._business_code = business_code
         self._prompts = prompts or AnswerPrompts()
         self._workspace_labels = dict(workspace_labels or {})
         self._response_cache_namespace = str(response_cache_namespace or "").strip()
@@ -3603,11 +3610,80 @@ class AnswerEngine:
         """아카이브로 답할 수 있는 의도를 처리한다. 표를 요청받았으면 표인지 확인한다.
 
         TYBot·VIPBot·전문 봇 경로가 모두 여기를 지난다 — 표 확인을 한 곳에 둔다.
+
+        승인된 업무 코드가 있는 봇(B-114)은 먼저 그 코드를 부른다. `ok` 면 그 결과로 답하고,
+        `not_applicable`·실패면 평소 경로로 답한다(실패는 답에 밝힌다).
         """
+        call = self._call_business_code(question, ctx)
+        if call is not None and call.status == "ok":
+            return self._ensure_table(self._business_answer(question, ctx, call, task), question, task)
         ans = self._respond(
             question, ctx, intent, followup=followup, task=task, seed_hits=seed_hits
         )
+        if call is not None:
+            ans = replace(
+                ans,
+                business_call=call.audit(),
+                text=f"{ans.text}\n\n{BUSINESS_FAILED_NOTICE}" if call.failed else ans.text,
+            )
         return self._ensure_table(ans, question, task)
+
+    def _call_business_code(self, question: str, ctx: RequestContext):
+        if self._business_code is None:
+            return None
+        _model, q = parse_model_flag(question)
+        if not q:
+            return None
+        try:
+            return self._business_code(q, ctx)
+        except Exception as exc:  # noqa: BLE001 - 업무 코드 장애가 답변을 막지 않는다
+            logger.warning("업무 코드 호출기 오류 err=%s", type(exc).__name__)
+            return None
+
+    def _business_answer(self, question: str, ctx: RequestContext, call, task) -> Answer:
+        """승인된 업무 코드 결과로 답한다. 모델 호출은 공통 gateway(같은 비용 장부)다.
+
+        결과는 아카이브에 쓰지 않고 근거 좌표(`evidence_refs`)도 만들지 않는다 — 후속 질문이
+        이 답을 원문처럼 다시 읽지 않는다. 응답 캐시도 쓰지 않는다(사번·시점마다 다르다).
+        """
+        from .business_code import RESULT_RULES
+
+        model, q = parse_model_flag(question)
+        prompt = with_prior_answer(f"{call.evidence_block()}\n\n질문: {q}", task)
+        prompt = _with_table_directive(prompt, q, task)
+        messages = [
+            Message("system", _with_user_memory(f"{self._prompts.answer}\n\n{RESULT_RULES}", ctx)),
+            Message("user", prompt),
+        ]
+        audit = call.audit()
+        try:
+            resp = self._router.complete(
+                messages,
+                model=model,
+                sensitivity=self._sensitivity,
+                max_tokens=self._output_limit(1024),
+            )
+        except (UnknownModel, ModelNotAllowed) as e:
+            return Answer(f"모델 선택 오류: {e}", [], model, 0.0, 0, "error", business_call=audit)
+        except CostLimitExceeded as e:
+            return Answer(
+                f"오늘 LLM 사용 한도에 도달했습니다. ({e})", [], model, 0.0, 0, "error",
+                business_call=audit,
+            )
+        logger.info(
+            "answer ok(업무 코드) ws=%s code=%s model=%s cost=$%.4f",
+            ctx.workspace, call.label, resp.model, resp.cost_usd,
+        )
+        return Answer(
+            _strip_blanket_lead(resp.text.strip()),
+            call.citations(),
+            resp.model,
+            resp.cost_usd,
+            0,
+            "answered",
+            context_resolution="business_code",
+            business_call=audit,
+        )
 
     def _ensure_table(self, ans: Answer, question: str, task) -> Answer:
         """표를 요청받은 답이 Markdown 표가 아니면 **형식만** 한 번 다시 맡긴다.

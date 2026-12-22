@@ -32,6 +32,7 @@ END
 $$;
 
 -- 판 원장. append-only — 저장할 때마다 한 행이고 고치지 않는다.
+-- (B-114 업무 코드 표는 이 파일 끝에 있다.)
 CREATE TABLE IF NOT EXISTS bot_profile_revision (
     bot_key     text NOT NULL CHECK (bot_key ~ '^[a-z][a-z0-9-]{1,31}$'),
     revision    integer NOT NULL CHECK (revision > 0),
@@ -102,5 +103,85 @@ COMMENT ON TABLE bot_profile_rollout_audit IS
     'profile 적용·되돌리기 감사(append-only). 판 번호·실행자·사유만.';
 COMMENT ON TABLE bot_profile_runtime IS
     '봇 프로세스가 기동 때 실제로 읽은 판과 실패 코드. 콘솔은 이것으로 반영 여부를 보인다.';
+
+-- B-114 업무 코드. 빌드는 제출 판마다 하나이고 검역한 소스 묶음을 그대로 둔다(태그는 움직인다).
+CREATE TABLE IF NOT EXISTS bot_business_build (
+    id bigserial PRIMARY KEY,
+    bot_key text NOT NULL CHECK (bot_key ~ '^[a-z][a-z0-9-]+$'),
+    revision integer NOT NULL CHECK (revision > 0),
+    source_commit text NOT NULL CHECK (source_commit ~ '^[0-9a-f]+$'),
+    business_sha256 text NOT NULL CHECK (business_sha256 ~ '^[0-9a-f]+$'),
+    version text NOT NULL CHECK (version ~ '^[0-9]+[.][0-9]+[.][0-9]+$'),
+    snapshot bytea NOT NULL CHECK (octet_length(snapshot) <= 2097152),
+    snapshot_sha256 text NOT NULL,
+    state text NOT NULL DEFAULT 'queued'
+        CHECK (state IN ('queued', 'building', 'built', 'build_failed')),
+    attempts integer NOT NULL DEFAULT 0,
+    image_digest text CHECK (image_digest IS NULL OR image_digest ~ '^sha256:[0-9a-f]+$'),
+    error_code text,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (bot_key, revision)
+);
+-- 봇마다 켬/끔과 실제 배포 상태. 서명 키는 Fernet 암호문만 둔다.
+CREATE TABLE IF NOT EXISTS bot_business_runtime (
+    bot_key text PRIMARY KEY CHECK (bot_key ~ '^[a-z][a-z0-9-]+$'),
+    enabled boolean NOT NULL DEFAULT true,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN
+        ('pending', 'deploying', 'running', 'failed', 'stopped', 'disabled')),
+    health text NOT NULL DEFAULT 'unknown' CHECK (health IN ('unknown', 'ok', 'error')),
+    deployed_revision integer NOT NULL DEFAULT 0,
+    deployed_digest text,
+    target_revision integer NOT NULL DEFAULT 0,
+    target_digest text,
+    hmac_ciphertext bytea,
+    error_code text,
+    checked_at timestamptz,
+    updated_by text NOT NULL DEFAULT '',
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+-- 호출 메타데이터만. 질문·결과 본문·사번 칸은 없다(B-114 §11-3).
+CREATE TABLE IF NOT EXISTS bot_business_call (
+    id bigserial PRIMARY KEY,
+    request_id text NOT NULL,
+    bot_key text NOT NULL,
+    revision integer NOT NULL,
+    outcome text NOT NULL,
+    error_code text NOT NULL DEFAULT '',
+    elapsed_ms integer NOT NULL,
+    result_bytes integer NOT NULL,
+    masked boolean NOT NULL DEFAULT false,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS bot_business_call_bot_idx ON bot_business_call (bot_key, id DESC);
+-- 승인된 업무 코드를 TYBot(본 봇)에 연결. Slack 앱을 따로 만들지 않고 TYBot 이 부른다.
+CREATE TABLE IF NOT EXISTS bot_business_binding (
+    bot_key text PRIMARY KEY CHECK (bot_key ~ '^[a-z][a-z0-9-]+$'),
+    workspaces text[] NOT NULL,
+    enabled boolean NOT NULL DEFAULT true,
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON bot_business_build, bot_business_runtime, bot_business_call,
+    bot_business_binding FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tyslackai') THEN
+        EXECUTE 'GRANT SELECT, INSERT ON TABLE bot_business_build TO tyslackai';
+        EXECUTE 'GRANT UPDATE (state, attempts, image_digest, error_code, updated_at)'
+            ' ON TABLE bot_business_build TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON TABLE bot_business_runtime TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT ON TABLE bot_business_call TO tyslackai';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON TABLE bot_business_binding TO tyslackai';
+        EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE bot_business_build_id_seq TO tyslackai';
+        EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE bot_business_call_id_seq TO tyslackai';
+    END IF;
+END
+$$;
+COMMENT ON TABLE bot_business_build IS
+    'B-114 업무 코드 빌드. 검역한 불변 소스 묶음·상태·digest. 시크릿 없음.';
+COMMENT ON TABLE bot_business_call IS
+    'B-114 업무 코드 호출 메타데이터. 질문·결과 본문·사번 없음.';
 
 COMMIT;

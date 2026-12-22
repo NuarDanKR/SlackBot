@@ -524,7 +524,7 @@ install -m 0644 "$APP_DIR/deploy/tybot.service" /etc/systemd/system/tybot.servic
 # 일정 동기화·DM 알림·백필이 통째로 돌지 않는데, 오류가 나지 않으니 몇 주가 지나도
 # 모른다. 그래서 설치 끝에 어떤 것이 꺼져 있는지 이름을 대고 알린다.
 install -d -o tybot -g tybot -m 0700 "$DATA_DIR/file-audit"
-TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest tybot-org-report tybot-org-sync tybot-required-apps)
+TIMERS=(tybot-update tybot-collect tybot-tidy tybot-index tybot-schedule-sync tybot-schedule-reconcile tybot-schedule-dm tybot-convert-retry tybot-convert-nightly tybot-convert-alert tybot-account-sync tybot-file-audit tybot-embedding-index tybot-channel-digest tybot-org-report tybot-org-sync tybot-required-apps tybot-business-executor)
 # 퇴역한 타이머(B-105 독립 런타임). 파일은 깔되 켜지 않고, 켜져 있으면 아래에서 끈다.
 RETIRED_TIMERS=(tybot-bot-executor tybot-review-dm)
 for u in "${TIMERS[@]}"; do
@@ -602,6 +602,16 @@ install -o root -g root -d -m 0750 /var/lib/tybot-subbots
 # 검역은 **실행 금지**로 마운트하는 것이 전제다. 마운트 옵션은 운영이 정하고,
 # 여기서는 최소한 실행 비트가 붙지 않도록 권한만 잠근다.
 install -o tybot -g tybot -d -m 0700 "$DATA_DIR/subbot-quarantine"
+# B-114 승인된 업무 코드. 대화 봇이 아니라 TYBot 이 부르는 격리 컨테이너다. helper·unit 은
+# root 소유로 두고(콘솔이 바꿔치기하지 못하게) 인스턴스는 실행기가 승인된 판에만 켠다.
+install -m 0644 "$APP_DIR/deploy/tybot-toolserver@.service" /etc/systemd/system/tybot-toolserver@.service
+install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-toolserver-run"      /usr/local/libexec/tybot-toolserver-run
+install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-toolserver-deploy"   /usr/local/libexec/tybot-toolserver-deploy
+install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-business-build"      /usr/local/libexec/tybot-business-build
+install -o root -g root -m 0755 "$APP_DIR/deploy/tybot-business-executor"   /usr/local/libexec/tybot-business-executor
+install -o tybot -g tybot -d -m 0700 "$DATA_DIR/business-executor"
+install -o root -g root -d -m 0700 /var/lib/tybot-subbots/toolserver
+install -o root -g root -d -m 0700 /var/lib/tybot-subbots/business-src
 
 systemctl daemon-reload
 

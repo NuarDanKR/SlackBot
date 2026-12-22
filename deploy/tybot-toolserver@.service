@@ -1,0 +1,48 @@
+[Unit]
+# B-114 승인된 업무 코드 격리 컨테이너 — 인스턴스 하나가 봇 하나다.
+#
+# 설계: docs/design/bot-tool-servers.md §4.2
+#
+# **이 파일은 템플릿이고 고정이다.** DB 값으로 unit 을 만들지 않는다. 인스턴스 이름(%i)은
+# 봇 key 이고 root helper 가 형식을 확인한 뒤에만 부른다. 대화·Slack·LLM 은 없다 —
+# TYBot(공유 런타임)이 Unix socket 으로 요청 하나씩 보낼 뿐이다.
+#
+# helper 는 root 로 돈다(빌드와 같은 root 이미지 저장소를 쓰기 위해). **개발자 코드는 root 가
+# 아니다** — helper 가 봇마다 다른 host UID 범위로 user namespace 를 매핑하고 cap 을 전부
+# 빼고 띄운다(tybot-toolserver-run). Podman 이 /var/lib/containers·/run 에 써야 하므로
+# ProtectSystem·PrivateDevices 는 쓰지 않는다.
+#
+# 서명 키는 systemd credential 기능으로 넘기지 않는다 — Rocky 8 의 239에는 없다(247~).
+# precheck(root)가 /var/lib/tybot-subbots/toolserver/secrets/%i/hmac 이 root 전용 파일인지
+# 확인하고 컨테이너 사용자만 읽는 사본(0400)을 만든다. 키 값은 환경 변수·인자로 오지 않는다.
+Description=TYBot 업무 코드 %i (격리 컨테이너)
+Documentation=file:///opt/tybot/docs/design/bot-tool-servers.md
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=TYBOT_TOOLSERVER_IMAGE=
+ExecStartPre=/usr/local/libexec/tybot-toolserver-run precheck %i
+ExecStart=/usr/local/libexec/tybot-toolserver-run start %i
+ExecStopPost=/usr/local/libexec/tybot-toolserver-run stop %i
+Restart=on-failure
+RestartSec=5s
+StartLimitIntervalSec=300
+StartLimitBurst=5
+TimeoutStartSec=60
+TimeoutStopSec=20
+NoNewPrivileges=true
+ProtectHome=true
+ProtectClock=true
+RestrictRealtime=true
+LockPersonality=true
+# 컨테이너 로그는 끈다(--log-driver=none, 실행기 안에서도 stdout·stderr 를 버린다).
+# 여기 남는 것은 helper 의 고정 문구뿐이다.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tybot-toolserver-%i
+LogRateLimitIntervalSec=30
+LogRateLimitBurst=50
+
+[Install]
+WantedBy=multi-user.target

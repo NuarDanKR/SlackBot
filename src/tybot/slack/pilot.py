@@ -84,6 +84,7 @@ from ..attachment_trace import confirm_archived
 from ..audit import DM_CONTEXT_MINUTES, THREAD_TURNS, QALog, QARecord
 from ..autojoin import on_channel_event, sweep
 from ..bot_access import DENY_MESSAGE
+from ..business_code import BusinessDispatcher
 from ..canvas_answer import TABLE_REQUEST_RE
 from ..canvas_answer import create as create_answer_canvas
 from ..canvas_answer import grant_channel as grant_canvas_channel
@@ -4251,8 +4252,7 @@ class WorkspaceBot:
             answers.append(ans)
             sections.append(ans.to_slack(preserve_markdown=True))
             answer_sections.append((len(sections) - 1, q, ans))
-            task_traces.append(
-                {
+            trace = {
                     "task_index": master_task.task_index,
                     "task_kind": master_task.kind,
                     "required_capability": master_task.required_capability,
@@ -4263,8 +4263,11 @@ class WorkspaceBot:
                     "attempted_specialists": list(ans.attempted_specialists),
                     "result": ans.reason,
                     "error_code": ans.specialist_error_code,
-                }
-            )
+            }
+            if ans.business_call:
+                # B-114 승인된 업무 코드 호출 결말(메타데이터만 — 결과 본문·사번 없음).
+                trace["business_call"] = dict(ans.business_call)
+            task_traces.append(trace)
 
         folded = _fold_missing_tasks(sections, answer_sections)
         if folded is not None:
@@ -5904,6 +5907,7 @@ def build_bots() -> list[WorkspaceBot]:
         # B-106: 요약 경로·모델은 봇 profile 이 정한다.
         summary_engine=tybot_profile.summary_engine,
         summary_model=tybot_profile.summary_model,
+        business_code=BusinessDispatcher(),  # B-114 콘솔에서 TYBot 에 연결한 승인된 업무 코드
     )
     answer_quota = AnswerQuota.from_env()
 

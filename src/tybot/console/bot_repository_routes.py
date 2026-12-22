@@ -13,10 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import bot_profile_store as store
 from .. import bot_repository as repository
+from .. import business_store
 from ..bot_profile import KEY_RE, BotProfileError
 from .auth import ConsoleUser
 from .bot_admin import BotAdminRefused, _normalize_repository
 from .bot_executor import ExecutorError, clone_tag
+from .business_executor import executor_ready
 from .workspace_store import WorkspaceStoreError, _fernet
 
 log = logging.getLogger(__name__)
@@ -36,6 +38,45 @@ class SubmitBody(BaseModel):
     tag: str = Field(min_length=1, max_length=100)
     expectedRevision: int = Field(ge=0)
     reason: str = Field(min_length=1, max_length=500)
+
+
+class SwitchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class BindBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspaces: list[str] = Field(min_length=1, max_length=20)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+def contract() -> dict:
+    """화면에 보이는 **서버의 실제 계약**. 값은 코드 상수에서 온다(화면이 따로 들지 않는다)."""
+    from .. import bot_profile as profile
+    from .. import business_code, business_runner
+
+    return {
+        "contract": business_runner.CONTRACT,
+        "requestSchema": business_runner.REQUEST_SCHEMA,
+        "resultSchema": business_runner.RESULT_SCHEMA,
+        "handler": profile.BUSINESS_HANDLER,
+        "runtimes": list(profile.BUSINESS_RUNTIMES),
+        "capabilities": sorted(profile.BUSINESS_CAPABILITIES),
+        "reservedCapabilities": sorted(profile.BUSINESS_RESERVED),
+        "statuses": list(business_runner.STATUSES),
+        "maxTimeoutSeconds": profile.BUSINESS_TIMEOUT_MAX,
+        "maxResultBytes": profile.BUSINESS_RESULT_MAX,
+        "maxRequestBytes": business_runner.MAX_REQUEST_BYTES,
+        "concurrency": business_code.CONCURRENCY,
+        "network": "none",
+        "employeeId": "확인된 사번을 기본 전달(모델 입력·로그에는 넣지 않음)",
+        "resultRetention": "본문 미보존 — 호출 메타데이터만 기록",
+    }
+
+
+def _iso(value) -> str:
+    return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
 
 
 def owned(key: str, user: ConsoleUser) -> dict:
@@ -145,10 +186,22 @@ def build_router(*, current_user, check_write_request, audit_event):
                 )
                 raw = repository.inspect(root, key=key, repo=registration["repository_url"],
                                          tag=body.tag, commit=commit)
-            revision = store.save_draft(
-                raw, key=key, actor=user.email, reason=body.reason,
-                expected_latest=body.expectedRevision, repository_import=True,
-            )
+                packed = repository.snapshot(root) if raw.get("business") else None
+            if packed is None:
+                revision = store.save_draft(
+                    raw, key=key, actor=user.email, reason=body.reason,
+                    expected_latest=body.expectedRevision, repository_import=True,
+                )
+            else:
+                # 판과 빌드 대기를 한 트랜잭션에. 판만 있고 빌드가 없는 상태를 만들지 않는다.
+                with store._Conn(None) as conn, conn.transaction():
+                    revision = store.save_draft(
+                        raw, key=key, actor=user.email, reason=body.reason,
+                        expected_latest=body.expectedRevision, repository_import=True,
+                        conn=conn,
+                    )
+                    business_store.queue_build(conn, key=key, revision=revision, raw=raw,
+                                               snapshot=packed, actor=user.email)
         except store.StoreConflict:
             raise HTTPException(409, "새 판이 먼저 제출됐습니다. 목록을 새로 불러오세요.") from None
         except (BotProfileError, ExecutorError, ValueError, OSError, subprocess.TimeoutExpired,
@@ -160,9 +213,12 @@ def build_router(*, current_user, check_write_request, audit_event):
         audit_event(actor=user.email, category="environment", action="bot_repository_submit",
                     target_type="bot_profile", target_id=key, outcome="succeeded",
                     metadata={"revision": revision, "commit": commit, "tag": body.tag})
+        checks = ["manifest", "prompt", "cases-format", "runtime-fit"]
+        if packed is not None:
+            checks += ["business-files", "business-cases-format"]
         return {"key": key, "revision": revision, "source": raw["source"],
-                "checks": ["manifest", "prompt", "cases-format", "runtime-fit"],
-                "state": "awaiting_admin"}
+                "checks": checks,
+                "state": "build_queued" if packed is not None else "awaiting_admin"}
 
     @router.get("/api/bot-repositories/{key}")
     def detail(key: str, user: ConsoleUser = dependency):
@@ -170,6 +226,16 @@ def build_router(*, current_user, check_write_request, audit_event):
         registration = owned(key, user)
         revisions = store.revisions(key)
         state = store.state().get(key) or {}
+        loaded = state.get("runtime") or {}
+        try:
+            builds = business_store.builds(key)
+            runtime = business_store.runtime(key)
+            calls = business_store.recent_calls(key, limit=10)
+            bound = business_store.binding(key)
+        except store.StoreUnavailable as exc:
+            if exc.reason != store.TABLE_MISSING:
+                raise
+            builds, runtime, calls, bound = [], None, [], None
         return {
             "repository": {k: registration.get(k) for k in (
                 "bot_key", "owner_email", "repository_url", "repository_private", "deploy_public_key",
@@ -180,7 +246,89 @@ def build_router(*, current_user, check_write_request, audit_event):
                 for r in revisions
             ],
             "activeRevision": int((state.get("rollout") or {}).get("active_revision") or 0),
+            "loadedRevision": int(loaded.get("loaded_revision") or 0),
+            "builds": [
+                {"revision": int(b["revision"]), "version": b["version"], "state": b["state"],
+                 "attempts": int(b["attempts"]), "imageDigest": b["image_digest"] or "",
+                 "businessSha256": b["business_sha256"], "errorCode": b["error_code"] or "",
+                 "updatedAt": _iso(b["updated_at"])}
+                for b in builds
+            ],
+            "runtime": None if runtime is None else {
+                "enabled": bool(runtime["enabled"]), "state": runtime["state"],
+                "health": runtime["health"],
+                "deployedRevision": int(runtime["deployed_revision"] or 0),
+                "deployedDigest": runtime["deployed_digest"] or "",
+                "errorCode": runtime["error_code"] or "",
+                "checkedAt": _iso(runtime["checked_at"]) if runtime["checked_at"] else "",
+            },
+            "calls": [
+                {"outcome": c["outcome"], "errorCode": c["error_code"],
+                 "elapsedMs": int(c["elapsed_ms"]), "resultBytes": int(c["result_bytes"]),
+                 "masked": bool(c["masked"]), "revision": int(c["revision"]),
+                 "recordedAt": _iso(c["recorded_at"])}
+                for c in calls
+            ],
+            "executorReady": executor_ready(),
+            "contract": contract(),
+            "tybotBinding": None if not bound else {
+                "enabled": bool(bound["enabled"]), "workspaces": list(bound["workspaces"] or []),
+                "updatedBy": bound["updated_by"], "updatedAt": _iso(bound["updated_at"]),
+            },
         }
+
+    def _switch(key: str, body: SwitchBody, request: Request, user: ConsoleUser, enabled: bool):
+        if not user.is_admin:
+            raise HTTPException(403, "관리자만 업무 코드를 켜고 끌 수 있습니다.")
+        check_write_request(request)
+        owned(key, user)
+        if not body.reason.strip():
+            raise HTTPException(422, "사유를 적어 주세요.")
+        saved = business_store.set_enabled(key, enabled=enabled, actor=user.email)
+        audit_event(actor=user.email, category="environment",
+                    action="bot_business_enable" if enabled else "bot_business_disable",
+                    target_type="bot_profile", target_id=key, outcome="succeeded",
+                    metadata={"reason": body.reason})
+        return {"key": key, "enabled": bool(saved["enabled"]), "state": saved["state"]}
+
+    @router.post("/api/bot-repositories/{key}/business/disable")
+    def disable(key: str, body: SwitchBody, request: Request, user: ConsoleUser = dependency):
+        """즉시 멈춤. TYBot 은 상태를 10초 안에 다시 읽고 부르지 않는다. 컨테이너는 실행기가 멈춘다."""
+        return _switch(key, body, request, user, False)
+
+    @router.post("/api/bot-repositories/{key}/business/enable")
+    def enable(key: str, body: SwitchBody, request: Request, user: ConsoleUser = dependency):
+        return _switch(key, body, request, user, True)
+
+    @router.post("/api/bot-repositories/{key}/business/tybot")
+    def bind(key: str, body: BindBody, request: Request, user: ConsoleUser = dependency):
+        """승인된 업무 코드를 TYBot 평소 답변 입구에 연결한다. Slack 앱을 따로 만들지 않는다."""
+        if not user.is_admin:
+            raise HTTPException(403, "관리자만 TYBot 에 연결할 수 있습니다.")
+        check_write_request(request)
+        owned(key, user)
+        if not all(user.may_see(w) for w in body.workspaces):
+            raise HTTPException(403, "관리 권한이 있는 워크스페이스만 고를 수 있습니다.")
+        try:
+            saved = business_store.bind_tybot(key, workspaces=body.workspaces, actor=user.email)
+        except BotProfileError as exc:
+            raise HTTPException(422, exc.code) from None
+        audit_event(actor=user.email, category="environment", action="bot_business_bind_tybot",
+                    target_type="bot_profile", target_id=key, outcome="succeeded",
+                    metadata={"reason": body.reason, "workspaces": list(saved["workspaces"])})
+        return {"key": key, "workspaces": list(saved["workspaces"]), "enabled": True}
+
+    @router.post("/api/bot-repositories/{key}/business/tybot/unbind")
+    def unbind(key: str, body: SwitchBody, request: Request, user: ConsoleUser = dependency):
+        if not user.is_admin:
+            raise HTTPException(403, "관리자만 TYBot 연결을 끊을 수 있습니다.")
+        check_write_request(request)
+        owned(key, user)
+        business_store.unbind_tybot(key, actor=user.email)
+        audit_event(actor=user.email, category="environment", action="bot_business_unbind_tybot",
+                    target_type="bot_profile", target_id=key, outcome="succeeded",
+                    metadata={"reason": body.reason})
+        return {"key": key, "enabled": False}
 
     @router.post("/api/bot-repositories/{key}/deploy-key")
     def deploy_key(key: str, request: Request, user: ConsoleUser = dependency):

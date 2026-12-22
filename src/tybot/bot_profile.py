@@ -121,6 +121,7 @@ _TOP_KEYS = frozenset(
         "hooks",
         "summary_engine",
         "source",
+        "business",
     }
 )
 _MODEL_ROLES = frozenset({"judge", "answer", "summary"})
@@ -131,6 +132,22 @@ _COST_KEYS = frozenset({"pool", "daily_limit_usd"})
 #: 문자열을 받으면 profile 이 권한·출처 규칙을 덮어쓰는 통로가 된다.
 PROMPT_SETS = frozenset({"tybot", "vip_executive"})
 
+#: B-114 업무 코드. 실행 형태는 **고정**이다 — 개발자는 진입 파일의 `handle(request)` 만
+#: 쓰고 명령·이미지·포트·네트워크를 고르지 못한다. 계약: `business_runner`.
+BUSINESS_RUNTIMES = ("python312",)
+BUSINESS_HANDLER = "business/handler.py"
+BUSINESS_CAPABILITIES = frozenset({"question", "requires_employee_id"})
+#: 설계(§4.3·§7·§11)에 있으나 이 판에서 열지 않은 것. 적으면 이유가 보이게 따로 거절한다.
+BUSINESS_RESERVED = frozenset({"network", "llm", "secrets", "write", "retain_result"})
+_BUSINESS_KEYS = frozenset(
+    {"runtime", "handler", "timeout_seconds", "max_result_bytes", "capabilities", "sha256"}
+)
+BUSINESS_TIMEOUT_DEFAULT = 10
+BUSINESS_TIMEOUT_MAX = 60
+BUSINESS_RESULT_DEFAULT = 16000
+BUSINESS_RESULT_MIN = 1024
+BUSINESS_RESULT_MAX = 64 * 1024
+
 
 class BotProfileError(ValueError):
     """profile 이 스키마를 어겼다. `code` 는 사람이 읽을 수 있는 한 단어다."""
@@ -139,6 +156,23 @@ class BotProfileError(ValueError):
         self.code = code
         self.detail = detail
         super().__init__(f"{code}: {detail}" if detail else code)
+
+
+@dataclass(frozen=True)
+class BusinessSpec:
+    """승인 대상 업무 코드 선언. `sha256` 은 서버가 검역한 `business/` 파일의 해시다."""
+
+    runtime: str
+    handler: str
+    timeout_seconds: int
+    max_result_bytes: int
+    capabilities: frozenset[str]
+    sha256: str
+    #: 승인 대상 태그의 버전(`source.tag` 에서). 업무 코드 요청에 싣는다.
+    version: str = ""
+
+    def has(self, capability: str) -> bool:
+        return capability in self.capabilities
 
 
 @dataclass(frozen=True)
@@ -160,6 +194,7 @@ class BotProfile:
     hooks: tuple[str, ...]
     summary_engine: str
     answer_instructions: str = ""
+    business: BusinessSpec | None = None
 
     def has(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -201,6 +236,47 @@ def _choice(name: str, value, allowed) -> str:
     return text
 
 
+def _bounded(name: str, value, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise BotProfileError("invalid-value", name)
+    return value
+
+
+def _business(value, version: str) -> BusinessSpec:
+    section = _keys("business", value, _BUSINESS_KEYS)
+    runtime = _choice("business.runtime", section.get("runtime"), BUSINESS_RUNTIMES)
+    if section.get("handler") != BUSINESS_HANDLER:
+        raise BotProfileError("business-handler-path")
+    caps = section.get("capabilities", [])
+    if not isinstance(caps, list | tuple) or not all(isinstance(c, str) for c in caps):
+        raise BotProfileError("invalid-type", "business.capabilities")
+    reserved = sorted(set(caps) & BUSINESS_RESERVED)
+    if reserved:
+        raise BotProfileError("business-capability-not-available", ", ".join(reserved))
+    unknown = sorted(set(caps) - BUSINESS_CAPABILITIES)
+    if unknown:
+        raise BotProfileError("unknown-capability", "business: " + ", ".join(unknown))
+    sha = str(section.get("sha256") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise BotProfileError("business-source-required")
+    return BusinessSpec(
+        runtime=runtime,
+        handler=BUSINESS_HANDLER,
+        timeout_seconds=_bounded(
+            "business.timeout_seconds",
+            section.get("timeout_seconds", BUSINESS_TIMEOUT_DEFAULT), 1, BUSINESS_TIMEOUT_MAX,
+        ),
+        max_result_bytes=_bounded(
+            "business.max_result_bytes",
+            section.get("max_result_bytes", BUSINESS_RESULT_DEFAULT),
+            BUSINESS_RESULT_MIN, BUSINESS_RESULT_MAX,
+        ),
+        capabilities=frozenset(caps),
+        sha256=sha,
+        version=version,
+    )
+
+
 def validate(raw: Mapping, *, models: frozenset[str] | None = None) -> BotProfile:
     """사전 하나를 검사해 profile 을 만든다. **모르는 것은 통과시키지 않는다.**"""
     data = _keys("profile", raw, _TOP_KEYS)
@@ -226,10 +302,13 @@ def validate(raw: Mapping, *, models: frozenset[str] | None = None) -> BotProfil
     instructions = prompts.get("answer", "")
     if not isinstance(instructions, str) or len(instructions.encode("utf-8")) > 16000:
         raise BotProfileError("invalid-value", "prompts.answer")
-    if instructions or "source" in data:
+    if instructions or "source" in data or "business" in data:
         from .bot_repository import validate_source
 
         validate_source(data)
+    business = None
+    if "business" in data:
+        business = _business(data["business"], str(data["source"]["tag"]).removeprefix("v"))
 
     delivery = _keys("delivery", data.get("delivery", {}), DELIVERY_KEYS)
     for flag, value in delivery.items():
@@ -283,6 +362,7 @@ def validate(raw: Mapping, *, models: frozenset[str] | None = None) -> BotProfil
             "summary_engine", data.get("summary_engine", DEFAULT_SUMMARY_ENGINE), SUMMARY_ENGINES
         ),
         answer_instructions=instructions,
+        business=business,
     )
 
 
@@ -343,6 +423,7 @@ def builtin(key: str) -> BotProfile:
 
 __all__ = [
     "BUILTIN",
+    "BUSINESS_CAPABILITIES",
     "CAPABILITIES",
     "DEFAULT_SUMMARY_ENGINE",
     "HOOKS",
@@ -352,6 +433,7 @@ __all__ = [
     "VIPBOT",
     "BotProfile",
     "BotProfileError",
+    "BusinessSpec",
     "builtin",
     "validate",
 ]
