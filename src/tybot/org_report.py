@@ -218,8 +218,16 @@ def _item_day(refs) -> str:
     return ""
 
 
-def assemble(conn, kind: str, start: date, channels: list[OrgChannel]) -> tuple[list[dict], list]:
-    """채널 블록과 넣은 digest 행 id. 항목이 없는 채널은 블록을 만들지 않는다."""
+def assemble(
+    conn, kind: str, start: date, channels: list[OrgChannel], *, root=None
+) -> tuple[list[dict], list]:
+    """채널 블록과 넣은 digest 행 id. 항목이 없는 채널은 블록을 만들지 않는다.
+
+    `root`(아카이브 뿌리)를 주면 첨부 좌표를 문 항목에 원본 파일 링크(`files`)를 단다
+    (`file_link` — 저장된 좌표로만, 그 블록 채널의 첨부만). 못 찾으면 달지 않고 옛 표시로 그린다.
+    """
+    from . import file_link
+
     if not channels:
         return [], []
     by_key = {(c.workspace, c.channel_id): c for c in channels}
@@ -228,6 +236,7 @@ def assemble(conn, kind: str, start: date, channels: list[OrgChannel]) -> tuple[
         cur.execute(sql, (start, [c.workspace for c in channels], [c.channel_id for c in channels]))
         rows = cur.fetchall()
     blocks, used = [], []
+    link_cache: dict = {}
     for row in sorted(rows, key=lambda r: (r["workspace"], r["channel_id"])):
         ch = by_key.get((row["workspace"], row["channel_id"]))
         sections = row.get("sections") or {}
@@ -238,15 +247,24 @@ def assemble(conn, kind: str, start: date, channels: list[OrgChannel]) -> tuple[
             for item in sections.get(key) or ():
                 if not isinstance(item, dict) or not item.get("refs"):
                     continue  # 좌표를 잃은 항목은 근거가 아니다(조건 1)
-                items.append(
-                    {
-                        "section": key,
-                        "title": title,
-                        "text": str(item.get("text") or ""),
-                        "day": _item_day(item.get("refs")),
-                        "refs": item["refs"],
-                    }
-                )
+                entry = {
+                    "section": key,
+                    "title": title,
+                    "text": str(item.get("text") or ""),
+                    "day": _item_day(item.get("refs")),
+                    "refs": item["refs"],
+                }
+                if root is not None and _from_attachment(entry):
+                    files = file_link.links_for_refs(
+                        root,
+                        item["refs"],
+                        workspace=ch.workspace,
+                        channel_id=ch.channel_id,
+                        cache=link_cache,
+                    )
+                    if files:
+                        entry["files"] = files
+                items.append(entry)
         if not items:
             continue
         used.append(row["id"])
@@ -410,7 +428,7 @@ def plan(
         stats.orgs += 1
         scope = org_scope(conn, target.org_code)
         mine = [c for c in channels if c.org_code in scope]
-        blocks, used = assemble(conn, kind, start, mine)
+        blocks, used = assemble(conn, kind, start, mine, root=root)
         if not blocks:
             stats.empty_orgs += 1
             continue
@@ -484,34 +502,85 @@ def _from_attachment(item: dict) -> bool:
     )
 
 
-def render_block(block: dict) -> str:
-    """채널 블록 하나. 항목은 digest 문장 그대로, 끝에 출처(조직 이름·원문 날짜)."""
+#: 위계 들여쓰기 한 칸 — em space(U+2003). Slack 은 줄 앞 일반 공백을 앱·모바일에서 다르게
+#: 다루지만 em space 는 글자라 어디서나 같은 폭으로 남는다. 인용(`>`)은 한 단계뿐이라 쓰지 않는다.
+INDENT = "\u2003"
+#: 항목 줄 하나에 링크로 적는 첨부 파일 수.
+ITEM_FILES_MAX = 2
+#: 출처 줄에 링크로 적는 첨부 파일 수.
+SOURCE_FILES_MAX = 3
+
+
+def attachment_marks(item: dict) -> list[str]:
+    """첨부를 근거로 문 항목의 표시 — 원본 파일 링크(`📎<링크|이름>`). 링크가 없으면 옛 표시."""
+    from . import file_link
+
+    if not _from_attachment(item):
+        return []
+    return file_link.render_many(item.get("files"), limit=ITEM_FILES_MAX) or [
+        file_link.PLAIN_MARK
+    ]
+
+
+def source_attachments(items) -> list[str]:
+    """출처 줄의 첨부 — 링크가 있는 파일은 링크로, 링크를 못 만든 첨부 항목이 있으면 옛 표시 하나."""
+    from . import file_link
+
+    cited = [i for i in items if _from_attachment(i)]
+    if not cited:
+        return []
+    marks = file_link.render_many(
+        [f for i in cited for f in (i.get("files") or ())], limit=SOURCE_FILES_MAX
+    )
+    if any(not file_link.render_many(i.get("files"), limit=1) for i in cited):
+        marks.append(file_link.PLAIN_MARK)
+    return marks
+
+
+def item_day_mark(item: dict, kind: str) -> list[str]:
+    """항목 끝 날짜 표시. **일일은 없다** — 보고 전체가 그 하루분이라 항목마다 같은 날짜가 붙으면
+    읽을 것만 늘린다(2026-12-23 사용자 결정). 주간은 항목마다 원문 날짜가 달라 무엇이 언제
+    있었는지가 정보이므로 짧게 `12-17` 만 남긴다(이모지 없이). 출처 줄의 날짜·링크는 그대로다(원칙 2).
+    """
+    day = str(item.get("day") or "")
+    if kind == "daily" or not day:
+        return []
+    short = day[5:] if len(day) == 10 and day[4] == "-" else day
+    return [slack_escape(short)]
+
+
+def render_block(block: dict, depth: int = 0, kind: str = "daily") -> str:
+    """채널 블록 하나. 항목은 digest 문장 그대로, 끝에 출처(조직 이름·원문 날짜·첨부 링크).
+
+    `depth` 는 위계 깊이다 — 채널 이름이 그 깊이, 항목·출처가 한 칸 더 안쪽(`INDENT`).
+    """
     from .sensitive_mask import mask_sensitive
 
+    pad = INDENT * max(0, depth)
+    inner = pad + INDENT
     items = block.get("items") or []
     label = slack_escape(block.get("label") or block.get("channelId"))
-    lines = [f"\n*{label}*"]
+    lines = [f"\n{pad}*{label}*"]
     for item in items[:BLOCK_ITEMS_MAX]:
         # 저장된 블록을 다시 읽어 그린다 — 코드가 만든 칸(제목·날짜)도 글자로 바꾼다.
-        marks = [f"📄{slack_escape(item['day'])}"] if item.get("day") else []
-        if _from_attachment(item):
-            # 첨부 정본을 근거로 문 항목. 정본 좌표는 file ID 뿐이라 이름·링크는 싣지 않는다.
-            marks.append("📎첨부 문서")
+        marks = item_day_mark(item, kind)
+        marks.extend(attachment_marks(item))
         day = f" ({' · '.join(marks)})" if marks else ""
         title = slack_escape(item.get("title"))
         lines.append(
-            f"• [{title}] {slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
+            f"{inner}• [{title}] "
+            f"{slack_escape(mask_sensitive(str(item.get('text') or '')).text)}{day}"
         )
     if len(items) > BLOCK_ITEMS_MAX:
-        lines.append(f"• 외 {len(items) - BLOCK_ITEMS_MAX}건")
+        lines.append(f"{inner}• 외 {len(items) - BLOCK_ITEMS_MAX}건")
     days = sorted({i["day"] for i in items if i.get("day")})
     span = days[0] if len(days) == 1 else (f"{days[0]}~{days[-1]}" if days else "")
     span = slack_escape(span)
-    attached = any(_from_attachment(i) for i in items)
+    tail = source_attachments(items)
     lines.append(
-        f"출처: {label}"
+        f"{inner}출처: {label}"
         + (f", 📄채널 기록({span})" if span else "")
-        + (", 📎첨부 문서" if attached else "")
+        + "".join(f", {m}" for m in tail)
     )
     return "\n".join(lines)
 
@@ -541,7 +610,7 @@ def render(
         head or report_head(org_name, kind, start),
         "봇이 채널 기록을 자동으로 정리했습니다. 숫자·날짜는 원문을 따릅니다.",
     ]
-    parts.extend(render_block(block) for block in blocks)
+    parts.extend(render_block(block, kind=kind) for block in blocks)
     return clip("\n".join(parts))
 
 

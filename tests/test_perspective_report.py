@@ -181,7 +181,7 @@ def stub_assembly(monkeypatch):
         rep, "org_scope", lambda conn, org: {org, "ABB340"} if org == "ABB300" else {org}
     )
 
-    def assemble(conn, kind, start, channels):
+    def assemble(conn, kind, start, channels, root=None):
         blocks = [
             _block(c.workspace, c.channel_id, _item("risks", "r"), _item("schedule", "s"))
             for c in channels
@@ -506,7 +506,7 @@ def test_an_hq_view_holds_only_its_own_subtree(monkeypatch):
     monkeypatch.setattr(rep, "org_scope", lambda conn, org: trees[org])
     seen = {}
 
-    def assemble(conn, kind, start, channels):
+    def assemble(conn, kind, start, channels, root=None):
         blocks = [_block(c.workspace, c.channel_id, _item("issues", "i")) for c in channels]
         return blocks, [b["digestId"] for b in blocks]
 

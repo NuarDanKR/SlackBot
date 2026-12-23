@@ -354,7 +354,7 @@ def test_plan_asks_for_a_summary_per_report(monkeypatch):
     monkeypatch.setattr(
         rep,
         "assemble",
-        lambda conn, kind, start, chs: (
+        lambda conn, kind, start, chs, root=None: (
             [
                 {
                     "workspace": "mgmt",

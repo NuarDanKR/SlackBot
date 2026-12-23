@@ -347,7 +347,7 @@ def plan(
                     continue
                 scope = rep.org_scope(conn, org)
                 mine = [c for c in channels if c.org_code in scope]
-                got, ids = rep.assemble(conn, kind, start, mine)
+                got, ids = rep.assemble(conn, kind, start, mine, root=root)
                 blocks.extend(shape(got, perspective, org, names[org]))
                 used.extend(ids)
             if not blocks:
@@ -440,7 +440,8 @@ def render(
         if name != current:
             parts.append(f"\n━ *{rep.slack_escape(name)}*")
             current = name
-        parts.append(rep.render_block(block))
+        # 조직 → 채널 → 항목 위계. 채널은 조직 아래 한 칸, 항목은 두 칸(`rep.INDENT`).
+        parts.append(rep.render_block(block, depth=1, kind=kind))
     return rep.clip("\n".join(parts))
 
 

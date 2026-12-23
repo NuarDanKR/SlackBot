@@ -150,12 +150,14 @@ class OrgPreview:
         }
 
 
-def _preview(conn, code: str, name: str, kind: str, start: date, channels) -> OrgPreview:
+def _preview(
+    conn, code: str, name: str, kind: str, start: date, channels, root=None
+) -> OrgPreview:
     scope = rep.org_scope(conn, code)
     mine = [c for c in channels if c.org_code in scope]
     if not mine:
         return OrgPreview(code, name, reason="no_channel")
-    blocks, used = rep.assemble(conn, kind, start, mine)
+    blocks, used = rep.assemble(conn, kind, start, mine, root=root)
     return OrgPreview(code, name, blocks, used, "" if blocks else "digest_missing", mine)
 
 
@@ -175,14 +177,15 @@ def collect_orgs(
         codes = list(dict.fromkeys(o.strip().upper() for o in orgs if o.strip()))
         names = pr.org_names(conn, codes)
         out = [
-            _preview(conn, c, names[c], kind, start, channels)
+            _preview(conn, c, names[c], kind, start, channels, root)
             if c in names
             else OrgPreview(c, c, reason="org_inactive")
             for c in codes
         ]
         return out, out
     found = [
-        _preview(conn, t.org_code, t.org_name, kind, start, channels) for t in rep.targets(conn)
+        _preview(conn, t.org_code, t.org_name, kind, start, channels, root)
+        for t in rep.targets(conn)
     ]
     return [p for p in found if not p.reason], [p for p in found if not p.reason]
 
