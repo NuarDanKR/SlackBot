@@ -383,3 +383,17 @@ def test_a_unit_declaration_only_covers_its_own_attachment_block():
     assert not digest_numbers.unsupported("매출 9,870억원", allowed)
     assert digest_numbers.unsupported("22억원 청구", allowed) == {("22", "억")}
     assert digest_numbers.unsupported("410조원", allowed) == {("410", "조")}
+
+
+def test_unit_declaration_scan_stays_linear_on_long_whitespace():
+    """`단위` 뒤 긴 공백이 정규식 되돌아가기로 배치를 멈추지 않는다."""
+    import time
+
+    from tybot import digest_numbers as dn
+
+    text = "단위" + " " * 6000 + "x"
+    start = time.monotonic()
+    assert list(dn._DECLARED.finditer(text)) == []
+    assert time.monotonic() - start < 0.5
+    for ok in ("(단위: 억원)", "단위:백만원", "[단위 : 원]", "단위：천원"):
+        assert dn._DECLARED.search(ok), ok
