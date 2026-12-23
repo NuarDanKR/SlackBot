@@ -398,7 +398,7 @@ def test_deploy_fails_when_the_approved_image_is_missing(tmp_path):
 # 실행기는 원본을 tybot 권한으로 tar 에 묶어 받고, 항목을 검사한 뒤 root 전용 자리에 푼다.
 
 EXECUTOR_FUNCTIONS = ("verify_copy", "check_archive", "business_sha", "do_build")
-EXECUTOR_CONSTANTS = ("DIGEST_RE", "SHA_RE", "VERSION_RE", "TAR_NAME_RE")
+EXECUTOR_CONSTANTS = ("DIGEST_RE", "SHA_RE", "VERSION_RE", "TAR_NAME_RE", "ARCHIVE_MAX_BYTES")
 SECRET = "TOP-SECRET root only"
 
 
@@ -441,7 +441,15 @@ def _approved_sha(src: Path) -> str:
 
 
 def executor_build(
-    tmp_path, populate, *, race="", protected="1", sha=None, forge=None, runuser_fails=False
+    tmp_path,
+    populate,
+    *,
+    race="",
+    protected="1",
+    sha=None,
+    forge=None,
+    runuser_fails=False,
+    archive_max=None,
 ):
     """`do_build` 를 운영 스크립트에서 그대로 떼어 가짜 명령으로 돌린다.
 
@@ -564,6 +572,8 @@ def executor_build(
         env["FORGE"] = posix(forge)
     if runuser_fails:
         env["RUNUSER_FAIL"] = "1"
+    if archive_max is not None:
+        env["TYBOT_BUSINESS_ARCHIVE_MAX_BYTES"] = str(archive_max)
     done = subprocess.run(
         [BASH, "-c", f"PATH={path_entry(bin_dir)}:$PATH bash {posix(harness)}"],
         capture_output=True,
@@ -746,6 +756,29 @@ def test_executor_reports_copy_failed_when_tybot_cannot_archive(tmp_path):
         tmp_path, lambda src, victim: None, runuser_fails=True
     )
     _refused(result, log, copy, "copy-failed")
+
+
+def test_executor_refuses_an_archive_over_the_size_limit(tmp_path):
+    """tybot 이 거대한 tar 로 root 전용 디스크를 채우지 못한다 — 상한+1 바이트에서 끊고 거절한다."""
+    _done, result, log, copy = executor_build(
+        tmp_path, lambda src, victim: None, archive_max=1024
+    )
+    _refused(result, log, copy, "source-too-large")
+    assert "-xf" not in log  # 풀지 않는다
+
+
+def test_tybot_never_holds_the_archive_file_descriptor():
+    """tybot 프로세스는 파이프에만 쓴다. 아카이브 파일은 root 의 head 가 쓴다.
+
+    리디렉션(`runuser … tar -cf - . > archive`)이면 tybot 이 그 쓰기 descriptor 를 쥔 자식을 남겨
+    검사 뒤·풀기 전에 내용을 바꿀 수 있다(TOCTOU).
+    """
+    text = (ROOT / "deploy" / "tybot-business-executor").read_text(encoding="utf-8")
+    body = _function(text, "do_build")
+    tar_line = next(i for i, ln in enumerate(body.splitlines()) if "/usr/bin/tar -C" in ln)
+    lines = body.splitlines()
+    assert ">" not in lines[tar_line].split("-cf", 1)[1], lines[tar_line]
+    assert lines[tar_line].rstrip().endswith("\\") and lines[tar_line + 1].lstrip().startswith("| head -c")
 
 
 def test_executor_refuses_to_copy_when_hardlinks_are_unprotected(tmp_path):

@@ -24,6 +24,8 @@ LOCK=/run/tybot-business-executor.lock
 RUN_DIR=/run/tybot-business-executor
 # 1 이어야 tybot 이 자기가 읽을 수 없는 남의 파일(예: root 전용)을 spool 에 하드링크하지 못한다.
 PROTECTED_HARDLINKS=/proc/sys/fs/protected_hardlinks
+# tybot 이 넘기는 tar 의 크기 상한(root 전용 디스크를 채우지 못하게). 넘으면 source-too-large.
+ARCHIVE_MAX_BYTES=${TYBOT_BUSINESS_ARCHIVE_MAX_BYTES:-536870912}
 
 KEY_RE="^[a-z][a-z0-9-]{1,31}$"
 ID_RE="^[0-9]{1,12}$"
@@ -126,9 +128,22 @@ do_build() {
   # root 는 tybot 소유 트리를 직접 훑지 않는다. root 가 경로 이름으로 훑으면(cp -R) 도중에 tybot 이
   # 하위 디렉터리를 바깥 링크로 바꿔 root 만 읽는 파일을 일반 파일로 들여올 수 있다. tybot 권한의
   # tar 로 묶어 root 전용 자리($BUILD_SRC, 0700)에 받는다 — tar 는 링크를 링크 항목으로 담고,
-  # 바꿔치기해도 닿는 끝은 tybot 이 이미 읽을 수 있는 파일뿐이다. 리디렉션이라 runuser·tar 의
-  # 실패가 그대로 종료 코드가 된다.
-  if ! runuser -u tybot -- /usr/bin/tar -C "$src" -cf - . > "$archive"; then
+  # 바꿔치기해도 닿는 끝은 tybot 이 이미 읽을 수 있는 파일뿐이다.
+  #
+  # tybot 프로세스에게 아카이브 **파일**의 쓰기 descriptor 를 주지 않는다. 리디렉션으로 넘기면
+  # tybot 이 그 descriptor 를 쥔 자식을 남겨 두었다가 검사(check_archive) 뒤·풀기 전에 내용을
+  # 바꿀 수 있다(TOCTOU). 그래서 tybot 은 파이프에만 쓰고, 파일은 root 의 head 가 쓴다. head 는
+  # 파이프의 모든 쓰기 끝이 닫혀야 끝나므로, 끝난 뒤 파일은 root 만 쥔다. 크기 상한도 여기서
+  # 건다(상한+1 바이트까지만 받고 넘으면 거절). pipefail 이라 runuser·tar 실패가 status 에 남는다.
+  local status=0 size
+  runuser -u tybot -- /usr/bin/tar -C "$src" -cf - . \
+    | head -c "$((ARCHIVE_MAX_BYTES + 1))" > "$archive" || status=$?
+  size=$(stat -c %s -- "$archive" 2>/dev/null || echo 0)
+  if (( size > ARCHIVE_MAX_BYTES )); then
+    rm -f -- "$archive"; runuser -u tybot -- /usr/bin/rm -rf -- "$src"
+    result "build $id failed - source-too-large"; return
+  fi
+  if (( status != 0 )); then
     rm -f -- "$archive"; result "build $id failed - copy-failed"; return
   fi
   runuser -u tybot -- /usr/bin/rm -rf -- "$src"
