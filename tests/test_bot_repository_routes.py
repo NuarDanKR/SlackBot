@@ -167,7 +167,9 @@ def test_admin_disable_is_audited(monkeypatch):
     response = TestClient(app).post("/api/bot-repositories/example-bot/business/disable",
                                     json={"reason": "가짜 장애 대응"})
     assert response.status_code == 200, response.text
+    scope = calls[0][1].pop("scope")
     assert calls == [("example-bot", {"enabled": False, "actor": "admin@example.test"})]
+    assert callable(scope)
     assert events[0]["action"] == "bot_business_disable"
 
 
@@ -201,7 +203,9 @@ def test_admin_connects_approved_code_to_tybot_without_a_slack_app(monkeypatch):
     response = _admin_app(events).post("/api/bot-repositories/example-bot/business/tybot",
                                        json={"workspaces": ["ws"], "reason": "가짜 연결"})
     assert response.status_code == 200, response.text
+    scope = saved[0][1].pop("scope")
     assert saved == [("example-bot", {"workspaces": ["ws"], "actor": "admin@example.test"})]
+    assert scope("ws") and not scope("other")
     assert events[0]["action"] == "bot_business_bind_tybot"
 
 
@@ -236,3 +240,139 @@ def test_developer_cannot_connect_code_to_tybot(client, monkeypatch):
     response = api.post("/api/bot-repositories/example-bot/business/tybot",
                         json={"workspaces": ["ws"], "reason": "가짜"})
     assert response.status_code == 403
+
+
+class _BindingDb:
+    """연결 표 하나만 흉내 내는 가짜 DB. 저장소 함수(잠금·검사·변경)를 실제로 돌린다."""
+
+    def __init__(self, workspaces, *, enabled=True):
+        self.binding = None if workspaces is None else {
+            "workspaces": list(workspaces), "enabled": enabled}
+        self.runtime = {"enabled": True}
+        self.sql = []
+        self._row = None
+
+    def transaction(self):
+        return nullcontext()
+
+    def execute(self, sql, params=()):
+        self.sql.append(sql)
+        self._row = None
+        if "bot_business_binding" in sql and sql.lstrip().startswith("SELECT workspaces"):
+            self._row = dict(self.binding) if self.binding else None
+        elif "bot_profile_rollout" in sql:
+            self._row = {"body": {}}
+        elif sql.startswith("INSERT INTO bot_business_binding"):
+            self.binding = {"workspaces": list(params[1]), "enabled": True}
+            self._row = {"bot_key": params[0], **self.binding}
+        elif sql.startswith("UPDATE bot_business_binding"):
+            if self.binding:
+                self.binding["enabled"] = False
+        elif sql.startswith("INSERT INTO bot_business_runtime"):
+            self.runtime = {"enabled": params[1]}
+            self._row = {"enabled": params[1], "state": params[2]}
+        return self
+
+    def fetchone(self):
+        return self._row
+
+
+@pytest.fixture
+def binding_db(monkeypatch):
+    from types import SimpleNamespace
+
+    from tybot import bot_profile
+
+    def make(workspaces, *, enabled=True):
+        db = _BindingDb(workspaces, enabled=enabled)
+        monkeypatch.setattr(routes.business_store.profile_store, "_Conn",
+                            lambda _conn: nullcontext(db))
+        return db
+
+    monkeypatch.setattr(routes, "owned", lambda *args: {"bot_key": "example-bot"})
+    monkeypatch.setattr(bot_profile, "validate", lambda body: SimpleNamespace(business=object()))
+    return make
+
+
+def _scoped(events, workspaces, *, all_workspaces=False):
+    return _admin_app(events, workspaces=frozenset(workspaces), all_workspaces=all_workspaces)
+
+
+@pytest.mark.parametrize("path,body", [
+    ("business/tybot", {"workspaces": ["ws"], "reason": "가짜"}),
+    ("business/tybot/unbind", {"reason": "가짜"}),
+    ("business/disable", {"reason": "가짜"}),
+    ("business/enable", {"reason": "가짜"}),
+])
+def test_partial_admin_cannot_change_a_binding_in_another_workspace(binding_db, path, body):
+    """IDOR: ws 만 관리하는 사람이 other 에 연결된 봇의 연결·켬끔을 바꾸지 못한다."""
+    db = binding_db(["other"])
+    db.runtime = {"enabled": path != "business/enable"}
+    before = (dict(db.binding), dict(db.runtime))
+    events = []
+    response = _scoped(events, {"ws"}).post(f"/api/bot-repositories/example-bot/{path}", json=body)
+    assert response.status_code == 403, response.text
+    assert (db.binding, db.runtime) == before
+    assert events == []
+
+
+@pytest.mark.parametrize("path,body", [
+    ("business/tybot", {"workspaces": ["ws"], "reason": "가짜"}),
+    ("business/tybot/unbind", {"reason": "가짜"}),
+    ("business/disable", {"reason": "가짜"}),
+])
+def test_partially_overlapping_binding_is_refused(binding_db, path, body):
+    db = binding_db(["ws", "other"])
+    before = (dict(db.binding), dict(db.runtime))
+    response = _scoped([], {"ws"}).post(f"/api/bot-repositories/example-bot/{path}", json=body)
+    assert response.status_code == 403, response.text
+    assert (db.binding, db.runtime) == before
+
+
+def test_new_binding_target_outside_scope_is_refused(binding_db):
+    db = binding_db(["ws"])
+    response = _scoped([], {"ws"}).post("/api/bot-repositories/example-bot/business/tybot",
+                                        json={"workspaces": ["ws", "other"], "reason": "가짜"})
+    assert response.status_code == 403
+    assert db.binding == {"workspaces": ["ws"], "enabled": True}
+
+
+def test_partial_admin_manages_bindings_in_own_workspace(binding_db):
+    db = binding_db(["ws"])
+    events = []
+    api = _scoped(events, {"ws", "ws2"})
+    assert api.post("/api/bot-repositories/example-bot/business/tybot",
+                    json={"workspaces": ["ws2"], "reason": "가짜"}).status_code == 200
+    assert db.binding == {"workspaces": ["ws2"], "enabled": True}
+    assert api.post("/api/bot-repositories/example-bot/business/disable",
+                    json={"reason": "가짜"}).status_code == 200
+    assert db.runtime == {"enabled": False}
+    assert api.post("/api/bot-repositories/example-bot/business/tybot/unbind",
+                    json={"reason": "가짜"}).status_code == 200
+    assert db.binding["enabled"] is False
+    assert [e["action"] for e in events] == [
+        "bot_business_bind_tybot", "bot_business_disable", "bot_business_unbind_tybot"]
+    # 끊긴 연결은 현재 연결이 아니다 — 다른 관리자가 자기 워크스페이스로 다시 연결할 수 있다.
+    assert _scoped([], {"other"}).post("/api/bot-repositories/example-bot/business/tybot",
+                                       json={"workspaces": ["other"], "reason": "가짜"}
+                                       ).status_code == 200
+
+
+def test_full_admin_changes_any_binding(binding_db):
+    db = binding_db(["a", "b"])
+    api = _scoped([], set(), all_workspaces=True)
+    for path, body in (("business/tybot", {"workspaces": ["c"], "reason": "가짜"}),
+                       ("business/disable", {"reason": "가짜"}),
+                       ("business/tybot/unbind", {"reason": "가짜"})):
+        assert api.post(f"/api/bot-repositories/example-bot/{path}", json=body).status_code == 200
+    assert db.binding == {"workspaces": ["c"], "enabled": False}
+
+
+def test_scope_check_locks_the_binding_row_in_the_same_transaction(binding_db):
+    db = binding_db(["ws"])
+    _scoped([], {"ws"}).post("/api/bot-repositories/example-bot/business/tybot/unbind",
+                             json={"reason": "가짜"})
+    locked = [i for i, s in enumerate(db.sql) if "FOR UPDATE" in s]
+    changed = [i for i, s in enumerate(db.sql) if s.startswith("UPDATE bot_business_binding")]
+    assert locked and changed and locked[0] < changed[0]
+    assert any("pg_advisory_xact_lock" in s for s in db.sql[:locked[0]])

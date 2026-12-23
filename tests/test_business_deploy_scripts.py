@@ -389,3 +389,166 @@ def test_deploy_fails_when_the_approved_image_is_missing(tmp_path):
     assert done.returncode != 0
     assert not (tmp_path / "state" / "slots").exists()
     assert "systemctl" not in calls(tmp_path)
+
+
+# --- 실행기(root) 빌드 사본: 링크·특수 파일을 따라 root 권한 변경을 하지 않는다 -----------------
+
+EXECUTOR_FUNCTIONS = ("verify_copy", "do_build")
+
+
+def _function(text: str, name: str) -> str:
+    lines = text.splitlines()
+    try:
+        start = lines.index(f"{name}() {{")
+    except ValueError:
+        return ""
+    end = lines.index("}", start)
+    return "\n".join(lines[start:end + 1]) + "\n"
+
+
+def _native_links() -> bool:
+    if BASH is None:
+        return False
+    done = subprocess.run(
+        [BASH, "-c", "d=$(mktemp -d) && ln -s nowhere \"$d/l\" && [[ -L $d/l ]]; r=$?;"
+                     " rm -rf -- \"$d\"; exit $r"],
+        capture_output=True, text=True, timeout=30,
+        env={**__import__("os").environ, "MSYS": "winsymlinks:nativestrict"})
+    return done.returncode == 0
+
+
+NATIVE_LINKS = _native_links()
+needs_links = pytest.mark.skipif(not NATIVE_LINKS, reason="실제 심볼릭 링크를 만들 수 없다")
+
+
+def executor_build(tmp_path, populate, *, race=False, protected="1"):
+    """`do_build` 를 운영 스크립트에서 그대로 떼어 가짜 chown·chmod·cp·find·rm·runuser 로 돌린다.
+
+    root·실제 chown 은 시험 PC 에서 못 하므로 호출 인자를 기록해 검사한다. cp·find·rm 은
+    기록한 뒤 진짜 명령으로 넘긴다. ``race`` 면 cp 직전에 원본 디렉터리를 링크로 바꿔치기한다
+    (원본 `-L` 검사 뒤 tybot 이 경쟁하는 경우).
+    """
+    import os
+
+    text = (ROOT / "deploy" / "tybot-business-executor").read_text(encoding="utf-8")
+    constants = "".join(line + "\n" for line in text.splitlines()
+                        if line.split("=", 1)[0] in ("DIGEST_RE", "SHA_RE", "VERSION_RE"))
+    body = constants + "".join(_function(text, name) for name in EXECUTOR_FUNCTIONS)
+    assert "do_build()" in body
+    spool, build_src, victim = tmp_path / "spool", tmp_path / "build-src", tmp_path / "victim"
+    for d in (spool, build_src, victim):
+        d.mkdir()
+    (victim / "secret").write_text("root only\n", encoding="utf-8")
+    src = spool / "bsrc-7"
+    src.mkdir()
+    (src / "business").mkdir()
+    (src / "business" / "handler.py").write_text("print('ok')\n", encoding="utf-8")
+    populate(src, victim)
+    log = posix(tmp_path / "calls.log")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    race_step = (
+        f"if [[ -n \"${{RACE:-}}\" && -d {posix(src)} && ! -L {posix(src)} ]]; then"
+        f" /usr/bin/rm -rf -- {posix(src)}; ln -s {posix(victim)} {posix(src)}; fi\n")
+    stubs = {
+        "chown": f"echo \"chown $*\" >> {log}\n",
+        "chmod": f"echo \"chmod $*\" >> {log}\n",
+        "cp": f"echo \"cp $*\" >> {log}\n{race_step}exec /usr/bin/cp \"$@\"\n",
+        "find": f"echo \"find $*\" >> {log}\nexec /usr/bin/find \"$@\"\n",
+        "rm": f"echo \"rm $*\" >> {log}\nexec /usr/bin/rm \"$@\"\n",
+        "runuser": (f"echo \"runuser $*\" >> {log}\n"
+                    "while [[ $# -gt 0 && $1 != -- ]]; do shift; done; shift; exec \"$@\"\n"),
+        "fake-build": (f"echo \"build $*\" >> {log}\n"
+                       f"echo '{{\"status\":\"image_ready\",\"image_digest\":\"sha256:{IMAGE_ID}\"}}'\n"),
+    }
+    for name, stub in stubs.items():
+        path = bin_dir / name
+        path.write_text("#!/usr/bin/env bash\n" + stub, encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+    flag = tmp_path / "protected_hardlinks"
+    flag.write_text(protected + "\n", encoding="utf-8")
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        "set -uo pipefail\n"
+        f"SPOOL={posix(spool)}\nBUILD_SRC={posix(build_src)}\n"
+        f"BUILD={posix(bin_dir / 'fake-build')}\nPROTECTED_HARDLINKS={posix(flag)}\n"
+        f"RESULTS={posix(tmp_path / 'results')}\n"
+        "result() { printf \"%s\\n\" \"$*\" >> \"$RESULTS\"; }\n"
+        "declare -A J=([action]=build [key]=example-bot [id]=7 [dir]=bsrc-7"
+        f" [version]=0.1.0 [sha]={SHA})\n"
+        + body + "do_build\n",
+        encoding="utf-8", newline="\n")
+    env = {**os.environ, "MSYS": "winsymlinks:nativestrict"}
+    if race:
+        env["RACE"] = "1"
+    done = subprocess.run(
+        [BASH, "-c", f"PATH={path_entry(bin_dir)}:$PATH bash {posix(harness)}"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        env=env)
+    results = tmp_path / "results"
+    return (done, results.read_text(encoding="utf-8") if results.exists() else "",
+            calls(tmp_path), build_src / "7")
+
+
+def _refused(result, log, copy):
+    assert result.strip() == "build 7 failed - source-invalid", result
+    assert "chown" not in log and "chmod" not in log, log  # 권한 변경은 한 번도 하지 않는다
+    assert "build example-bot" not in log  # 빌드 helper 에 넘기지 않는다
+    assert not copy.exists() and not copy.is_symlink()
+
+
+def test_executor_builds_a_clean_copy_without_following_links(tmp_path):
+    def populate(src, _victim):
+        (src / "tests").mkdir()
+        (src / "tests" / "business_cases.json").write_text("[]\n", encoding="utf-8")
+
+    done, result, log, copy = executor_build(tmp_path, populate)
+    assert done.returncode == 0, done.stderr
+    assert result.strip() == f"build 7 built sha256:{IMAGE_ID}", result + done.stderr
+    chowns = [line for line in log.splitlines() if line.startswith("chown")]
+    assert chowns and all(" -h" in line for line in chowns), log
+    assert not any(line.startswith("chmod -R") for line in log.splitlines()), log
+    assert any(line.startswith("chmod") for line in log.splitlines()), log
+    assert "build example-bot" in log
+    assert not copy.exists()
+
+
+@needs_links
+@pytest.mark.parametrize("target", ["outside-dir", "outside-file", "dangling", "inside"])
+def test_executor_refuses_a_source_with_symbolic_links(tmp_path, target):
+    import os
+
+    def populate(src, victim):
+        where = {"outside-dir": victim, "outside-file": victim / "secret",
+                 "dangling": victim / "missing", "inside": src / "business" / "handler.py"}
+        os.symlink(where[target], src / "business" / "link")
+
+    _done, result, log, copy = executor_build(tmp_path, populate)
+    _refused(result, log, copy)
+
+
+def test_executor_refuses_a_source_with_a_fifo(tmp_path):
+    def populate(src, _victim):
+        done = subprocess.run([BASH, "-c", f"mkfifo {posix(src / 'business' / 'pipe')}"],
+                              capture_output=True, timeout=30)
+        if done.returncode != 0:
+            pytest.skip("mkfifo 를 쓸 수 없다")
+
+    _done, result, log, copy = executor_build(tmp_path, populate)
+    _refused(result, log, copy)
+
+
+@needs_links
+def test_executor_refuses_a_source_swapped_for_a_link_after_the_check(tmp_path):
+    """원본 `-L` 검사 뒤 원본을 링크로 바꿔치기해도 root 가 그 끝의 권한을 바꾸지 않는다."""
+    _done, result, log, copy = executor_build(tmp_path, lambda src, victim: None, race=True)
+    _refused(result, log, copy)
+    assert (tmp_path / "victim" / "secret").exists()
+
+
+def test_executor_refuses_to_copy_when_hardlinks_are_unprotected(tmp_path):
+    """protected_hardlinks 가 꺼진 서버에서는 root 가 tybot 의 하드링크로 남의 파일을 읽어 오지 않는다."""
+    _done, result, log, copy = executor_build(tmp_path, lambda src, victim: None, protected="0")
+    assert result.strip() == "build 7 failed - hardlink-unprotected", result
+    assert not any(line.startswith(("cp", "chown", "chmod")) for line in log.splitlines()), log
+    assert not copy.exists()
