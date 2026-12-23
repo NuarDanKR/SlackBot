@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from . import bot_profile_store as profile_store
@@ -31,6 +31,34 @@ MAX_BINDING_WORKSPACES = 20
 WORKSPACE_RE = r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}"
 BUILD_STATES = ("queued", "building", "built", "build_failed")
 RUNTIME_STATES = ("pending", "deploying", "running", "failed", "stopped", "disabled")
+
+
+class ScopeRefused(Exception):
+    """연결된(또는 새로 연결할) 워크스페이스 중 하나라도 요청자의 관리 범위 밖이다."""
+
+
+#: 워크스페이스 하나를 관리할 수 있는지 답하는 판정(콘솔의 ``ConsoleUser.may_see``).
+Scope = Callable[[str], bool]
+
+
+def _lock_binding(c, key: str, scope: Scope | None, extra: Sequence[str] = ()) -> dict | None:
+    """연결 행을 잠그고 **현재 연결**과 ``extra`` 의 워크스페이스가 모두 범위 안인지 본다.
+
+    검사와 변경을 같은 트랜잭션에서 하기 위해서다 — 검사한 뒤 다른 요청이 연결을 바꿔
+    (TOCTOU) 남의 워크스페이스 연결을 끊거나 덮어쓰지 못한다. 행이 아직 없을 때도
+    두 요청이 동시에 만들지 못하도록 봇 키 단위 advisory 잠금을 먼저 건다.
+    끊긴 연결(enabled=false)은 현재 연결이 아니다.
+    """
+    c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"{BINDING_TABLE}:{key}",))
+    row = c.execute(
+        f"SELECT workspaces, enabled FROM {BINDING_TABLE} WHERE bot_key=%s FOR UPDATE",
+        (key,),
+    ).fetchone()
+    if scope is not None:
+        current = list(row["workspaces"] or []) if row and row["enabled"] else []
+        if not all(scope(w) for w in [*current, *extra]):
+            raise ScopeRefused(key)
+    return dict(row) if row else None
 
 
 @dataclass(frozen=True)
@@ -104,9 +132,14 @@ def runtime(key: str, conn=None) -> dict | None:
     return dict(row) if row else None
 
 
-def set_enabled(key: str, *, enabled: bool, actor: str, conn=None) -> dict:
-    """관리자 켬/끔. 끄면 TYBot 은 다음 질문부터 부르지 않고, 실행기가 컨테이너를 멈춘다."""
+def set_enabled(key: str, *, enabled: bool, actor: str, conn=None,
+                scope: Scope | None = None) -> dict:
+    """관리자 켬/끔. 끄면 TYBot 은 다음 질문부터 부르지 않고, 실행기가 컨테이너를 멈춘다.
+
+    ``scope`` 를 주면 현재 TYBot 연결의 워크스페이스가 모두 그 범위 안일 때만 바꾼다.
+    """
     with profile_store._Conn(conn) as c, c.transaction():
+        _lock_binding(c, key, scope)
         row = c.execute(
             f"INSERT INTO {RUNTIME_TABLE} (bot_key, enabled, state, updated_by)"
             " VALUES (%s, %s, %s, %s) ON CONFLICT (bot_key) DO UPDATE SET"
@@ -173,8 +206,12 @@ def binding(key: str, conn=None) -> dict | None:
     return dict(row) if row else None
 
 
-def bind_tybot(key: str, *, workspaces: list[str], actor: str, conn=None) -> dict:
-    """승인된 업무 코드를 TYBot(본 봇)에 연결한다. 적용 판에 업무 코드가 있어야 한다."""
+def bind_tybot(key: str, *, workspaces: list[str], actor: str, conn=None,
+               scope: Scope | None = None) -> dict:
+    """승인된 업무 코드를 TYBot(본 봇)에 연결한다. 적용 판에 업무 코드가 있어야 한다.
+
+    ``scope`` 를 주면 **현재 연결**과 **새 연결**의 워크스페이스가 모두 범위 안이어야 한다.
+    """
     import re
 
     from . import bot_profile
@@ -184,6 +221,7 @@ def bind_tybot(key: str, *, workspaces: list[str], actor: str, conn=None) -> dic
             or not all(re.fullmatch(WORKSPACE_RE, w) for w in chosen):
         raise BotProfileError("invalid-value", "workspaces")
     with profile_store._Conn(conn) as c, c.transaction():
+        _lock_binding(c, key, scope, chosen)
         row = c.execute(
             "SELECT v.body FROM bot_profile_rollout o JOIN bot_profile_revision v"
             " ON v.bot_key = o.bot_key AND v.revision = o.active_revision WHERE o.bot_key=%s",
@@ -201,8 +239,9 @@ def bind_tybot(key: str, *, workspaces: list[str], actor: str, conn=None) -> dic
     return dict(saved)
 
 
-def unbind_tybot(key: str, *, actor: str, conn=None) -> None:
+def unbind_tybot(key: str, *, actor: str, conn=None, scope: Scope | None = None) -> None:
     with profile_store._Conn(conn) as c, c.transaction():
+        _lock_binding(c, key, scope)
         c.execute(
             f"UPDATE {BINDING_TABLE} SET enabled=false, updated_by=%s, updated_at=now()"
             " WHERE bot_key=%s",

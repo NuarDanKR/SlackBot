@@ -23,6 +23,9 @@ from .workspace_store import WorkspaceStoreError, _fernet
 
 log = logging.getLogger(__name__)
 FETCH_SLOTS = threading.BoundedSemaphore(4)
+#: 봇 소유만으로는 부족하다 — 연결을 바꾸는 사람은 **현재 연결된 워크스페이스 전부**(bind 는
+#: 새 대상까지)를 관리할 수 있어야 한다. 검사는 저장소가 연결 행을 잠근 같은 트랜잭션에서 한다.
+SCOPE_REFUSED = "이 봇이 연결된 워크스페이스 중 관리 권한이 없는 곳이 있습니다."
 
 
 class ConnectBody(BaseModel):
@@ -284,7 +287,11 @@ def build_router(*, current_user, check_write_request, audit_event):
         owned(key, user)
         if not body.reason.strip():
             raise HTTPException(422, "사유를 적어 주세요.")
-        saved = business_store.set_enabled(key, enabled=enabled, actor=user.email)
+        try:
+            saved = business_store.set_enabled(key, enabled=enabled, actor=user.email,
+                                               scope=user.may_see)
+        except business_store.ScopeRefused:
+            raise HTTPException(403, SCOPE_REFUSED) from None
         audit_event(actor=user.email, category="environment",
                     action="bot_business_enable" if enabled else "bot_business_disable",
                     target_type="bot_profile", target_id=key, outcome="succeeded",
@@ -310,7 +317,10 @@ def build_router(*, current_user, check_write_request, audit_event):
         if not all(user.may_see(w) for w in body.workspaces):
             raise HTTPException(403, "관리 권한이 있는 워크스페이스만 고를 수 있습니다.")
         try:
-            saved = business_store.bind_tybot(key, workspaces=body.workspaces, actor=user.email)
+            saved = business_store.bind_tybot(key, workspaces=body.workspaces, actor=user.email,
+                                              scope=user.may_see)
+        except business_store.ScopeRefused:
+            raise HTTPException(403, SCOPE_REFUSED) from None
         except BotProfileError as exc:
             raise HTTPException(422, exc.code) from None
         audit_event(actor=user.email, category="environment", action="bot_business_bind_tybot",
@@ -324,7 +334,10 @@ def build_router(*, current_user, check_write_request, audit_event):
             raise HTTPException(403, "관리자만 TYBot 연결을 끊을 수 있습니다.")
         check_write_request(request)
         owned(key, user)
-        business_store.unbind_tybot(key, actor=user.email)
+        try:
+            business_store.unbind_tybot(key, actor=user.email, scope=user.may_see)
+        except business_store.ScopeRefused:
+            raise HTTPException(403, SCOPE_REFUSED) from None
         audit_event(actor=user.email, category="environment", action="bot_business_unbind_tybot",
                     target_type="bot_profile", target_id=key, outcome="succeeded",
                     metadata={"reason": body.reason})
