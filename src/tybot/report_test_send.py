@@ -82,10 +82,15 @@ def period_label(kind: str, start: date) -> str:
     return f"{start.isoformat()} 하루" if kind == "daily" else f"{start.isoformat()} 주"
 
 
+def test_title(what: str, org_name: str, kind: str, start: date) -> str:
+    """시험 DM 첫 줄 — 시험임을 밝힌다."""
+    return f"🧪 [시험] {what} 미리보기 · {rep.slack_escape(org_name)} · {period_label(kind, start)}"
+
+
 def test_head(what: str, org_name: str, kind: str, start: date) -> str:
-    """DM 머리 — 시험임을 첫 줄에 밝힌다."""
+    """DM 머리 — 시험임을 첫 줄에 밝히고 둘째 줄에 실제 보고가 아님을 적는다."""
     return (
-        f"🧪 [시험] {what} 미리보기 · {rep.slack_escape(org_name)} · {period_label(kind, start)}\n"
+        test_title(what, org_name, kind, start) + "\n"
         "_조직장에게 가는 실제 보고가 아닙니다. 받는 분의 권한으로 거른 내용만 실었습니다._"
     )
 
@@ -669,10 +674,12 @@ def _exec_teams_one(conn, client, tester, org, out, kind, start, blocks, dry_run
         return _row(tester.slack_user, org, "vipbot", "skipped", f"vip_no_grant:{decision.code}")
     if not sources:
         return _row(tester.slack_user, org, "vipbot", "skipped", "vip_no_source_registered")
-    visible = rep.current_blocks(conn, kind, pr.visible_blocks(blocks, sources))
-    if not visible:
+    # 실제 전달과 같은 거르기 — 근거 채널만, stale 은 항목 없는 자리로(그 팀은 「내용 없음」)
+    visible = teams.live_blocks(conn, kind, blocks, sources)
+    if not teams.has_items(visible):
         return _row(tester.slack_user, org, "vipbot", "skipped", "vip_no_source")
-    head = test_head("팀별 중요사항(VIPBot)", "VIP 근거 채널 전 팀", kind, start)
+    # 머리는 제목 한 줄뿐(2026-12-23 사용자 결정) — 안내 줄을 싣지 않는다
+    head = test_title("팀별 중요사항(VIPBot)", "VIP 근거 채널 전 팀", kind, start)
     parts = teams.render_parts(kind, start, visible, head=head)
     if dry_run:
         got = _row(tester.slack_user, org, "vipbot", "would_send", blocks=len(visible))
@@ -781,7 +788,11 @@ def format_lines(result: dict) -> list[str]:
         lines.append(f"  받는 사람 {u['user']}: " + ("매핑됨" if u["mapped"] else u["code"]))
     if view == "exec_teams":
         got = result.get("teams") or []
-        lines.append(f"  VIP 근거 채널에 그 기간 항목이 있는 팀 {len(got)}곳:")
+        filled = sum(1 for t in got if t["items"])
+        lines.append(
+            f"  VIP 근거 채널이 있는 팀 {len(got)}곳(그 기간 항목이 있는 팀 {filled}곳, "
+            "나머지는 「내용 없음」):"
+        )
         for t in got:
             lines.append(f"    {t['code']} {t['name']} 채널 {t['channels']} 항목 {t['items']}")
     elif "candidates" in result:

@@ -370,7 +370,9 @@ def _plan_teams(conn, root, unit: Unit, kind: str, start: date, active, stats) -
         return
     sources = bot_access.source_channels(conn, bot=BOT)
     blocks, used = teams.collect(conn, root, kind, start, sources, active=active)
-    if not blocks:
+    if not teams.has_items(blocks):
+        # 근거 채널 팀이 있어도 그 기간 항목이 하나도 없으면 보내지 않는다 — 전 팀 「내용 없음」 은
+        # 보고가 아니라 digest 가 아직 안 돈 것일 수 있다.
         stats.empty_orgs += 1
         return
     _store(conn, unit, kind, start, blocks, used, stats)
@@ -527,31 +529,18 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
             status = "failed" if code in PERMANENT else "queued"
         else:
             stored = row["blocks"] or []
-            blocks = visible_blocks(stored, sources)
-            blocks = rep.current_blocks(conn, row["kind"], blocks)
-            shown = len(blocks)
             if (parse_view(row["org_code"]) or ("", ""))[0] == "exec_teams":
+                from . import exec_team_report as teams
+
+                # 항목 없는 팀 자리는 남기고(「내용 없음」), stale 블록은 자리로 바꾼다
+                blocks = teams.live_blocks(conn, row["kind"], stored, sources)
+                shown = sum(1 for b in blocks if b.get("items"))
                 status, code = _send_teams(conn, client, row, blocks)
-            elif not blocks:
-                status = "empty"
             else:
-                text = render(
-                    title_of(row["org_code"], names),
-                    row["kind"],
-                    row["period_start"],
-                    blocks,
-                    summary=_summary_for(conn, row, stored, blocks),
-                )
-                try:
-                    opened = client.conversations_open(users=row["slack_user"])
-                    dm = (opened.get("channel") or {}).get("id")
-                    client.chat_postMessage(
-                        channel=dm, text=text, unfurl_links=False, unfurl_media=False
-                    )
-                    status = "sent"
-                except Exception as exc:  # noqa: BLE001
-                    code = rep._code(exc)
-                    status = "failed" if code in PERMANENT else "queued"
+                blocks = visible_blocks(stored, sources)
+                blocks = rep.current_blocks(conn, row["kind"], blocks)
+                shown = len(blocks)
+                status, code = _send_view(conn, client, row, stored, blocks, names)
         if status == "queued":
             if int(row["attempts"]) + 1 >= rep.MAX_ATTEMPTS:
                 status = "failed"
@@ -571,6 +560,27 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
     return stats
 
 
+def _send_view(conn, client, row: dict, stored, blocks, names) -> tuple[str, str]:
+    """관점 보고 한 통(CEO·CFO·조직장). (상태, 오류 코드)."""
+    if not blocks:
+        return "empty", ""
+    text = render(
+        title_of(row["org_code"], names),
+        row["kind"],
+        row["period_start"],
+        blocks,
+        summary=_summary_for(conn, row, stored, blocks),
+    )
+    try:
+        opened = client.conversations_open(users=row["slack_user"])
+        dm = (opened.get("channel") or {}).get("id")
+        client.chat_postMessage(channel=dm, text=text, unfurl_links=False, unfurl_media=False)
+    except Exception as exc:  # noqa: BLE001
+        code = rep._code(exc)
+        return ("failed" if code in PERMANENT else "queued"), code
+    return "sent", ""
+
+
 _SENT_UNITS = "SELECT sent_units FROM org_report_delivery WHERE id = %s"
 #: 여러 통을 보내는 동안 다른 회차가 같은 행을 집지 않게 미룬다. 끝나면 `_MARK` 가 덮는다.
 _LEASE = """UPDATE org_report_delivery
@@ -584,8 +594,9 @@ _ADD_SENT = """UPDATE org_report_delivery
 def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
     """팀별 중요사항 — 팀 경계로 나눈 여러 통. (상태, 오류 코드).
 
-    통 하나를 보낼 때마다 그 통의 팀 코드를 `sent_units` 에 적고 커밋한다. 중간에 실패하면 다음
-    시도는 적힌 팀을 빼고 「이어서」 보낸다 — 같은 회차에 같은 팀이 두 번 가지 않는다. 그 사이
+    통 하나를 보낼 때마다 그 통의 팀 표시(코드, 칸 중간까지면 `코드#덩어리 수`)를 `sent_units` 에
+    적고 커밋한다. 중간에 실패하면 다음 시도는 적힌 것을 빼고 「이어서」 보낸다 — 같은 회차에 같은
+    팀(덩어리)이 두 번 가지 않는다. 그 사이
     권한·근거 채널이 바뀌어 남은 팀이 없으면 이미 간 것으로 끝(`sent`), 처음부터 없으면 `empty`.
     """
     from . import exec_team_report as teams
