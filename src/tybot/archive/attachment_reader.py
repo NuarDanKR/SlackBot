@@ -50,6 +50,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import file_link as _file_link
 from . import file_freshness as _file_freshness
 from .attachment_doc import (
     BLOCKED,
@@ -766,6 +767,15 @@ def as_archive_doc(doc: AttachmentDoc, root: Path | str) -> ArchiveDoc:
         channel_id=doc.channel_id,
         schema_version=1,
         raw_lines=lines,
+        # 출처에 원본 파일 링크를 달기 위한 좌표(저장된 값으로만 — `file_link.best_link`).
+        file_name=_file_link.masked_name(doc.name),
+        file_link=_file_link.best_link(
+            name=doc.name,
+            filetype=doc.filetype,
+            permalink=doc.permalink,
+            channel_id=doc.channel_id,
+            message_ts=doc.message_ts,
+        ),
     )
 
 

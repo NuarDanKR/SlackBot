@@ -1107,9 +1107,12 @@ def parse_model_flag(text: str) -> tuple[str | None, str]:
 
 
 # 원문 줄에 남는 첨부 표시. Slack 원본 링크가 있으면 함께 보존한다.
+# 2026-10 이후 줄은 끝에 정본 좌표 ` · id:F…` 가 붙는다(`archive/files.py` `describe`). 그 꼬리를
+# 허용하지 않으면 새 줄이 전부 안 맞아 원본 링크가 사라진다(2026-12-23 사용자 보고).
 ATTACHMENT_RE = re.compile(
     r"^\[첨부:[^\]]*\]\s*(?P<name>.+?)\s*\([^)]*\)"
-    r"(?:\s*·\s*<(?P<url>[^>|]+)\|[^>]+>)?\s*$"
+    r"(?:\s*·\s*<(?P<url>[^>|]+)\|[^>]+>)?"
+    r"(?:\s*·\s*id:[A-Za-z0-9._-]+)?\s*$"
 )
 EXTRACTED_ATTACHMENT_RE = re.compile(r"^\[첨부(?:본문|추출):(?P<name>[^\]]+)\]")
 
@@ -1147,16 +1150,48 @@ def _attachment_names(hits: list[SearchHit]) -> list[tuple[str, str, str]]:
     return out
 
 
+#: 첨부 정본 근거에서 출처로 링크를 다는 파일 수 상한.
+ATTACHMENT_LINKS_MAX = 5
+
+
 def _attachment_source_links(hits: list[SearchHit]) -> list[str]:
-    """추출문을 근거로 쓴 답변에 같은 문서의 Slack 원본 링크를 붙인다."""
+    """첨부를 근거로 쓴 답변에 그 **원본 파일**의 Slack 링크를 붙인다(`📎<링크|파일 이름>`).
+
+    두 길이 있다.
+
+    1. 첨부 정본(`attachments/…`) — 정본이 들고 있는 파일 permalink(없으면 메시지 링크).
+       예전에는 이 길이 없어서 정본을 근거로 쓴 답의 출처가 `[조직]업무 (날짜)` 뿐이었고, 사람이
+       파일을 열 수 없었다(2026-12-23 사용자 보고)
+    2. 채널 원문의 `[첨부추출:…]`·`[첨부:…]` 줄 — 같은 문서의 목록 줄에 남은 원본 링크
+
+    링크는 이미 권한으로 거른 근거(`hits`)에서만 만든다. HWP 는 링크하지 않는다(B-113).
+    """
+    from . import file_link
+    from .archive.attachment_reader import is_attachment_doc
+
     links: list[str] = []
+
+    def add(name: str, url: str) -> None:
+        if file_link.best_link(name=name, filetype="", permalink=url, channel_id="", message_ts=""):
+            citation = file_link.render(name, url)
+            if citation and citation not in links:
+                links.append(citation)
+
+    files = 0
     for hit in hits:
+        if is_attachment_doc(hit.doc):
+            url = getattr(hit.doc, "file_link", "")
+            # 근거는 관련도 순이다 — 앞 파일만(출처 줄이 링크로 덮이지 않게).
+            if url and files < ATTACHMENT_LINKS_MAX:
+                citation = file_link.render(getattr(hit.doc, "file_name", "") or "", url)
+                if citation and citation not in links:
+                    links.append(citation)
+                    files += 1
+            continue
         hit_text = (hit.line.text or "").strip()
         direct = ATTACHMENT_RE.match(hit_text)
         if direct and direct.group("url"):
-            citation = f"📎<{direct.group('url')}|{direct.group('name')} 원본>"
-            if citation not in links:
-                links.append(citation)
+            add(direct.group("name"), direct.group("url"))
             continue
         extracted = EXTRACTED_ATTACHMENT_RE.match(hit_text)
         if not extracted:
@@ -1165,9 +1200,7 @@ def _attachment_source_links(hits: list[SearchHit]) -> list[str]:
         for line in hit.doc.raw_lines:
             marker = ATTACHMENT_RE.match((line.text or "").strip())
             if marker and marker.group("name") == name and marker.group("url"):
-                citation = f"📎<{marker.group('url')}|{name} 원본>"
-                if citation not in links:
-                    links.append(citation)
+                add(name, marker.group("url"))
                 break
     return links
 
