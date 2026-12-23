@@ -24,12 +24,16 @@ LOCK=/run/tybot-business-executor.lock
 RUN_DIR=/run/tybot-business-executor
 # 1 이어야 tybot 이 자기가 읽을 수 없는 남의 파일(예: root 전용)을 spool 에 하드링크하지 못한다.
 PROTECTED_HARDLINKS=/proc/sys/fs/protected_hardlinks
+# tybot 이 넘기는 tar 의 크기 상한(root 전용 디스크를 채우지 못하게). 넘으면 source-too-large.
+ARCHIVE_MAX_BYTES=${TYBOT_BUSINESS_ARCHIVE_MAX_BYTES:-536870912}
 
 KEY_RE="^[a-z][a-z0-9-]{1,31}$"
 ID_RE="^[0-9]{1,12}$"
 DIGEST_RE="^sha256:[0-9a-f]{64}$"
 SHA_RE="^[0-9a-f]{64}$"
 VERSION_RE="^[0-9]+[.][0-9]+[.][0-9]+$"
+# tybot 이 만든 tar 의 항목 이름: `./` 아래 상대 경로만(GNU tar 는 줄바꿈 등을 `\` 로 적어 걸린다).
+TAR_NAME_RE="^[.]/([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/?)?$"
 
 log() { echo "tybot-business-executor: $*" >&2; }
 
@@ -81,21 +85,85 @@ verify_copy() {
   [[ -z "$odd" ]]
 }
 
+check_archive() {
+  # root 가 tybot 이 만든(신뢰하지 않는) tar 를 **풀기 전에** 본다. 항목은 일반 파일(-)·디렉터리(d)
+  # 뿐이어야 한다 — 심볼릭 링크(l)·하드링크(h)·장치·FIFO 는 거절. 이름은 `./` 아래 상대 경로만,
+  # 절대 경로·`..`·`.` 성분은 거절.
+  local archive=$1 listing names line name
+  listing=$(tar -tvf "$archive") || return 1
+  names=$(tar -tf "$archive") || return 1
+  [[ -n "$names" ]] || return 1
+  [[ $(wc -l <<<"$listing") -eq $(wc -l <<<"$names") ]] || return 1
+  while IFS= read -r line; do
+    [[ "${line:0:1}" == "-" || "${line:0:1}" == "d" ]] || return 1
+  done <<<"$listing"
+  while IFS= read -r name; do
+    [[ "$name" =~ $TAR_NAME_RE ]] || return 1
+    [[ "${name#.}/" != *"/../"* && "${name#.}/" != *"/./"* ]] || return 1
+  done <<<"$names"
+}
+
+business_sha() {
+  # bot_repository.business_sha(business_files(root)) 와 같은 값. business/ 아래 일반 파일을
+  # 경로 **성분** 순(Python Path 정렬 — `/` 를 어떤 이름 글자보다 앞에 두고 C 정렬)으로 늘어놓고
+  # "<경로>\0<파일 sha256 hex>\n" 을 이어 붙인 것의 sha256 이다. 링크는 verify_copy 가 이미 막았다.
+  local root=$1 sum
+  [[ -d "$root/business" && ! -L "$root/business" && -f "$root/business/handler.py" ]] || return 1
+  sum=$(cd -- "$root" && find business -type f -print | tr "/" "\001" | LC_ALL=C sort \
+    | tr "\001" "/" | while IFS= read -r rel; do
+        line=$(sha256sum < "$rel") || exit 1
+        printf "%s\0%s\n" "$rel" "${line%% *}"
+      done | sha256sum) || return 1
+  printf "%s\n" "${sum%% *}"
+}
+
 do_build() {
   local key=${J[key]} id=${J[id]} src="$SPOOL/${J[dir]}" copy="$BUILD_SRC/${J[id]}" out digest code
+  local archive="$BUILD_SRC/${J[id]}.tar" got
   if [[ -L "$src" || ! -d "$src" ]]; then result "build $id failed - source-missing"; return; fi
   if [[ "$(cat -- "$PROTECTED_HARDLINKS" 2>/dev/null)" != "1" ]]; then
     result "build $id failed - hardlink-unprotected"; return
   fi
-  rm -rf -- "$copy"
-  # -P: 링크를 따라가지 않는다. 복사본은 root 소유 — 빌드 중 tybot 이 바꿔치기하지 못한다.
-  if ! cp -RP --no-preserve=ownership "$src" "$copy"; then
-    rm -rf -- "$copy"; result "build $id failed - copy-failed"; return
+  rm -rf -- "$copy" "$archive"
+  # root 는 tybot 소유 트리를 직접 훑지 않는다. root 가 경로 이름으로 훑으면(cp -R) 도중에 tybot 이
+  # 하위 디렉터리를 바깥 링크로 바꿔 root 만 읽는 파일을 일반 파일로 들여올 수 있다. tybot 권한의
+  # tar 로 묶어 root 전용 자리($BUILD_SRC, 0700)에 받는다 — tar 는 링크를 링크 항목으로 담고,
+  # 바꿔치기해도 닿는 끝은 tybot 이 이미 읽을 수 있는 파일뿐이다.
+  #
+  # tybot 프로세스에게 아카이브 **파일**의 쓰기 descriptor 를 주지 않는다. 리디렉션으로 넘기면
+  # tybot 이 그 descriptor 를 쥔 자식을 남겨 두었다가 검사(check_archive) 뒤·풀기 전에 내용을
+  # 바꿀 수 있다(TOCTOU). 그래서 tybot 은 파이프에만 쓰고, 파일은 root 의 head 가 쓴다. head 는
+  # 파이프의 모든 쓰기 끝이 닫혀야 끝나므로, 끝난 뒤 파일은 root 만 쥔다. 크기 상한도 여기서
+  # 건다(상한+1 바이트까지만 받고 넘으면 거절). pipefail 이라 runuser·tar 실패가 status 에 남는다.
+  local status=0 size
+  runuser -u tybot -- /usr/bin/tar -C "$src" -cf - . \
+    | head -c "$((ARCHIVE_MAX_BYTES + 1))" > "$archive" || status=$?
+  size=$(stat -c %s -- "$archive" 2>/dev/null || echo 0)
+  if (( size > ARCHIVE_MAX_BYTES )); then
+    rm -f -- "$archive"; runuser -u tybot -- /usr/bin/rm -rf -- "$src"
+    result "build $id failed - source-too-large"; return
+  fi
+  if (( status != 0 )); then
+    rm -f -- "$archive"; result "build $id failed - copy-failed"; return
   fi
   runuser -u tybot -- /usr/bin/rm -rf -- "$src"
-  # 권한 변경 **전에** 검사한다. chmod 는 링크를 따라가므로 링크가 남은 채로는 부르지 않는다.
+  if ! check_archive "$archive"; then
+    rm -f -- "$archive"; result "build $id failed - source-invalid"; return
+  fi
+  if ! install -d -m 0700 -- "$copy" \
+      || ! tar -C "$copy" --no-same-owner --no-same-permissions -xf "$archive"; then
+    rm -rf -- "$copy" "$archive"; result "build $id failed - copy-failed"; return
+  fi
+  rm -f -- "$archive"
+  # 심층 방어: 푼 결과를 다시 본다. 권한 변경 **전에** 검사한다 — chmod 는 링크를 따라간다.
   if ! verify_copy "$copy"; then
     rm -rf -- "$copy"; result "build $id failed - source-invalid"; return
+  fi
+  # 사본(root 소유)의 업무 코드가 승인된 해시와 같은지 다시 계산한다. prepare 의 검사 뒤 tybot 이
+  # spool 을 바꿨다면 여기서 걸린다 — 이미지 라벨(source_sha256)이 실제 내용과 묶인다.
+  got=$(business_sha "$copy") || got=""
+  if [[ "$got" != "${J[sha]}" ]]; then
+    rm -rf -- "$copy"; result "build $id failed - sha-mismatch"; return
   fi
   chown -hR root:root -- "$copy"
   find "$copy" \( -type d -o -type f \) -exec chmod u=rwX,go=rX -- {} +
