@@ -38,6 +38,7 @@
 | **WC-33** | 높음 | 소급 작업 종류·파일 탭 분량 표시 (B-113 단계 B 보완) | 웹콘솔 | 🔴 요청됨 — 소급 화면에 종류 선택·파일 탭 분량 표 필요 | [열기](#wc-33) |
 | **WC-34** | 높음 | 표가 섞였을 수 있는 옛 이미지 전사 미리보기·재처리 (B-81 후속) | 웹콘솔 | 🔴 요청됨 — API 구현 · 이미지 설명 화면에 탭 필요 | [열기](#wc-34) |
 | **WC-35** | 높음 | 보고 DM 단계 현황·새 일정·조직장 관점 — 조직장(TYBot)·관점(VIPBot) | 웹콘솔 | 🔴 요청됨 — API 구현 · 「자동 요약 > 조직장 보고」 화면에 단계 표·요일 칸·조직장 관점·시험 발송 필요 | [열기](#wc-35) |
+| **WC-36** | 높음 | VIPBot 팀별 중요사항(`exec_teams`) — 경영진 지정·켜기·시험 발송 | 웹콘솔 | 🔴 요청됨 — API 구현 · 「관점 보고」 화면에 행·수신자 지정, 시험 발송에 보고 종류 선택 필요 | [열기](#wc-36) |
 | **WC-02** | 보통 | 봇 배포와 콘솔 배포를 끝까지 가른다 | 봇개발 | 🟠 진행중 — 배포 감지·health 완료 · 조건부 재시작 남음 | [열기](#wc-02) |
 | **WC-04** | 보통 | 콘솔 TLS — 평문 HTTP 로 운영 중 | 봇개발 | 🟠 진행중 — 화면 몫 완료 · 8787 TLS·쿠키 플래그 남음 | [열기](#wc-04) |
 | **WC-05** | 보통 | 보존 기간과 명시적 영구 보관 | 양쪽 | 🟠 진행중 — 화면 일부 완료 · 미리보기·영구보관 API 대기 | [열기](#wc-05) |
@@ -72,7 +73,7 @@
 ## 규칙 네 가지
 
 1. **항목 ID(`WC-xx`)는 재사용하지 않습니다.** 완료돼도 번호를 비우거나 다른
-   항목에 주지 않습니다. 새 요청은 늘 다음 번호입니다 — 지금은 **WC-35** 입니다.
+   항목에 주지 않습니다. 새 요청은 늘 다음 번호입니다 — 지금은 **WC-36** 입니다.
 2. **완료 항목을 지우지 않습니다.** `상태` 를 `✅ 완료` 로 바꾸면 현황판 아래쪽으로
    내려갑니다. 지우면 반년 뒤에 같은 요청이 다시 올라옵니다 — 이 문서가 있는 이유입니다.
 3. **완료 보고는 그 항목 안에 적습니다.** 각 항목 끝의 `완료 보고` 칸에
@@ -3274,10 +3275,60 @@ Vision 배치가 정책·ACL·무료 한도를 다시 본 뒤 한다. 새 결과
 - 서버 CLI(같은 함수): `python -m tybot.org_report --test-to U… --test-workspace <ws> --kind daily
   [--org CODE …] [--date YYYY-MM-DD] [--bot tybot|vipbot|both] [--dry-run]`.
 
+<a id="wc-36"></a>
+# WC-36. VIPBot 팀별 중요사항(`exec_teams`) — 경영진 지정·켜기·시험 발송
+
+| | |
+|---|---|
+| 상태 | 🔴 요청됨 — API 구현 · 「관점 보고」 화면에 행·수신자 지정, 시험 발송에 보고 종류 선택 필요 |
+| 우선 | 높음 |
+| 담당 | 웹콘솔 |
+| 등록 | 2026-12-23 |
+
+**사용자 결정(2026-12-23).** VIPBot 보고가 TYBot 보고보다 중요하다. VIPBot 은 **팀별로 중요사항**을
+보낸다 — 팀마다 `성과 · 현안 · 문제점 · 위험요인` 4칸 고정(빈 칸은 「특이사항 없음」, 채널 구분은 칸
+끝 출처에만). **콘솔에서 지정한 경영진 전원**에게 **VIPBot 근거 채널로 등록된 모든 팀**을 묶어 보낸다.
+LLM 없이 digest 항목을 팀별로 모으기만 한다(머리 요약 없음). 일정은 조직장 보고와 같다(월 07:30 주간 ·
+화~금 07:30 전날 일일, `report_policy`). 길면 팀 경계에서 여러 통(「(1/3)」)으로 나눠 간다.
+
+**1) 관점 목록 — 새 행 `exec_teams`**
+- `GET /api/perspective-reports` 에 `key: "exec_teams"`(제목 「팀별 중요사항」) 행이 생긴다.
+  `teams: true`(새 칸 — 묶는 조직이 상수가 아니라 VIP 근거 채널의 전 팀이다, `orgs` 는 빈 목록),
+  `designated: true`, `perOrg: false`, `dynamic: false`, `sections` = 성과·현안·문제점·위험요인.
+  다른 행에도 `teams` 칸이 생긴다(모두 `false`).
+- 켜기·종류: 기존 `PUT /api/perspective-reports/exec_teams/policy`. **기본 꺼짐**·종류 `[daily, weekly]`.
+- 화면: `teams` 이면 조직 목록 대신 「VIPBot 근거 채널의 전 팀(근거 채널 등록 화면에서 관리)」 안내와
+  근거 채널 등록 화면(`/api/bot-sources`, bot=vipbot) 바로가기.
+
+**2) 받는 사람 — 경영진 사번 지정**
+- 기존 `PUT /api/perspective-reports/exec_teams/recipients` 본문 `{empNos[≤20], reason}` — CEO·CFO 와
+  같은 방식(목록 통째로 교체, 재직 사번만, 아니면 422). 응답 `recipients[{empNo, vipbot}]` 의
+  `vipbot` 판정 코드(`allowed`·`no_grant`·`expired` …)를 사번 옆에 보인다 — `allowed` 가 아니면 실제로
+  받지 못한다(보내는 순간 다시 판정, 원칙 3). 이름은 응답에 없다.
+- 지정한 사람의 Slack 매핑이 **VIPBot 이 연결된 워크스페이스**에 있어야 간다(`user_identity`).
+
+**3) 시험 발송 — 보고 종류 선택**
+- `POST /api/org-reports/test-send` 본문에 `view`(선택): `org_head`(기본, 기존 조직장 관점) ·
+  `exec_teams`(팀별 중요사항). `exec_teams` 면 VIPBot 만 돌고(`bots` 무시) **`orgs` 를 보내면 422**.
+- 응답에 `view`, `teams[{code,name,channels,items}]`(그 기간 근거 채널 항목이 있는 팀), 결과 행에
+  `parts`(보낼 통 수)·실패 시 `partsSent`. 본문은 없다. 감사 메타데이터에 `view`.
+- VIPBot 이 그 워크스페이스에 없으면 결과 `code=vip_no_client` 와 응답 `vipWorkspaces[]`(VIPBot 연결
+  워크스페이스 키 — 토큰은 읽지 않는다; 못 읽으면 null). 화면은 「VIPBot 은 이 워크스페이스에 없습니다.
+  연결된 곳: …」 로 보이고 워크스페이스 선택을 그 목록으로 돕는다(조직장 관점 시험에도 같다).
+- 새 사유 코드 `vip_no_source_registered`(VIP 근거 채널이 하나도 없음). 나머지는 WC-35 와 같다.
+- 서버 CLI(같은 함수): `python -m tybot.org_report --test-to U… --test-workspace <VIPBot ws> --kind daily
+  --bot vipbot --view exec_teams [--date YYYY-MM-DD] [--dry-run]`.
+
+**4) 보고 목록·단계 현황**
+- 보고 목록·재전송은 그대로(`orgCode = "view:exec_teams"`, 전달 경로 `vipbot`). 재전송은 **남은 팀만**
+  간다 — 전달 행이 보낸 팀을 기억한다(`org_report_delivery.sent_units`, 조직 코드뿐).
+- `GET /api/org-reports/funnel` 의 VIPBot 갈래 `stages.views.exec_teams[0]` 이 한 줄(받는 사람 수·권한·
+  근거 채널 수)로 나온다.
+
 # 99. 새 요청 — 여기에 적어 주세요
 
-> 번호를 붙이지 말고 아래에 그냥 적어 주세요. 받아서 **`WC-36` 부터** 번호를
-> 붙이고 항목으로 옮깁니다(`WC-35` 까지 나갔습니다).
+> 번호를 붙이지 말고 아래에 그냥 적어 주세요. 받아서 **`WC-37` 부터** 번호를
+> 붙이고 항목으로 옮깁니다(`WC-36` 까지 나갔습니다).
 >
 > 적을 것: **무엇이 안 되는가 / 무엇을 하고 싶은가 / 급한가**
 
