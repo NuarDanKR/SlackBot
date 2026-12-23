@@ -28,9 +28,14 @@
    같은 자리에 같은 팀이 있어야 찾는다. 대신 첫 통 머리에 위험요인·문제점이 있는 팀을 이름과
    건수로 한 줄 적는다(코드가 센 수, 새 문장 없음)
 
+모양(2026-12-23 사용자 보고 반영): 조직 트리대로 **본부 머리(`■ 본부`) 한 번, 그 아래 팀(`━ 팀`)**.
+본부 칸 자신은 그 본부 아래 「본부 직속」 으로 먼저 온다. 위계는 em space(`org_report.INDENT`)로
+들여쓴다 — 팀 한 칸, 섹션 두 칸, 항목 세 칸. 팀 사이는 빈 줄. 첨부를 근거로 문 항목은 원본 파일
+링크(`📎<링크|파일 이름>`, `file_link`)를 달고, 링크를 만들 좌표가 없으면 옛 표시(`📎첨부 문서`).
+
 여러 통 규칙(`render_parts`): Slack 본문 상한(`org_report.MESSAGE_MAX_CHARS`)을 넘으면 잘라 버리지
 않고 **팀 경계에서** 나눠 `(1/3)` 처럼 번호를 단다. 한 팀 칸이 혼자 상한을 넘으면 칸 안 섹션별
-항목 수를 줄이고 「외 N건」. 보낸 팀은 전달 행(`org_report_delivery.sent_units`)에 통마다 적어,
+항목 수를 줄이고 「외 N건」. 같은 본부가 다음 통으로 이어지면 그 통 첫머리에 `■ 본부 (이어서)`. 보낸 팀은 전달 행(`org_report_delivery.sent_units`)에 통마다 적어,
 중간에 실패해 다시 보낼 때 이미 보낸 팀을 다시 보내지 않는다(「이어서」).
 """
 
@@ -168,7 +173,7 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
         if team is not None:
             teams[(c.workspace, c.channel_id)] = team
     mine = [c for c in channels if (c.workspace, c.channel_id) in teams]
-    got, _used = rep.assemble(conn, kind, start, mine)
+    got, _used = rep.assemble(conn, kind, start, mine, root=root)
     order = {key: i for i, key in enumerate(SECTIONS)}
     blocks, used = [], []
     for block in got:
@@ -244,67 +249,83 @@ def _items(cell: Cell, section: str) -> list[dict]:
     return out
 
 
-def _item_line(item: dict, text_max: int | None) -> str:
+def _item_line(item: dict, text_max: int | None, pad: str = "", kind: str = "daily") -> str:
     from .sensitive_mask import mask_sensitive
 
     text = mask_sensitive(str(item.get("text") or "")).text
     if text_max is not None and len(text) > text_max:
         text = text[: text_max - 1].rstrip() + "…"
-    marks = [f"📄{rep.slack_escape(item['day'])}"] if item.get("day") else []
-    if rep._from_attachment(item):
-        marks.append("📎첨부 문서")
+    marks = rep.item_day_mark(item, kind)  # 일일은 날짜 없음, 주간은 `12-17`
+    marks.extend(rep.attachment_marks(item))  # 원본 파일 링크, 없으면 옛 표시
     tail = f" ({' · '.join(marks)})" if marks else ""
-    return f"• {rep.slack_escape(text)}{tail}"
+    return f"{pad}• {rep.slack_escape(text)}{tail}"
 
 
-def _sources(cell: Cell) -> str:
-    """칸 끝 출처 — 채널마다 사람이 부르는 조직 이름과 원문 날짜(`render_block` 과 같은 원칙)."""
+def _sources(cell: Cell, pad: str = "") -> str:
+    """칸 끝 출처 — 채널마다 사람이 부르는 조직 이름과 원문 날짜(`render_block` 과 같은 원칙),
+    끝에 근거 첨부의 원본 파일 링크."""
     labels = []
-    attached = False
+    cited = []
     for b in cell.blocks:
         items = [i for i in b.get("items") or () if i.get("section") in SECTIONS]
         days = sorted({i["day"] for i in items if i.get("day")})
         span = days[0] if len(days) == 1 else (f"{days[0]}~{days[-1]}" if days else "")
         label = rep.slack_escape(b.get("label") or b.get("channelId"))
         labels.append(label + (f"(📄{rep.slack_escape(span)})" if span else ""))
-        attached = attached or any(rep._from_attachment(i) for i in items)
+        cited.extend(items)
     shown = labels[:SOURCE_LABELS_MAX]
     if len(labels) > SOURCE_LABELS_MAX:
         shown.append(f"외 {len(labels) - SOURCE_LABELS_MAX}개 채널")
-    return "출처: " + ", ".join(shown) + (", 📎첨부 문서" if attached else "")
+    shown.extend(rep.source_attachments(cited))
+    return f"{pad}출처: " + ", ".join(shown)
 
 
-def render_cell(cell: Cell, limit: int = SECTION_ITEMS_MAX, text_max: int | None = None) -> str:
-    name = rep.slack_escape(cell.name)
-    if cell.kind == "hq":
-        head = f"━ *{name}* (본부 직속)"
-    elif cell.hq:
-        head = f"━ *{name}* · {rep.slack_escape(cell.hq)}"
-    else:
-        head = f"━ *{name}*"
-    lines = ["", head]
+def hq_of(cell: Cell) -> str:
+    """칸이 놓일 본부 이름 — 본부 칸은 자기 자신, 팀 칸은 그 위 본부. 없으면 빈 값(본부 없이 맨 위)."""
+    return cell.name if cell.kind == "hq" else cell.hq
+
+
+def hq_head(name: str, *, cont: bool = False) -> str:
+    return f"■ *{rep.slack_escape(name)}*" + (" (이어서)" if cont else "")
+
+
+def render_cell(
+    cell: Cell,
+    limit: int = SECTION_ITEMS_MAX,
+    text_max: int | None = None,
+    kind: str = "daily",
+) -> str:
+    """칸 하나 — 트리 모양(본부 ■ ▸ 팀 ━ ▸ 섹션 ▸ 항목). 본부 머리는 `render_parts` 가 단다.
+
+    본부 아래 칸은 한 칸(`rep.INDENT`) 들어가고, 본부 칸 자신은 「본부 직속」 으로 보인다.
+    본부가 없는 칸은 들여쓰지 않는다.
+    """
+    pad = rep.INDENT if hq_of(cell) else ""
+    sec, item = pad + rep.INDENT, pad + rep.INDENT * 2
+    name = "본부 직속" if cell.kind == "hq" else rep.slack_escape(cell.name)
+    lines = [f"{pad}━ *{name}*"]
     for section in SECTIONS:
         title = rep.SECTION_TITLES[section]
         items = _items(cell, section)
         if not items:
-            lines.append(f"*{title}* {EMPTY_CELL}")
+            lines.append(f"{sec}*{title}* {EMPTY_CELL}")
             continue
-        lines.append(f"*{title}*")
-        lines.extend(_item_line(i, text_max) for i in items[:limit])
+        lines.append(f"{sec}*{title}*")
+        lines.extend(_item_line(i, text_max, item, kind) for i in items[:limit])
         if len(items) > limit:
-            lines.append(f"• 외 {len(items) - limit}건")
-    lines.append(_sources(cell))
+            lines.append(f"{item}• 외 {len(items) - limit}건")
+    lines.append(_sources(cell, sec))
     return "\n".join(lines)
 
 
-def fit_cell(cell: Cell, budget: int) -> str:
+def fit_cell(cell: Cell, budget: int, kind: str = "daily") -> str:
     """칸 하나를 `budget` 안에. 섹션별 항목 수를 줄이고(「외 N건」), 그래도 넘으면 문장을 줄인다."""
     for limit in range(SECTION_ITEMS_MAX, 0, -1):
-        text = render_cell(cell, limit)
+        text = render_cell(cell, limit, kind=kind)
         if len(text) <= budget:
             return text
     for text_max in (ITEM_TEXT_MAX, 80, 40):
-        text = render_cell(cell, 1, text_max)
+        text = render_cell(cell, 1, text_max, kind)
         if len(text) <= budget:
             return text
     return text[: budget - 1] + "…"  # 출처 이름만 수십 개인 칸 — 마지막 수단
@@ -362,26 +383,41 @@ def render_parts(
     base = head or rep.report_head(title, kind, start)
     first_head = base if resumed else "\n".join([base, INTRO, risk_index(cells)])
     budget = rep.MESSAGE_MAX_CHARS - HEAD_RESERVE
-    texts = [(fit_cell(c, budget), c.code) for c in cells]
-    packs: list[list[tuple[str, str]]] = [[]]
-    size = len(first_head)
-    for text, code in texts:
-        room = rep.MESSAGE_MAX_CHARS - 20  # 번호 「(이어서 12/12)」 자리
-        if packs[-1] and size + 1 + len(text) > room:
+    room = rep.MESSAGE_MAX_CHARS - 20  # 번호 「(이어서 12/12)」 자리
+    units = [(fit_cell(c, budget, kind), c.code, hq_of(c)) for c in cells]
+    # 통 나누기 — 팀 경계에서만. 칸 하나의 값 = 빈 줄 + 칸, 본부가 바뀌면(또는 통의 첫 칸이면)
+    # 본부 머리 줄도 센다(이어서 표시까지 넉넉히).
+    packs: list[list[tuple[str, str, str]]] = [[]]
+    size, last = len(first_head), None
+    for text, code, hq in units:
+        cost = 2 + len(text) + ((3 + len(hq_head(hq, cont=True))) if hq and hq != last else 0)
+        if packs[-1] and size + cost > room:
             packs.append([])
-            size = len(base)
-        packs[-1].append((text, code))
-        size += 1 + len(text)
+            size, last = len(base), None
+            cost = 2 + len(text) + ((3 + len(hq_head(hq, cont=True))) if hq else 0)
+        packs[-1].append((text, code, hq))
+        size += cost
+        last = hq
     total = len(packs)
     out = []
+    previous = None  # 앞 통의 마지막 칸이 놓인 본부
     for i, pack in enumerate(packs, 1):
         if total == 1 and not resumed:
             marker = ""
         else:
             marker = f"({'이어서 ' if resumed else ''}{i}/{total})"
-        top = first_head if i == 1 else base
-        body = "\n".join([_mark(top, marker), *[t for t, _c in pack]])
-        out.append((body, [c for _t, c in pack]))
+        lines = [_mark(first_head if i == 1 else base, marker)]
+        current = None
+        for n, (text, _code, hq) in enumerate(pack):
+            if hq and hq != current:
+                # 본부 머리 — 같은 본부가 앞 통에서 이어지면 「(이어서)」
+                lines.extend(["", hq_head(hq, cont=n == 0 and hq == previous)])
+            elif n or not hq:
+                lines.append("")  # 팀 사이 빈 줄
+            lines.append(text)
+            current = hq
+        previous = pack[-1][2]
+        out.append(("\n".join(lines), [c for _t, c, _h in pack]))
     return out
 
 
@@ -394,6 +430,8 @@ __all__ = [
     "collect",
     "fit_cell",
     "group",
+    "hq_head",
+    "hq_of",
     "order_key",
     "render_cell",
     "render_parts",

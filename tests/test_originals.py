@@ -397,7 +397,8 @@ def test_extracted_attachment_source_includes_original_slack_link(tmp_path):
     )
 
     links = _attachment_source_links([SearchHit(doc, extracted, 10)])
-    assert links == ["📎<https://example.slack.com/files/F1|보고서.xlsx 원본>"]
+    # 링크 글자는 파일의 실제 이름이다(2026-12-23 — 「원본」 꼬리 없이).
+    assert links == ["📎<https://example.slack.com/files/F1|보고서.xlsx>"]
 
 
 # ---------------------------------------------------------------------------

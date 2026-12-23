@@ -216,7 +216,8 @@ def test_render_cites_the_org_and_day_and_masks_personal_numbers():
     text = rep.render("기획", "daily", DAY, BLOCKS[:1])
     assert "기획 일일 보고 · 2026-11-10" in text
     assert "출처: [기획팀]경영계획수립, 📄채널 기록(2026-11-10)" in text
-    assert "(📄2026-11-10)" in text
+    # 일일은 항목마다 날짜를 달지 않는다(2026-12-23) — 하루분 보고라 같은 날짜뿐. 출처 줄엔 남는다
+    assert "(📄2026-11-10)" not in text and "📄채널 기록(2026-11-10)" in text
     assert "1234-5678" not in text
 
 
@@ -590,7 +591,9 @@ def test_every_stored_field_is_escaped_not_only_the_item_text():
     }
     text = rep.render("기획", "daily", DAY, [block])
     assert "<!channel>" not in text and "<!here>" not in text
-    assert "[&lt;!channel&gt;]" in text and "(📄&lt;!here&gt;)" in text
+    assert "[&lt;!channel&gt;]" in text and "(&lt;!here&gt;)" in text  # 출처 줄 날짜
+    weekly = rep.render("기획", "weekly", DAY, [block])  # 주간은 항목 끝에도 날짜
+    assert "<!here>" not in weekly and "본문 (&lt;!here&gt;)" in weekly
 
 
 def test_org_scope_never_crosses_into_a_subsidiary():

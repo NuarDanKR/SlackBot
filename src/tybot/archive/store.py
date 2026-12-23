@@ -255,6 +255,11 @@ class ArchiveDoc:
     # 채운다. 그 메시지에 붙어 있던 첨부 정본은 별도 문서라 원문 줄과 함께 빠지지
     # 않는다 — 첨부 reader 가 이 값을 보고 뺀다.
     removed_message_ts: frozenset[str] = frozenset()
+    # **첨부 정본일 때만.** 원본 파일 이름(가린 것)과 원본을 여는 Slack 링크(파일 permalink,
+    # 없으면 그 첨부가 붙었던 메시지). 출처에서 사람이 실제 파일을 열 수 있게 한다(원칙 2).
+    # 빈 값이면 링크를 만들지 않는다 — 지어내지 않는다(`file_link`).
+    file_name: str = ""
+    file_link: str = ""
 
     @property
     def title(self) -> str:

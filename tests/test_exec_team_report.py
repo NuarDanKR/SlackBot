@@ -108,17 +108,39 @@ def posts(slack: Slack, user: str) -> list[str]:
     return [text for dm, text in slack.posts if dm == f"D-{user}"]
 
 
+def flat(text: str) -> str:
+    """들여쓰기(em space)를 걷은 본문 — 칸 안 구조를 줄 머리로 검사한다."""
+    return "\n".join(line.lstrip(rep.INDENT) for line in text.split("\n"))
+
+
+def tree(text: str) -> list[tuple[str, str, str]]:
+    """본문 → [(본부, 칸 이름, 칸 본문)]. 본부는 「■ *본부*」, 칸은 그 아래 「━ *팀*」.
+
+    본부 칸 자신은 「━ *본부 직속*」 으로 보이고, 이름은 그 본부 이름으로 돌려준다.
+    """
+    out: list[list] = []
+    hq = ""
+    for line in text.split("\n"):
+        bare = line.lstrip(rep.INDENT)
+        if line.startswith("■ *"):
+            hq = line[3:].split("*", 1)[0]
+            continue
+        if bare.startswith("━ *"):
+            name = bare[3:].split("*", 1)[0]
+            out.append([hq, hq if name == "본부 직속" else name, bare])
+            continue
+        if out and line.strip() and not line.startswith("■"):
+            out[-1][2] += "\n" + bare
+    return [tuple(x) for x in out]
+
+
 def cells(text: str) -> dict[str, str]:
-    """본문 → {팀 이름: 칸 본문}. 칸은 「━ *이름*」 으로 시작한다."""
-    out = {}
-    for chunk in text.split("\n━ *")[1:]:
-        name = chunk.split("*", 1)[0]
-        out[name] = chunk
-    return out
+    """본문 → {팀 이름: 칸 본문(들여쓰기 걷음)}. 칸 본문은 「━ *이름*」 줄로 시작한다."""
+    return {name: body for _hq, name, body in tree(text)}
 
 
 def cell_names(text: str) -> list[str]:
-    return re.findall(r"^━ \*([^*]+)\*", text, flags=re.M)
+    return [name for _hq, name, _body in tree(text)]
 
 
 # =============================================================================
@@ -140,7 +162,8 @@ def test_each_team_gets_four_fixed_cells_and_empty_ones_say_so(monkeypatch):
     heads = re.findall(r"^\*(성과|현안|문제점|위험요인)\*", plan, flags=re.M)
     assert heads == ["성과", "현안", "문제점", "위험요인"]
     assert "*현안* 특이사항 없음" in plan and "*문제점* 특이사항 없음" in plan
-    assert "• 사업계획 초안 완료 (📄2026-12-14)" in plan
+    # 일일 보고는 항목 끝 날짜를 달지 않는다(2026-12-23 사용자 결정) — 출처 줄에는 원문 날짜
+    assert "\n• 사업계획 초안 완료\n" in plan and "(📄2026-12-14)" not in plan.split("\n출처: ")[0]
     # 두 채널(경영계획수립·인사)이 한 칸에 합쳐지고, 채널 구분은 출처 줄에만
     assert "인력 이탈 &lt;!channel&gt; 우려" in plan and "<!channel>" not in text
     body, source = plan.rstrip().rsplit("\n출처: ", 1)
@@ -161,11 +184,17 @@ def test_a_site_channel_rolls_up_to_its_team_and_hq_channels_are_hq_cells(monkey
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
     got = cells(posts(vip, "XE1")[0])
     site = got["토목현장팀"]
-    assert site.startswith("토목현장팀* · 토목본부")
+    # 트리 — 팀은 본부 머리 아래에 한 번씩, 본부 이름을 팀 줄마다 되풀이하지 않는다
+    placed = {name: hq for hq, name, _b in tree(posts(vip, "XE1")[0])}
+    assert placed["토목현장팀"] == placed["토목사업팀"] == "토목본부"
+    assert placed["기획팀"] == "경영본부"
+    assert "· 토목본부" not in site and site.startswith("━ *토목현장팀*")
     assert "• 우기 토사 유출 위험" in site and "• 공정률 62%" in site and "• 가설 완료" in site
     assert "[180182]김해외동-채팅방(📄2026-12-14)" in site.rsplit("\n출처: ", 1)[1]
-    assert got["토목본부"].startswith("토목본부* (본부 직속)")
-    assert got["투자사업본부"].startswith("투자사업본부* (본부 직속)")
+    assert got["토목본부"].startswith("━ *본부 직속*")
+    assert got["투자사업본부"].startswith("━ *본부 직속*")
+    text = posts(vip, "XE1")[0]
+    assert text.count("■ *토목본부*") == 1 and text.count("■ *경영본부*") == 1
     assert "김해외동현장" not in got  # 현장은 칸이 아니다
 
 
@@ -325,8 +354,8 @@ def test_a_long_report_is_split_at_team_boundaries_and_numbered(monkeypatch):
         assert text.split("\n", 1)[0].endswith(f"({i}/{n})")
         # 통마다 칸이 온전하다 — 칸 머리 수만큼 출처 줄과 4칸 제목이 있다
         names = cell_names(text)
-        assert names and text.count("\n출처: ") == len(names)
-        assert text.count("\n*위험요인*") == len(names)
+        assert names and flat(text).count("\n출처: ") == len(names)
+        assert flat(text).count("\n*위험요인*") == len(names)
     names = [name for text in got for name in cell_names(text)]
     assert names == [f"시험{i:02d}팀" for i in range(14)]  # 한 번씩, 트리 순
     assert "위험요인·문제점이 있는 팀" in got[0] and "위험요인·문제점" not in got[1]
@@ -379,7 +408,7 @@ def test_a_single_huge_team_cell_is_trimmed_with_a_count(monkeypatch):
     (text,) = posts(vip, "XE1")
     assert len(text) <= rep.MESSAGE_MAX_CHARS
     assert re.search(r"• 외 \d+건", text)
-    assert text.count("\n*성과*") == 1 and text.count("\n*위험요인*") == 1
+    assert flat(text).count("\n*성과*") == 1 and flat(text).count("\n*위험요인*") == 1
 
 
 # =============================================================================
@@ -415,6 +444,8 @@ def test_weekly_uses_the_weekly_digest_on_monday(monkeypatch):
     tick(db, monday, tybot={}, vip={"exec": vip})
     (text,) = posts(vip, "XE1")
     assert text.startswith("📋 팀별 중요사항 주간 보고 · 2026-12-07 주") and "주간 현안" in text
+    # 주간은 항목마다 원문 날짜가 다를 수 있어 짧게(`12-07`, 이모지 없이) 남긴다
+    assert "• 주간 현안 (12-07)" in text
 
 
 def test_tybot_org_report_is_unchanged_when_the_team_view_is_on(monkeypatch):
@@ -621,3 +652,120 @@ def test_console_lists_the_view_and_allows_designating_recipients(monkeypatch):
     listed = endpoints[("GET", "/api/perspective-reports")](user=_user())
     view = next(p for p in listed["perspectives"] if p["key"] == "exec_teams")
     assert view["teams"] and view["designated"] and view["title"] == "팀별 중요사항"
+
+
+# =============================================================================
+# 트리·첨부 링크 (2026-12-23 사용자 보고)
+# =============================================================================
+
+
+def test_a_split_inside_one_hq_repeats_the_hq_head_as_a_continuation(monkeypatch):
+    db = teams_world(monkeypatch)
+    many_teams(db)  # 14팀 모두 토목본부 아래
+    vip = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    got = posts(vip, "XE1")
+    assert len(got) >= 3
+    assert got[0].count("■ *토목본부*") == 1 and "(이어서)" not in got[0]
+    for text in got[1:]:
+        # 통 머리 바로 다음 칸 앞에 같은 본부 머리가 「이어서」 로 다시 온다
+        assert "\n■ *토목본부* (이어서)\n" in text
+        assert text.count("■ *") == 1
+    # 팀 줄은 본부 아래 한 칸, 섹션 두 칸, 항목 세 칸
+    assert f"\n{rep.INDENT}━ *시험00팀*\n{rep.INDENT * 2}*성과*\n{rep.INDENT * 3}• 성과0-0" in got[0]
+
+
+def _canonical(root: Path, ch: str, file_id: str, name: str, permalink: str):
+    from tybot.archive import attachment_doc
+
+    label = CHANNELS[("mgmt", ch)]
+    doc = attachment_doc.AttachmentDoc(
+        workspace="mgmt",
+        channel_id=ch,
+        channel=label,
+        file_id=file_id,
+        name=name,
+        revision="rev000000001",
+        visibility="private",
+        acl=frozenset({label}),
+        text="합성 본문",
+        conversion_state=attachment_doc.CONVERTED,
+        message_ts="1765700000.000100",
+        permalink=permalink,
+        filetype=name.rsplit(".", 1)[-1],
+        sha256="b" * 64,
+        staged_at="2026-12-14T01:00:00+00:00",
+    )
+    path = root / doc.relative_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(attachment_doc.render(doc), encoding="utf-8")
+
+
+def _dig_file(db, ch, section, text, file_id):
+    ref = {"kind": "attachment", "workspace": "mgmt", "channel_id": ch, "file_id": file_id}
+    did = f"daily-{ch}-file-{len(db.digests)}"
+    db.digests[did] = {
+        "table": "channel_day_digest",
+        "ws": "mgmt",
+        "ch": ch,
+        "period": YESTERDAY,
+        "sections": {section: [{"text": text, "refs": [ref]}]},
+        "stale": False,
+    }
+    return did
+
+
+def test_attachment_items_link_the_original_file(monkeypatch, tmp_path):
+    db = teams_world(monkeypatch)
+    url = "https://example-ws.slack.com/files/U0SYN/F0SYN1/plan.pdf"
+    _canonical(tmp_path, "C110", "F0SYN1", "사업계획|<안>.pdf", url)
+    _canonical(tmp_path, "C340", "F0SYN2", "공정표.pdf", "")  # permalink 없음 → 메시지 링크
+    _dig_file(db, "C110", "achievements", "사업계획 초안 완료", "F0SYN1")
+    _dig_file(db, "C340", "issues", "공정률 62%", "F0SYN2")
+    _dig_file(db, "C310", "problems", "입찰 서류 누락", "F0GONE")  # 정본 없음 → 옛 표시
+    db.nightly(later(TUESDAY, -195))
+    pr.plan(
+        db,
+        tmp_path,
+        "daily",
+        YESTERDAY,
+        vip_workspaces=["exec"],
+        policy={"exec_teams": {"enabled": True, "kinds": ["daily"]}},
+    )
+    vip = Slack()
+    pr.send_due(db, {"exec": vip}, now=TUESDAY)
+    (text,) = posts(vip, "XE1")
+    got = cells(text)
+    plan = f"📎<{url}|사업계획¦&lt;안&gt;.pdf>"
+    # 첨부 좌표만 문 항목은 원문 날짜가 없다(날짜는 원문 줄 좌표에서 온다)
+    assert f"• 사업계획 초안 완료 ({plan})" in got["기획팀"]
+    assert got["기획팀"].rstrip().endswith(f", {plan}")  # 출처 줄에도
+    msg = "📎<https://slack.com/archives/C340/p1765700000000100|공정표.pdf>"
+    assert msg in got["토목현장팀"]
+    assert "• 입찰 서류 누락 (📎첨부 문서)" in got["토목사업팀"]
+
+
+def test_a_stale_or_unregistered_source_takes_its_file_link_with_it(monkeypatch, tmp_path):
+    db = teams_world(monkeypatch)
+    url = "https://example-ws.slack.com/files/U0SYN/F0SYN1/plan.pdf"
+    _canonical(tmp_path, "C110", "F0SYN1", "사업계획.pdf", url)
+    _canonical(tmp_path, "C340", "F0SYN2", "공정표.pdf", url.replace("F0SYN1", "F0SYN2"))
+    stale = _dig_file(db, "C110", "achievements", "사업계획 초안 완료", "F0SYN1")
+    _dig_file(db, "C340", "issues", "공정률 62%", "F0SYN2")
+    _dig_file(db, "C310", "issues", "입찰 공고", "F0NONE")
+    db.nightly(later(TUESDAY, -195))
+    pr.plan(
+        db,
+        tmp_path,
+        "daily",
+        YESTERDAY,
+        vip_workspaces=["exec"],
+        policy={"exec_teams": {"enabled": True, "kinds": ["daily"]}},
+    )
+    db.digests[stale]["stale"] = True  # 원문이 고쳐졌다
+    db.sources.discard(("mgmt", "C340"))  # 근거 채널 해제
+    vip = Slack()
+    pr.send_due(db, {"exec": vip}, now=TUESDAY)
+    (text,) = posts(vip, "XE1")
+    assert "F0SYN1" not in text and "F0SYN2" not in text
+    assert cell_names(text) == ["토목사업팀"]
