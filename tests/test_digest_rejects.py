@@ -397,3 +397,35 @@ def test_unit_declaration_scan_stays_linear_on_long_whitespace():
     assert time.monotonic() - start < 0.5
     for ok in ("(단위: 억원)", "단위:백만원", "[단위 : 원]", "단위：천원"):
         assert dn._DECLARED.search(ok), ok
+
+
+def test_an_unnamed_counter_unit_does_not_borrow_a_money_value():
+    """원문 `410억` 이 digest 의 `410세대`·`410달러` 를 받쳐 주지 않는다."""
+    from tybot import digest_numbers as dn
+
+    allowed = dn.source_keys("[A1] [첨부: 보고]\n공사비 410억 집행", attachment=None)
+    assert dn.unsupported("입주 410세대", allowed)
+    assert dn.unsupported("수출 410달러", allowed)
+    assert not dn.unsupported("공사비 410억", allowed)
+    assert not dn.unsupported("410억 중 일부", allowed)
+
+
+def test_a_unit_declaration_reaches_only_later_attachment_numbers():
+    """선언은 첨부 안, 선언 뒤의 단위 없는 수에만 — 대화 줄·날짜·시각·선언 앞 수는 아니다."""
+    from tybot import digest_numbers as dn
+
+    chat = "2026-12-22 10:00 3번 안건 (단위: 억원) 논의"
+    assert dn.unsupported("3억원", dn.source_keys(chat))
+    assert dn.unsupported("10억원", dn.source_keys(chat))
+
+    att = "[A1] [첨부: 표]\n작성 12.22(화) 7번 표\n(단위: 억원)\n토공 1,200\n09:30 확인"
+    allowed = dn.source_keys(att)
+    assert not dn.unsupported("토공 1,200억원", allowed)
+    assert dn.unsupported("7억원", allowed)
+    assert dn.unsupported("22억원", allowed)
+    assert dn.unsupported("30억원", allowed)
+
+    assert dn.unsupported("3억원", dn.source_keys("3번 (단위: 억원)", attachment=False))
+    assert not dn.unsupported(
+        "1,200억원", dn.source_keys("(단위: 억원)\n토공 1,200", attachment=True)
+    )

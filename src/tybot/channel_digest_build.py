@@ -255,7 +255,9 @@ def _check_sections(value, day_input: DayInput | None) -> tuple[dict, list[str]]
                 continue
             allowed: set[tuple[str, str]] = set()
             for ref in refs:
-                allowed |= digest_numbers.source_keys(known[ref])
+                allowed |= digest_numbers.source_keys(
+                    known[ref], attachment=ref.startswith("A")
+                )
             if _FILE_META_RE.search(text):
                 # 「규정안.hwpx 파일 크기 103KB」 — 문서가 아니라 파일 이야기다.
                 dropped.append(DROP_FILE_META)

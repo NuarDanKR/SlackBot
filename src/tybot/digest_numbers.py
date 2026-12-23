@@ -36,6 +36,9 @@ _UNIT_RE = re.compile(
     r"\s?(?P<mag>조|천억|백억|십억|억|천만|백만|십만|만|천)(?P<won>\s?원)?"
     r"|\s?(?P<cur>원|%|퍼센트)"
     r"|(?P<cal>개월|년|월|일)"
+    # 셈 단위·외화. 모르는 단위를 「단위 없음」 으로 읽으면 `410억` 원문이 `410세대`·`410달러`
+    # 를 받쳐 준다 — 그래서 흔한 것은 이름을 붙여 같은 단위끼리만 맞춘다(붙여 쓴 것만).
+    r"|(?P<oth>달러|유로|위안|세대|가구|명|건|개|층|톤|평|㎡|㎥|회|시간|분|대)"
 )
 #: 원문 날짜 표기 → 년·월·일 열쇠.
 _DATE_YMD = re.compile(r"(?<![\d.,])(\d{4}|\d{2})[-./](\d{1,2})[-./](\d{1,2})(?![\d])")
@@ -73,24 +76,27 @@ def _norm_unit(match: re.Match | None) -> str:
     cur = match.group("cur")
     if cur:
         return "%" if cur == "퍼센트" else cur
-    return match.group("cal") or ""
+    return match.group("cal") or match.group("oth") or ""
 
 
-def keys(text: str) -> set[tuple[str, str]]:
-    """글 안의 숫자를 `(수, 단위)` 열쇠로. digest 쪽에 쓴다(날짜 확장 없음)."""
-    out: set[tuple[str, str]] = set()
-    text = text or ""
+def _iter_keys(text: str):
+    """`(시작, 수, 단위)` 를 글 순서대로. 날짜 덩어리는 연·월·일 수로 나눈다(단위 없음)."""
     for m in _CORE_RE.finditer(text):
         core = _norm_core(m.group(0))
         if not core:
             continue
-        unit = _norm_unit(_UNIT_RE.match(text, m.end()))
         if core.count(".") > 1:
             # `2026.12.22` — 날짜 덩어리는 연·월·일 수로 나눠 본다(단위 없는 값).
-            out |= {(_norm_core(part), "") for part in core.split(".") if part}
+            for part in core.split("."):
+                if part:
+                    yield m.start(), _norm_core(part), ""
             continue
-        out.add((core, unit))
-    return out
+        yield m.start(), core, _norm_unit(_UNIT_RE.match(text, m.end()))
+
+
+def keys(text: str) -> set[tuple[str, str]]:
+    """글 안의 숫자를 `(수, 단위)` 열쇠로. digest 쪽에 쓴다(날짜 확장 없음)."""
+    return {(core, unit) for _pos, core, unit in _iter_keys(text or "")}
 
 
 def _year_keys(core: str) -> set[tuple[str, str]]:
@@ -117,28 +123,52 @@ def _date_keys(year: str | None, month: str, day: str) -> set[tuple[str, str]]:
 _SEGMENT = re.compile(r"(?m)^(?=\[A\d{1,5}\] )")
 
 
-def source_keys(text: str) -> set[tuple[str, str]]:
+#: 시각 `10:00` — 단위 선언이 붙으면 안 되는 수.
+_TIME = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)")
+
+
+def source_keys(text: str, *, attachment: bool | None = None) -> set[tuple[str, str]]:
     """원문 쪽 열쇠. 날짜 표기·연도 두 자리·단위 선언까지 펼친다.
 
-    단위 선언(`단위: 억원`)은 **그 첨부 블록 안**의, 원문에 실제로 적힌 단위 없는 수에만
-    붙인다 — 대화 줄의 「3번 안건」 이나 날짜에서 나온 수가 억원이 되지 않게.
+    단위 선언(`단위: 억원`)은 **첨부 본문** 에서만, 그 선언 **뒤** 에 실제로 적힌 단위 없는
+    수에만, 다음 선언이 나오기 전까지 붙인다. 날짜·시각에서 나온 수는 빼 둔다 —
+    대화 줄의 「3번 안건」 이나 `10:00` 이 억원이 되지 않게.
+
+    `attachment=None` 이면 하루 입력 전체로 보고 `[A n]` 블록만 첨부로 친다.
+    항목 하나의 근거(`L3`·`A1`)를 넘길 때는 호출자가 첨부인지 알려 준다.
     """
+    text = text or ""
+    if attachment is not None:
+        return _segment_keys(text, attachment)
     out: set[tuple[str, str]] = set()
-    for segment in _SEGMENT.split(text or ""):
-        out |= _segment_keys(segment)
+    for segment in _SEGMENT.split(text):
+        out |= _segment_keys(segment, segment.startswith("[A"))
     return out
 
 
-def _segment_keys(text: str) -> set[tuple[str, str]]:
-    found = keys(text)
-    out = set(found)
-    for core, unit in found:
+def _date_spans(text: str) -> list[tuple[int, int]]:
+    spans = []
+    for pattern in (_DATE_YMD, _DATE_MD_SLASH, _DATE_MD_DOT, _TIME):
+        spans += [m.span() for m in pattern.finditer(text)]
+    return spans
+
+
+def _segment_keys(text: str, attachment: bool) -> set[tuple[str, str]]:
+    found = list(_iter_keys(text))
+    out = {(core, unit) for _pos, core, unit in found}
+    for _pos, core, unit in found:
         if unit == "년":
             out |= _year_keys(core)
-    declared = {d.group(1) or "원" for d in _DECLARED.finditer(text)}
-    if declared:
-        bare = {core for core, unit in found if unit == ""}
-        out |= {(core, unit) for core in bare for unit in declared}
+    if attachment:
+        decls = [(d.start(), d.group(1) or "원") for d in _DECLARED.finditer(text)]
+        if decls:
+            spans = _date_spans(text)
+            for pos, core, unit in found:
+                if unit or any(a <= pos < b for a, b in spans):
+                    continue
+                current = [u for start, u in decls if start < pos]
+                if current:
+                    out.add((core, current[-1]))
     for m in _DATE_YMD.finditer(text):
         out |= _date_keys(m.group(1), m.group(2), m.group(3))
     for pattern in (_DATE_MD_SLASH, _DATE_MD_DOT):
