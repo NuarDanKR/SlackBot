@@ -324,6 +324,9 @@ def vipbot_pipeline(conn, root, kind: str, now: datetime, *, policy, ctx: dict) 
             scope: set[str] = set()
             for org in unit.orgs:
                 scope |= _scope(ctx["tree"], org)
+            if view.teams:
+                # 팀별 중요사항: 조직 상수가 없다 — 태영 조직(팀으로 묶이는)에 붙는 채널 전부가 범위
+                scope = {c.org_code for c in ctx["channels"] if c.org_code in ctx["tree"]}
             mine = [c for c in ctx["channels"] if c.org_code in scope]
             dig = [c for c in mine if (c.workspace, c.channel_id) in digested]
             src = [c for c in dig if (c.workspace, c.channel_id) in sources]

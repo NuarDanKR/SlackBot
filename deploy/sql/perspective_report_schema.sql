@@ -24,9 +24,11 @@ ON CONFLICT (perspective) DO NOTHING;
 
 -- 2026-12-16 오너 결정: 조직장 관점(org_head) — VIPBot 권한이 있는 '공통' 조직장에게 자기 조직
 -- (하위 포함) 범위 조직별 요약. 조직장 보고(TYBot, 채널별)와 **둘 다** 받는다. 기본은 꺼짐.
+-- 제약은 이 한 자리에서 모든 관점을 허용한다(아래 exec_teams 포함) — 다시 적용할 때 앞의 좁은
+-- 제약이 이미 있는 뒤 관점 행과 부딪쳐 적용이 멈추지 않게.
 ALTER TABLE perspective_policy DROP CONSTRAINT IF EXISTS perspective_policy_perspective_check;
 ALTER TABLE perspective_policy ADD CONSTRAINT perspective_policy_perspective_check
-    CHECK (perspective IN ('ceo', 'cfo', 'hq_head', 'org_head'));
+    CHECK (perspective IN ('ceo', 'cfo', 'hq_head', 'org_head', 'exec_teams'));
 INSERT INTO perspective_policy (perspective, kinds)
 VALUES ('org_head', ARRAY['daily', 'weekly']::text[])
 ON CONFLICT (perspective) DO NOTHING;
@@ -65,6 +67,25 @@ CREATE TABLE IF NOT EXISTS perspective_summary (
 ALTER TABLE perspective_summary DROP CONSTRAINT IF EXISTS perspective_summary_perspective_check;
 ALTER TABLE perspective_summary ADD CONSTRAINT perspective_summary_perspective_check
     CHECK (perspective IN ('ceo', 'cfo', 'hq_head', 'org_head'));
+
+-- 2026-12-23 사용자 결정: 팀별 중요사항(exec_teams) — 콘솔에서 지정한 경영진 전원에게 VIP 근거
+-- 채널의 전 팀을 팀별 4칸(성과·현안·문제점·위험요인)으로. LLM 없이 조립만 한다(머리 요약 없음 —
+-- perspective_summary 의 관점 목록은 그대로 둔다). **기본은 꺼짐.** 시각·요일은 report_policy.
+-- (perspective_policy 의 관점 제약은 위 org_head 자리에서 이미 exec_teams 를 허용한다.)
+INSERT INTO perspective_policy (perspective, kinds)
+VALUES ('exec_teams', ARRAY['daily', 'weekly']::text[])
+ON CONFLICT (perspective) DO NOTHING;
+
+ALTER TABLE perspective_recipient DROP CONSTRAINT IF EXISTS perspective_recipient_perspective_check;
+ALTER TABLE perspective_recipient ADD CONSTRAINT perspective_recipient_perspective_check
+    CHECK (perspective IN ('ceo', 'cfo', 'exec_teams'));
+
+-- 팀별 중요사항은 길면 팀 경계에서 여러 통으로 나눈다. 통 하나를 보낼 때마다 그 통의 팀 코드를
+-- 적어 두어, 중간에 실패해 다시 보낼 때 이미 보낸 팀을 다시 보내지 않는다. 조직 코드뿐(본문 없음).
+ALTER TABLE org_report_delivery
+    ADD COLUMN IF NOT EXISTS sent_units text[] NOT NULL DEFAULT ARRAY[]::text[];
+COMMENT ON COLUMN org_report_delivery.sent_units IS
+    '여러 통 보고(exec_teams)에서 이미 보낸 팀 조직 코드. 재시도 때 이 팀은 다시 보내지 않는다.';
 
 COMMENT ON TABLE perspective_summary IS
     'B-110 관점 머리 요약. derived — 근거로 재사용 금지, 아카이브로 거두지 않는다(원칙 1 조건 5).';

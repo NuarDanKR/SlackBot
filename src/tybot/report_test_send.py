@@ -20,6 +20,11 @@
   부르지 않고 재사용한다. 요약 표는 FK 로 `org_report` 행이 필요해 그 행(실제 계획이 만들
   것과 같은 id, `ON CONFLICT DO NOTHING`)만 쓴다. 전달 행은 없다. 요약은 DM 전용이다(B-110)
 - DM 머리에 「[시험]」 을 단다. 결과는 사람·조직·봇별 상태와 고정 사유 코드뿐 — 본문 없음
+
+2026-12-23: `view="exec_teams"`(CLI `--view exec_teams`) 는 VIPBot 「팀별 중요사항」 — VIP 근거
+채널의 전 팀을 팀별 4칸으로, 실제 발송과 같은 여러 통 나누기로 보낸다(조직 선택 없음, TYBot 없음).
+VIPBot 이 그 워크스페이스에 연결돼 있지 않으면(`vip_no_client`) VIPBot 이 연결된 워크스페이스
+목록(키만 — 토큰을 읽지 않는다)을 함께 낸다. 사용자가 tyit 로 시험했는데 TYBot 만 온 까닭이다.
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ from .channel_digest import KST
 logger = logging.getLogger("tybot.report_test_send")
 
 BOTS = ("tybot", "vipbot")
+#: VIPBot 시험 보고 종류 — 조직장 관점(조직별, 기본)·팀별 중요사항(전 팀).
+VIEWS = ("org_head", "exec_teams")
 #: 조직을 고르지 않았을 때 보낼 조직 수 상한(목록은 전부 보여 준다).
 DEFAULT_MAX_ORGS = 3
 MAX_ORGS = 10
@@ -54,9 +61,10 @@ REASONS = {
     "no_client": "TYBot 이 그 워크스페이스에 연결돼 있지 않음",
     "membership_unreadable": "받는 사람의 Slack 채널 멤버십을 읽지 못함(보내지 않음)",
     "empty": "받는 사람이 볼 수 있는 채널 블록 없음(멤버가 아닌 채널·stale)",
-    "vip_no_client": "VIPBot 이 그 워크스페이스에 연결돼 있지 않음",
+    "vip_no_client": "VIPBot 이 그 워크스페이스에 연결돼 있지 않음(연결된 워크스페이스로 다시 시험)",
     "vip_no_grant": "VIPBot 사용 권한 없음·만료·퇴직",
     "vip_no_source": "VIP 근거 채널에 실을 블록 없음",
+    "vip_no_source_registered": "VIP 근거 채널(bot_source_channel, vipbot)이 하나도 등록돼 있지 않음",
     "slack_failed": "Slack 발송 실패",
 }
 
@@ -485,21 +493,28 @@ def run(
     summarize: bool = True,
     router_factory=None,
     active=None,
+    view: str = "org_head",
+    vip_workspaces: list[str] | None = None,
 ) -> dict:
     """시험 발송 한 번. `dry_run` 이면 Slack 멤버십만 읽고 보내지 않는다(DB·모델 쓰기 없음).
 
     결과: 기간·digest 상태·조직 목록·(사람, 조직, 봇)별 상태와 사유 코드. 본문은 싣지 않는다.
+    `view="exec_teams"` 는 VIPBot 팀별 중요사항(조직 선택·TYBot 없음). `vip_workspaces` 는 VIPBot 이
+    연결된 워크스페이스 키(안 주면 VIPBot 클라이언트가 없을 때만 연결 목록을 읽는다).
     """
     from . import bot_access
     from . import perspective_report as pr
 
     if kind not in rep.KINDS:
         raise ValueError(kind)
-    bots = tuple(b for b in BOTS if b in bots)
+    if view not in VIEWS:
+        raise ValueError(view)
+    bots = ("vipbot",) if view == "exec_teams" else tuple(b for b in BOTS if b in bots)
     start = period_for(kind, now.astimezone(KST).date(), day)
     out: dict = {
         "workspace": workspace,
         "kind": kind,
+        "view": view,
         "periodStart": start.isoformat(),
         "dryRun": dry_run,
         "bots": list(bots),
@@ -508,6 +523,12 @@ def run(
     }
     testers = resolve_testers(conn, workspace, slack_users)
     out["users"] = [{"user": t.slack_user, "mapped": not t.code, "code": t.code} for t in testers]
+    if "vipbot" in bots and vip_client is None:
+        known = _vip_workspaces() if vip_workspaces is None else list(vip_workspaces)
+        # 토큰을 읽지 않는 연결 목록 — 「VIPBot 이 이 워크스페이스에 없다」 를 바로잡을 자리를 알린다.
+        out["vipWorkspaces"] = None if known is None else sorted(known)
+    if view == "exec_teams":
+        return _exec_teams_run(conn, root, out, testers, kind, start, vip_client, dry_run, active)
     chosen, candidates = collect_orgs(conn, root, kind, start, orgs, active=active)
     member_cache: dict = {}
     if not orgs:
@@ -582,6 +603,87 @@ def run(
     if counts:
         out["summaries"] = counts
     return out
+
+
+def _vip_workspaces() -> list[str] | None:
+    """VIPBot 이 연결된 워크스페이스 키. 메타데이터만 읽는다(토큰을 풀지 않는다). 못 읽으면 None."""
+    try:
+        from .console.bot_identity import runtime_workspaces
+
+        return list(runtime_workspaces("vipbot"))
+    except Exception as exc:  # noqa: BLE001
+        logger.info("시험 발송: VIPBot 연결 목록을 읽지 못함 err=%s", type(exc).__name__)
+        return None
+
+
+def _exec_teams_run(
+    conn, root, out: dict, testers, kind: str, start: date, client, dry_run: bool, active
+) -> dict:
+    """VIPBot 팀별 중요사항 시험 — 거르기·나누기는 `perspective_report.send_due` 와 같다."""
+    from . import bot_access
+    from . import exec_team_report as teams
+    from . import perspective_report as pr
+
+    sources = bot_access.source_channels(conn, bot=pr.BOT)
+    out["vipSources"] = source_counts(sources)
+    blocks, _used = teams.collect(conn, root, kind, start, sources, active=active)
+    out["teams"] = [
+        {
+            "code": c.code,
+            "name": c.name,
+            "channels": len(c.blocks),
+            "items": sum(len(b.get("items") or ()) for b in c.blocks),
+        }
+        for c in teams.group(blocks)
+    ]
+    out["orgs"] = []
+    org = OrgPreview(pr.view_code(teams.KEY), teams.TITLE)
+    rows = []
+    for tester in testers:
+        row = _exec_teams_one(conn, client, tester, org, out, kind, start, blocks, dry_run, sources)
+        rows.append(row)
+    out["results"] = rows
+    totals: dict[str, int] = {}
+    for r in rows:
+        totals[r["status"]] = totals.get(r["status"], 0) + 1
+    out["totals"] = totals
+    return out
+
+
+def _exec_teams_one(conn, client, tester, org, out, kind, start, blocks, dry_run, sources) -> dict:
+    from . import bot_access
+    from . import exec_team_report as teams
+    from . import perspective_report as pr
+
+    if tester.code:
+        return _row(tester.slack_user, org, "vipbot", "skipped", tester.code)
+    if client is None:
+        return _row(tester.slack_user, org, "vipbot", "skipped", "vip_no_client")
+    decision = bot_access.may_use_bot(
+        conn, bot=pr.BOT, workspace=out["workspace"], slack_user=tester.slack_user
+    )
+    if not decision.allowed:
+        return _row(tester.slack_user, org, "vipbot", "skipped", f"vip_no_grant:{decision.code}")
+    if not sources:
+        return _row(tester.slack_user, org, "vipbot", "skipped", "vip_no_source_registered")
+    visible = rep.current_blocks(conn, kind, pr.visible_blocks(blocks, sources))
+    if not visible:
+        return _row(tester.slack_user, org, "vipbot", "skipped", "vip_no_source")
+    head = test_head("팀별 중요사항(VIPBot)", "VIP 근거 채널 전 팀", kind, start)
+    parts = teams.render_parts(kind, start, visible, head=head)
+    if dry_run:
+        got = _row(tester.slack_user, org, "vipbot", "would_send", blocks=len(visible))
+        got["parts"] = len(parts)
+        return got
+    for sent, (text, _codes) in enumerate(parts):
+        code = _post(client, tester.slack_user, text)
+        if code:
+            got = _row(tester.slack_user, org, "vipbot", "failed", "slack_failed:" + code)
+            got["parts"], got["partsSent"] = len(parts), sent
+            return got
+    got = _row(tester.slack_user, org, "vipbot", "sent", blocks=len(visible))
+    got["parts"] = len(parts)
+    return got
 
 
 def _label(root, workspace: str, channel_id: str) -> str:
@@ -665,14 +767,21 @@ def vip_source_lines(report: dict) -> list[str]:
 
 def format_lines(result: dict) -> list[str]:
     """CLI 출력. 운영자가 좁힐 수 있게 후보 조직 목록과 줄마다 사유를 보인다."""
+    view = result.get("view", "org_head")
     lines = [
         f"시험 발송 {'미리보기(보내지 않음)' if result['dryRun'] else '실행'} · "
         f"ws={result['workspace']} · {result['kind']} 기간 {result['periodStart']} · "
-        f"digest={result['digestState']} · 봇={','.join(result['bots'])}",
+        f"digest={result['digestState']} · 봇={','.join(result['bots'])}"
+        + (" · 보고=팀별 중요사항(exec_teams)" if view == "exec_teams" else ""),
     ]
     for u in result["users"]:
         lines.append(f"  받는 사람 {u['user']}: " + ("매핑됨" if u["mapped"] else u["code"]))
-    if "candidates" in result:
+    if view == "exec_teams":
+        got = result.get("teams") or []
+        lines.append(f"  VIP 근거 채널에 그 기간 항목이 있는 팀 {len(got)}곳:")
+        for t in got:
+            lines.append(f"    {t['code']} {t['name']} 채널 {t['channels']} 항목 {t['items']}")
+    elif "candidates" in result:
         lines.append(
             f"  digest 있는 대상 조직 {len(result['candidates'])}곳 (앞 {len(result['orgs'])}곳만 "
             "보냄 — --org 로 좁히세요):"
@@ -685,12 +794,16 @@ def format_lines(result: dict) -> list[str]:
                 f"  조직 {p['code']} {p['name']} 채널 {p['channels']} 항목 {p['items']}"
                 + (f" — {p['reason']}" if p["reason"] else "")
             )
-    if not result["orgs"]:
+    if not result["orgs"] and view != "exec_teams":
         lines.append(
             "  보낼 조직 없음 — 그 기간 digest 가 있는 대상 조직이 없습니다(digest_missing)."
         )
     for r in result["results"]:
         extra = f" 블록 {r['blocks']}" if r.get("blocks") else ""
+        if r.get("parts"):
+            extra += f" · {r['parts']}통" + (
+                f"(보낸 {r['partsSent']}통)" if "partsSent" in r else ""
+            )
         code = f" ({r['code']})" if r["code"] else ""
         lines.append(f"  {r['user']} · {r['org']} · {r['bot']}: {r['status']}{code}{extra}")
     if "vipSources" in result:
@@ -724,6 +837,20 @@ def format_lines(result: dict) -> list[str]:
             lines.append(
                 "  → 콘솔의 VIPBot 근거 채널 등록(/api/bot-sources, bot=vipbot)에 위 (워크스페이스, 채널)을 "
                 "넣으면 실립니다."
+            )
+    if any(r["code"] == "vip_no_client" for r in result["results"]):
+        known = result.get("vipWorkspaces")
+        if known is None:
+            lines.append(
+                f"  → VIPBot 이 {result['workspace']} 에 연결돼 있지 않습니다"
+                "(VIPBot 연결 목록을 읽지 못함 — 콘솔 봇 연결 화면 확인)."
+            )
+        else:
+            lines.append(
+                f"  → VIPBot 이 {result['workspace']} 에 연결돼 있지 않습니다. VIPBot 연결 워크스페이스: "
+                + (", ".join(known) if known else "없음")
+                + " — --test-workspace 를 그중 하나로, --test-to 를 그 워크스페이스의 Slack ID 로 "
+                "다시 시험하세요."
             )
     lines.append(f"  합계 {result['totals']}")
     if "summaryCalls" in result:
@@ -766,6 +893,7 @@ def clients_for(workspace: str, bots) -> tuple[object | None, object | None]:
 __all__ = [
     "BOTS",
     "REASONS",
+    "VIEWS",
     "Tester",
     "block_sources",
     "clients_for",

@@ -68,6 +68,8 @@ class TestSendBody(BaseModel):
     orgs: list[str] | None = Field(default=None, max_length=10)
     maxOrgs: int = Field(default=3, ge=1, le=10)
     bots: list[Literal["tybot", "vipbot"]] = Field(default=["tybot", "vipbot"], min_length=1)
+    #: VIPBot 보고 종류. exec_teams = 팀별 중요사항(VIP 근거 채널 전 팀, VIPBot 만, `orgs` 없이).
+    view: Literal["org_head", "exec_teams"] = "org_head"
     #: preview = 수량·사유만(보내지 않음, LLM 호출 수 추정), send = 실제 DM.
     mode: Literal["preview", "send"]
     reason: str = Field(min_length=1, max_length=500)
@@ -311,8 +313,12 @@ def build_router(
         problem = ts.validate(body.workspace, body.slackUsers)
         if problem:
             raise HTTPException(status_code=422, detail=problem)
+        if body.view == "exec_teams" and body.orgs:
+            raise HTTPException(
+                status_code=422, detail="팀별 중요사항은 VIP 근거 채널의 전 팀을 보냅니다(orgs 없이)."
+            )
         dry_run = body.mode == "preview"
-        bots = tuple(dict.fromkeys(body.bots))
+        bots = ("vipbot",) if body.view == "exec_teams" else tuple(dict.fromkeys(body.bots))
         tybot, vip = ts.clients_for(body.workspace, bots)
         archive = os.getenv("ARCHIVE_DIR", "").strip()
         with open_db() as conn:
@@ -330,6 +336,7 @@ def build_router(
                 tybot_client=tybot,
                 vip_client=vip,
                 dry_run=dry_run,
+                view=body.view,
             )
             if dry_run:
                 conn.rollback()
@@ -343,6 +350,7 @@ def build_router(
                 outcome="succeeded",
                 metadata={
                     "mode": body.mode,
+                    "view": body.view,
                     "workspace": body.workspace,
                     "slackUsers": list(body.slackUsers),
                     "orgs": [o["code"] for o in result["orgs"]],

@@ -27,6 +27,10 @@ perspective_policy(켜짐·종류) ─▶ 관점별 조직(코드 상수) ─▶
 조직(하위 포함) 범위 조직별 요약을 보낸다. 조직장 보고(TYBot, 채널별)와 **둘 다** 받는다 —
 12-10 「본부장은 한 통」은 폐기했다. 본부장 관점(`hq_head`)이 같은 종류로 켜져 있으면 그 본부는
 본부장 관점이 맡고 조직장 관점은 건너뛴다(같은 사람에게 VIPBot 두 통 방지).
+
+2026-12-23 사용자 결정 — **팀별 중요사항(`exec_teams`)**: 콘솔에서 지정한 경영진 전원에게, VIPBot
+근거 채널로 등록된 모든 팀을 팀별 4칸(성과·현안·문제점·위험요인)으로 묶어 보낸다. LLM 없이 조립만
+한다(머리 요약 없음). 길면 팀 경계에서 여러 통으로 나눈다 — `exec_team_report`.
 """
 
 from __future__ import annotations
@@ -60,6 +64,8 @@ class Perspective:
     designated: bool = True
     #: 묶는 조직을 상수가 아니라 조직장 보고 대상(`org_report.targets`)에서 읽나(org_head).
     dynamic: bool = False
+    #: VIP 근거 채널의 모든 팀을 팀별 칸으로 묶나(exec_teams — `exec_team_report`). 머리 요약 없음.
+    teams: bool = False
 
 
 #: 2026-12-10 오너 결정. 조직 코드는 `org_unit.code`(태영건설). 이름이 아니라 코드로 묶는다 —
@@ -96,6 +102,14 @@ PERSPECTIVES: dict[str, Perspective] = {
         per_org=True,
         designated=False,
         dynamic=True,
+    ),
+    # 2026-12-23 사용자 결정: 지정한 경영진 전원에게 VIP 근거 채널의 전 팀을 팀별 4칸으로.
+    "exec_teams": Perspective(
+        "exec_teams",
+        "팀별 중요사항",
+        orgs=(),
+        sections=("achievements", "issues", "problems", "risks"),
+        teams=True,
     ),
 }
 
@@ -304,6 +318,9 @@ def plan(
     for perspective, unit_list in planned:
         for unit in unit_list:
             stats.orgs += 1
+            if perspective.teams:
+                _plan_teams(conn, root, unit, kind, start, active, stats)
+                continue
             if not any(org in names for org in unit.orgs):
                 stats.skipped["org_inactive"] = stats.skipped.get("org_inactive", 0) + 1
                 continue  # 묶을 조직이 모두 비활성·없음(예: 아직 없는 본부 코드)
@@ -341,6 +358,23 @@ def plan(
             if summarizer is not None:
                 summarizer(unit, rev, rid, start, blocks, set(names.values()))
     return stats
+
+
+def _plan_teams(conn, root, unit: Unit, kind: str, start: date, active, stats) -> None:
+    """팀별 중요사항 — VIP 근거 채널 전 팀의 블록을 한 보고로. 머리 요약(LLM)은 만들지 않는다."""
+    from . import bot_access
+    from . import exec_team_report as teams
+
+    if not unit.recipients:
+        stats.no_recipient += 1
+        return
+    sources = bot_access.source_channels(conn, bot=BOT)
+    blocks, used = teams.collect(conn, root, kind, start, sources, active=active)
+    if not blocks:
+        stats.empty_orgs += 1
+        return
+    _store(conn, unit, kind, start, blocks, used, stats)
+    conn.commit()
 
 
 def _store(
@@ -495,7 +529,9 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
             blocks = visible_blocks(stored, sources)
             blocks = rep.current_blocks(conn, row["kind"], blocks)
             shown = len(blocks)
-            if not blocks:
+            if (parse_view(row["org_code"]) or ("", ""))[0] == "exec_teams":
+                status, code = _send_teams(conn, client, row, blocks)
+            elif not blocks:
                 status = "empty"
             else:
                 text = render(
@@ -532,6 +568,49 @@ def send_due(conn, clients: dict, *, limit: int = 50, now: datetime | None = Non
         else:
             stats.failed += 1
     return stats
+
+
+_SENT_UNITS = "SELECT sent_units FROM org_report_delivery WHERE id = %s"
+#: 여러 통을 보내는 동안 다른 회차가 같은 행을 집지 않게 미룬다. 끝나면 `_MARK` 가 덮는다.
+_LEASE = """UPDATE org_report_delivery
+   SET next_attempt_at = now() + interval '15 minutes', updated_at = now()
+ WHERE id = %s"""
+_ADD_SENT = """UPDATE org_report_delivery
+   SET sent_units = sent_units || %s::text[], updated_at = now()
+ WHERE id = %s"""
+
+
+def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
+    """팀별 중요사항 — 팀 경계로 나눈 여러 통. (상태, 오류 코드).
+
+    통 하나를 보낼 때마다 그 통의 팀 코드를 `sent_units` 에 적고 커밋한다. 중간에 실패하면 다음
+    시도는 적힌 팀을 빼고 「이어서」 보낸다 — 같은 회차에 같은 팀이 두 번 가지 않는다. 그 사이
+    권한·근거 채널이 바뀌어 남은 팀이 없으면 이미 간 것으로 끝(`sent`), 처음부터 없으면 `empty`.
+    """
+    from . import exec_team_report as teams
+
+    with conn.cursor() as cur:
+        cur.execute(_SENT_UNITS, (row["id"],))
+        got = cur.fetchone() or {}
+    done = [str(u) for u in got.get("sent_units") or ()]
+    parts = teams.render_parts(row["kind"], row["period_start"], blocks, skip=done)
+    if not parts:
+        return ("sent" if done else "empty"), ""
+    with conn.cursor() as cur:
+        cur.execute(_LEASE, (row["id"],))
+    conn.commit()
+    try:
+        opened = client.conversations_open(users=row["slack_user"])
+        dm = (opened.get("channel") or {}).get("id")
+        for text, codes in parts:
+            client.chat_postMessage(channel=dm, text=text, unfurl_links=False, unfurl_media=False)
+            with conn.cursor() as cur:
+                cur.execute(_ADD_SENT, (codes, row["id"]))
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        code = rep._code(exc)
+        return ("failed" if code in PERMANENT else "queued"), code
+    return "sent", ""
 
 
 def vip_clients() -> dict:

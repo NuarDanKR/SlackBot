@@ -46,6 +46,9 @@ class Db:
     deliveries: list = field(default_factory=list)
     grants: set = field(default_factory=set)  # vipbot 권한 있는 사번
     sources: set = field(default_factory=set)  # vipbot 근거 채널 (ws, ch)
+    #: 조직·채널 — 시험마다 바꿀 수 있다(기본은 위 상수).
+    orgs: dict = field(default_factory=lambda: dict(ORGS))
+    channels: dict = field(default_factory=lambda: dict(CHANNELS))
     log: list = field(default_factory=list)
     _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
 
@@ -120,13 +123,13 @@ class _Cur:
         ):
             self.rows = [{"perspective": k, **v} for k, v in db.view_policy.items()]
         elif flat.startswith("SELECT DISTINCT workspace, channel_id FROM archive_channel_mode"):
-            self.rows = [{"workspace": w, "channel_id": c} for w, c in CHANNELS]
+            self.rows = [{"workspace": w, "channel_id": c} for w, c in db.channels]
         elif "FROM org_unit o JOIN employee e" in flat and "WHERE o.code = %s" in flat:
             position, org, _company, wss = params
             self.rows = [  # ORDER BY e.emp_no, i.workspace
                 {"emp_no": emp, "workspace": ws, "slack_user": su}
                 for emp, e in sorted(db.employees.items())
-                if e["org"] == org and e["position"] == position and org in ORGS
+                if e["org"] == org and e["position"] == position and org in db.orgs
                 for (ie, ws, su) in sorted(db.identities)
                 if ie == emp and ws in wss
             ]
@@ -135,7 +138,7 @@ class _Cur:
             self.rows = [  # ORDER BY o.code, e.emp_no, i.workspace
                 {"code": code, "name": o["name"], "kind": o["kind"], "emp_no": emp,
                  "workspace": ws, "slack_user": su}
-                for code, o in sorted(ORGS.items())
+                for code, o in sorted(db.orgs.items())
                 if o["kind"] in kinds
                 for emp, e in sorted(db.employees.items())
                 if e["org"] == code and e["position"] == position
@@ -151,14 +154,14 @@ class _Cur:
                 if ie == emp and ws in wss
             ]
         elif flat.startswith("SELECT code, name FROM org_unit WHERE code = ANY"):
-            self.rows = [{"code": c, "name": ORGS[c]["name"]} for c in params[0] if c in ORGS]
+            self.rows = [{"code": c, "name": db.orgs[c]["name"]} for c in params[0] if c in db.orgs]
         elif flat.startswith("WITH RECURSIVE tree"):
             root = params[0]
-            out, stack = set(), [root] if root in ORGS else []
+            out, stack = set(), [root] if root in db.orgs else []
             while stack:
                 code = stack.pop()
                 out.add(code)
-                stack.extend(c for c, o in ORGS.items() if o["parent"] == code and c not in out)
+                stack.extend(c for c, o in db.orgs.items() if o["parent"] == code and c not in out)
             self.rows = [{"code": c} for c in sorted(out)]
         elif "SELECT id, workspace, channel_id, sections FROM channel_" in flat:
             table = "channel_day_digest" if "channel_day_digest" in flat else "channel_week_digest"
@@ -256,7 +259,7 @@ class _Cur:
                         "period_start": r["period_start"],
                         "blocks": r["blocks"],
                         "report_revision": r["report_revision"],
-                        "org_name": (ORGS.get(r["org_code"]) or {}).get("name"),
+                        "org_name": (db.orgs.get(r["org_code"]) or {}).get("name"),
                     }
                 )
             self.rows = rows
@@ -278,12 +281,34 @@ class _Cur:
                 if r["kind"] == "nightly" and r["started_at"] >= params[0]
             ]
         # --- 단계 현황(report_funnel) -------------------------------------------
+        elif flat.startswith("SELECT code, name, kind, parent_code FROM org_unit"):
+            self.rows = [
+                {"code": c, "name": o["name"], "kind": o["kind"], "parent_code": o["parent"] or None}
+                for c, o in db.orgs.items()
+                if o.get("active", True) and o.get("company", TY) == TY
+            ]
+        elif flat.startswith("SELECT sent_units FROM org_report_delivery"):
+            self.rows = [
+                {"sent_units": list(d.get("sent_units") or [])}
+                for d in db.deliveries
+                if d["id"] == params[0]
+            ]
+        elif flat.startswith("UPDATE org_report_delivery SET next_attempt_at = now() +"):
+            for d in db.deliveries:
+                if d["id"] == params[0]:
+                    d["next_attempt_at"] = db.now + timedelta(minutes=15)
+                    self.rowcount = 1
+        elif flat.startswith("UPDATE org_report_delivery SET sent_units = sent_units ||"):
+            for d in db.deliveries:
+                if d["id"] == params[1]:
+                    d["sent_units"] = list(d.get("sent_units") or []) + list(params[0])
+                    self.rowcount = 1
         elif flat.startswith("SELECT code, parent_code FROM org_unit"):
-            self.rows = [{"code": c, "parent_code": o["parent"]} for c, o in ORGS.items()]
+            self.rows = [{"code": c, "parent_code": o["parent"]} for c, o in db.orgs.items()]
         elif flat.startswith("SELECT o.code, count(e.emp_no) AS managers"):
             position, kinds, _company = params
             self.rows = []
-            for code, o in ORGS.items():
+            for code, o in db.orgs.items():
                 if o["kind"] not in kinds:
                     continue
                 emps = [e for e, v in db.employees.items()
@@ -348,8 +373,8 @@ class Slack:
 
 def install(monkeypatch, db: Db) -> None:
     """채널 이름·VIPBot 권한 판정을 대역 DB 에 묶는다."""
-    monkeypatch.setattr(rep, "channel_name", lambda root, ws, ch: CHANNELS.get((ws, ch), ""))
-    monkeypatch.setattr(batch, "active_channels", lambda conn: sorted(CHANNELS))
+    monkeypatch.setattr(rep, "channel_name", lambda root, ws, ch: db.channels.get((ws, ch), ""))
+    monkeypatch.setattr(batch, "active_channels", lambda conn: sorted(db.channels))
 
     def decide(conn, *, bot, emp_no):
         ok = emp_no in db.grants
