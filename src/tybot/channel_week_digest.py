@@ -30,6 +30,9 @@ from . import channel_digest_build as build
 
 #: 한 주 입력 상한(문자). 하루(60,000)보다 크지만 무한하지 않다 — 넘으면 자른다고 적고 자른다.
 WEEK_INPUT_MAX_CHARS = 120_000
+#: 한 주 출력 상한(토큰). 일일 상한(2,000)을 같이 쓰던 때 주간은 거의 다 잘렸다
+#: (12-22·23 nightly `week_digest_shape` 22/34). 한 주는 항목이 더 많다.
+WEEK_MAX_OUTPUT_TOKENS = 8_000
 
 WEEK_PROMPT = (
     build.SYSTEM_PROMPT.replace(
@@ -163,6 +166,9 @@ def generate(week: cd.DayInput, router, *, model: str) -> build.Outcome:
         system=WEEK_PROMPT,
         span="한 주",
         max_chars=WEEK_INPUT_MAX_CHARS,
+        max_tokens=WEEK_MAX_OUTPUT_TOKENS,
+        # 머리 날짜는 그 주 월~일 — 「12월 14일~20일 주간」 의 끝날은 줄에 없을 수 있다.
+        dates=tuple(week.day + timedelta(days=i) for i in range(7)),
     )
 
 
@@ -222,7 +228,7 @@ def run_weekly(
             estimate = digest_jobs.estimate_call_usd(
                 model,
                 len(cd.render_input(week, max_chars=WEEK_INPUT_MAX_CHARS).text),
-                output_tokens=build.MAX_OUTPUT_TOKENS,
+                output_tokens=WEEK_MAX_OUTPUT_TOKENS,
             )
             if not budget.allows(estimate):
                 stats.deferred_budget += len(todo) - index
@@ -234,7 +240,7 @@ def run_weekly(
         if budget is not None and (outcome.cost_usd or outcome.input_tokens):
             budget.spend(week.workspace, outcome.cost_usd)
         if outcome.draft is None:
-            stats.rejected[f"week_{outcome.code or 'unknown'}"] += 1
+            stats.reject(f"week_{outcome.code or 'unknown'}", week, outcome.detail)
             connection.commit()  # 거절돼도 비용은 들었다 — 예산 원장은 남긴다
             continue
         for code in outcome.draft.dropped_items:
@@ -248,6 +254,7 @@ def run_weekly(
 
 __all__ = [
     "WEEK_INPUT_MAX_CHARS",
+    "WEEK_MAX_OUTPUT_TOKENS",
     "WEEK_PROMPT",
     "current_revisions",
     "generate",

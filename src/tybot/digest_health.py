@@ -110,11 +110,15 @@ def run_totals(rows) -> dict:
     in_tok = out_tok = 0
     cost = 0.0
     states: dict[str, int] = {}
+    by_code: dict[str, int] = {}
     for r in rows:
         made += int(_get(r, "made", 2) or 0)
         unchanged += int(_get(r, "unchanged", 3) or 0)
         rej = _get(r, "rejected", 4) or {}
-        rejected += sum(int(v or 0) for v in rej.values()) if isinstance(rej, dict) else 0
+        if isinstance(rej, dict):
+            rejected += sum(int(v or 0) for v in rej.values())
+            for code, n in rej.items():
+                by_code[str(code)] = by_code.get(str(code), 0) + int(n or 0)
         deferred += int(_get(r, "deferred_budget", 5) or 0)
         over_cap += int(_get(r, "skipped_over_cap", 6) or 0)
         in_tok += int(_get(r, "input_tokens", 7) or 0)
@@ -129,6 +133,10 @@ def run_totals(rows) -> dict:
         "made": made,
         "unchanged": unchanged,
         "rejected": rejected,
+        # 거절 사유별 수와 거절률(2026-12-23). 거절은 실행 실패가 아니라 정상 회차 안의 일이라
+        # 종료 코드로는 안 보인다 — 여기서 보인다. 분모는 모델을 부른 수(만듦 + 거절).
+        "rejectedByCode": dict(sorted(by_code.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "rejectRate": round(rejected / (made + rejected), 4) if made + rejected else None,
         "deferredBudget": deferred,
         "skippedOverCap": over_cap,
         "inputTokens": in_tok,

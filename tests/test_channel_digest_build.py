@@ -47,12 +47,18 @@ def test_a_good_output_is_kept():
         (_out("가" * 2001), build.REJECT_TOO_LONG),
         (_out("경영목표", [f"말{i}" for i in range(41)]), build.REJECT_TOO_MANY_TERMS),
         (_out("영업이익 400억 목표"), build.REJECT_NUMBER),  # 원문에 없는 숫자
-        (_out("경영목표", ["2027년"]), build.REJECT_NUMBER),
     ],
 )
 def test_bad_outputs_are_dropped_not_trimmed(raw, code):
     draft, got = build.check_output(raw, SOURCE)
     assert draft is None and got == code
+
+
+def test_a_term_with_a_number_not_in_the_source_is_dropped_alone():
+    """2026-12-23: 검색어 하나의 숫자가 그날 digest 전체를 버리지 않는다 — 그 낱말만 버린다."""
+    draft, code = build.check_output(_out("경영목표", ["2027년", "KPI"]), SOURCE)
+    assert code == "" and draft.terms == ("KPI",)
+    assert draft.dropped_items == (build.DROP_TERM_NUMBER,)
 
 
 def test_personal_identifiers_never_reach_the_index():
