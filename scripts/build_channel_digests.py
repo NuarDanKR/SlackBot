@@ -23,7 +23,15 @@
 주간(B-107): --weekly 면 끝난 가장 최근 주(월~일)의 채널×주 digest 도 만든다. 입력은 그 주의
 원문이다(일일 digest 아님). 지문이 같으면 다시 만들지 않으므로 매일 밤 돌려도 주에 한 번 부른다.
 
-종료 코드: 0 정상 · 2 입력/설정 오류 · 3 일부 날짜 거절(출력 검사 탈락) · 4 다른 실행 중
+재시도(2026-12-23): 기본 범위(--since 없음)면 범위 앞 `RETRY_DAYS`(7)일 중 **현재 digest 가
+없는 날**(거절됐거나 못 만든 날)도 범위 뒤에 붙여 다시 부른다. 예산·--max-calls 안에서만.
+
+거절 진단(2026-12-23): 실행 끝에 거절률과 「코드:위치:숫자 모양」 상위 묶음을 한 줄로 찍는다.
+--explain-rejects 면 거절 건마다 채널 ID·날짜·코드·위치·stop_reason·숫자 모양을 찍는다 —
+본문과 숫자 값은 찍지 않는다(모양은 `9,999억` 처럼 숫자를 9 로 가린다).
+
+종료 코드: 0 정상(일부 거절 포함 — 거절률은 출력·`digest_run`·콘솔 진단에 보인다) ·
+2 입력/설정 오류 · 3 **전부 거절**(만든 것 0 · 거절 3건 이상 — 체계적 고장) · 4 다른 실행 중
 """
 
 from __future__ import annotations
@@ -41,6 +49,19 @@ from tybot import channel_digest_batch as batch
 from tybot.envfile import load_env_file
 
 EXIT_OK, EXIT_INPUT, EXIT_REJECTED, EXIT_BUSY = 0, 2, 3, 4
+#: 「전부 거절」 을 실패로 볼 최소 거절 수. 한두 날 거절은 평소 일이다.
+ALL_REJECTED_MIN = 3
+
+
+def exit_code(stats) -> int:
+    """일부 거절은 정상 회차다(거절률로 보인다). 만든 것 없이 다 떨어졌을 때만 실패로 낸다 —
+    모델·프롬프트·검사가 체계적으로 어긋났다는 뜻이라 systemd 실패로 보여야 한다."""
+    if stats is None:
+        return EXIT_OK
+    rejected = sum(stats.rejected.values())
+    if stats.made == 0 and rejected >= ALL_REJECTED_MIN:
+        return EXIT_REJECTED
+    return EXIT_OK
 
 
 def _date(value: str) -> date:
@@ -66,6 +87,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kind", choices=("nightly", "manual"), default="nightly", help="원장 종류")
     ap.add_argument("--actor", default="timer", help="원장에 남길 실행자")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument(
+        "--explain-rejects",
+        action="store_true",
+        help="거절 건마다 코드·위치·숫자 모양을 찍는다(본문·값 없음, --apply 와 함께)",
+    )
+    ap.add_argument(
+        "--no-retry", action="store_true", help="범위 앞 「digest 없는 날」 재시도를 끈다"
+    )
     args = ap.parse_args(argv)
 
     load_env_file()
@@ -74,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
         print("ARCHIVE_DIR 이 없거나 디렉터리가 아닙니다.", file=sys.stderr)
         return EXIT_INPUT
     since, until = batch.nightly_window(batch.today_kst())
+    retry_from = (
+        None if (args.since or args.no_retry) else batch.retry_since(batch.today_kst())
+    )
     since = args.since or since
     until = args.until or until
     if since > until:
@@ -99,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.channel:
             wanted = set(args.channel)
             channels = [c for c in channels if c[1] in wanted]
-        the_plan = batch.plan(conn, archive, channels, since=since, until=until)
+        the_plan = batch.plan(
+            conn, archive, channels, since=since, until=until, retry_since=retry_from
+        )
         report = {"since": since.isoformat(), "until": until.isoformat(), **the_plan.to_json()}
         stats = None
         if args.apply and not digest_jobs.try_lock(conn):
@@ -164,7 +198,13 @@ def main(argv: list[str] | None = None) -> int:
                         conn, run_id, stats or batch.RunStats(), state=outcome_state,
                         error_code=error,
                     )
-                report["run"] = stats.to_json()
+                report["run"] = {
+                    **stats.to_json(),
+                    "reject_rate": stats.reject_rate,
+                    "reject_summary": stats.reject_summary(),
+                }
+                if args.explain_rejects:
+                    report["reject_details"] = stats.reject_details
                 report["run_id"] = run_id
                 report["budget"] = {"cap_usd": budget.limit, "spent_usd": round(budget.used, 4)}
             finally:
@@ -183,7 +223,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             f"  그중 첨부 있는 날 {report['attachment_days']} · "
-            f"첨부 본문 추정 토큰 {report['est_attachment_tokens']:,}"
+            f"첨부 본문 추정 토큰 {report['est_attachment_tokens']:,} · "
+            f"digest 없는 앞날 재시도 {report['retry_days']}"
         )
         if stats is None:
             print("  (dry-run — 만들려면 --apply)" if not args.apply else "  만들 것이 없습니다")
@@ -195,7 +236,21 @@ def main(argv: list[str] | None = None) -> int:
                 f"상한으로 미룸 {run['skipped_over_cap']} · 예산 이월 {run['deferred_budget']} · "
                 f"비용 ${run['cost_usd']}"
             )
-    return EXIT_REJECTED if stats is not None and stats.rejected else EXIT_OK
+            if stats.rejected:
+                rate = stats.reject_rate
+                print(
+                    f"  거절률 {rate:.0%} ({sum(stats.rejected.values())}/{stats.calls}) · "
+                    f"세부 {stats.reject_summary()}"
+                )
+            if run["dropped_items"]:
+                print(f"  버린 항목·문장 {run['dropped_items']}")
+    if args.explain_rejects and stats is not None and not args.json:
+        for d in stats.reject_details:
+            print("  거절 " + json.dumps(d, ensure_ascii=False, sort_keys=True))
+    code = exit_code(stats)
+    if code == EXIT_REJECTED:
+        print("모델 호출이 전부 거절됐습니다(만든 것 0).", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

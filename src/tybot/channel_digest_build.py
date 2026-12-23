@@ -11,14 +11,20 @@ LLM 은 하루치 입력을 받아 세 가지를 돌려준다.
 
 1. 모양: JSON 객체, `body` 문자열, `terms` 문자열 배열, `sections` 객체
 2. 길이: body 2,000자·terms 40개 상한. **넘으면 버린다** — 자르면 끊긴 문장이 색인에 남는다
-3. 숫자·날짜: body·terms 는 입력 전체에 있는 것만. 섹션 항목은 **그 항목이 가리키는 줄에
-   있는 것만** — 다른 줄의 숫자를 끌어다 쓰면 좌표는 맞는데 사실이 틀린 항목이 된다
+3. 숫자·날짜: body·terms 는 입력 전체(+ 채널명·그날 날짜)에 있는 것만. 섹션 항목은 **그
+   항목이 가리키는 줄에 있는 것만** — 다른 줄의 숫자를 끌어다 쓰면 좌표는 맞는데 사실이 틀린
+   항목이 된다. 대조는 표기가 아니라 값으로 한다(`digest_numbers`, 2026-12-23)
 4. 좌표: 섹션 항목은 가리키는 줄이 하나 이상 있어야 한다. 줄 번호는 저장 때 **원문 좌표**
    (`EvidenceRef`·`AttachmentRef`)로 바뀐다. 좌표를 잃은 항목은 버린다(조건 1)
 5. 개인정보: `sensitive_mask` 로 가린 뒤 `pii_screen` 이 마지막 관문(원칙 5)
 
-항목 하나가 검사에 걸리면 **그 항목만** 버린다(`dropped_items`). 색인(body)이 걸리면 그날 전체를
-버린다 — 색인이 틀리면 엉뚱한 날을 연다.
+항목 하나가 검사에 걸리면 **그 항목만** 버린다(`dropped_items`). 색인(body)의 숫자 검사는
+**문장 단위**로, terms 는 낱말 단위로 버린다(2026-12-23) — 원문에 없는 숫자는 남지 않고, 남은
+문장은 끊기지 않은 온전한 문장이다. 문장이 하나도 남지 않으면 그날 전체를 버린다.
+모양·길이·개인정보가 걸리면 여전히 그날 전체를 버린다 — 색인이 틀리면 엉뚱한 날을 연다.
+
+거절에는 `Outcome.detail` 이 붙는다 — 어디서(body·terms·형식) 무엇 때문에(잘림·JSON 깨짐·숫자
+모양 `9,999억`) 떨어졌는지. **본문·숫자 값은 담지 않는다**(진단 `--explain-rejects`).
 
 저장은 덮어쓰지 않는다. 같은 (채널, 날짜)에 지문이 다른 새 행을 넣고, 이전 행은 `stale_at` 을
 찍는다.
@@ -30,6 +36,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from . import digest_numbers
 from .channel_digest import (
     DayInput,
     digest_id,
@@ -41,7 +48,10 @@ from .channel_digest import (
 BODY_MAX_CHARS = 2_000
 TERMS_MAX = 40
 TERM_MAX_CHARS = 30
-MAX_OUTPUT_TOKENS = 2_000
+#: 출력 상한(토큰). 2,000 이던 때 첨부 본문이 든 날은 JSON 이 끝나기 전에 잘려 `digest_shape` 로
+#: 떨어졌다(2026-12-22·23 nightly 평균 출력 1,526 토큰/호출). 한국어 body 1,500자 + 섹션 항목
+#: 수십 개가 들어갈 자리. 청구는 실제로 낸 토큰만이라 짧은 날의 비용은 그대로다.
+MAX_OUTPUT_TOKENS = 6_000
 
 #: 섹션 이름(저장 키 → 화면 이름). 순서가 보고서 순서다.
 SECTIONS: dict[str, str] = {
@@ -58,6 +68,9 @@ ITEM_MAX_CHARS = 300
 
 #: 출력 검사 실패 사유(고정 코드). 본문을 담지 않는다.
 REJECT_SHAPE = "digest_shape"
+#: 출력 상한에서 잘려 JSON 이 끝나지 않았다(`stop_reason=max_tokens`). 형식 탈락과 가른다 —
+#: 처방이 다르다(상한·입력 분량 vs 프롬프트).
+REJECT_TRUNCATED = "digest_truncated"
 REJECT_EMPTY = "digest_empty"
 REJECT_TOO_LONG = "digest_too_long"
 REJECT_TOO_MANY_TERMS = "digest_too_many_terms"
@@ -71,6 +84,9 @@ DROP_PII = "item_pii"
 DROP_SHAPE = "item_shape"
 #: 파일 크기·형식·확장자·MIME 같은 **파일 메타데이터** 항목(2026-12-17). 문서 내용이 아니다.
 DROP_FILE_META = "item_file_metadata"
+#: 색인 문장·검색어 하나를 버린 사유(2026-12-23). 그날 digest 는 남는다.
+DROP_BODY_NUMBER = "body_sentence_number_not_in_source"
+DROP_TERM_NUMBER = "term_number_not_in_source"
 
 #: 파일 메타데이터 항목의 모양. 「서버 용량 2TB 증설」 같은 업무 수치는 걸리지 않게 좁게 잡는다 —
 #: KB 크기, 「파일 크기·용량·형식·확장자」, MIME, 첨부 표시 꼬리 `(hwpx, 103KB)`.
@@ -92,17 +108,18 @@ SYSTEM_PROMPT = """너는 사내 Slack 아카이브의 **기록 정리기**다. 
               "issues": [], "problems": [], "risks": [], "schedule": [], "figures": []}}
 
 규칙:
-1. body: 그날 다룬 주제·결정·문서 이름을 사람이 묻는 말로 적는다. 2~6문장, 1,500자 이내.
+1. body: 그날 다룬 주제·결정·문서 이름을 사람이 묻는 말로 적는다. 2~5문장, 800자 이내.
    **색인**이다 — 무엇이 있었는지를 적고 평가하지 않는다.
 2. terms: 같은 뜻의 다른 말과 상위 개념. 질문자가 쓸 법한 낱말. 최대 30개.
    예) 경영목표 → 재무목표·KPI·사업계획, 자금수지 → 자금계획·현금흐름·시재
 3. sections: 중요사항(important)·성과(achievements)·현안(issues)·문제점(problems)·
    위험요인(risks)·일정(schedule)·금액수치(figures). 해당 없으면 빈 배열. 섹션당 8개 이하,
-   항목 하나는 한 문장(300자 이내).
+   항목 하나는 짧은 한 문장(150자 안팎, 300자를 넘지 않는다). 출력이 길면 잘려서 버려진다.
 4. 항목마다 lines 에 **그 문장의 근거가 된 줄 번호**를 적는다. 근거 줄이 없는 문장은 쓰지 않는다.
 5. 숫자·날짜·금액은 **그 항목이 가리키는 줄에 적힌 것만** 그대로 쓴다. 새로 계산·합산·반올림하지
    않는다. 표에 합계 행이 있으면 합계를 쓰고, 소계를 쓸 때는 무엇의 소계인지 밝힌다.
-   단위와 기준 시점을 함께 적는다.
+   단위와 기준 시점을 함께 적는다. 원문에 단위가 따로 적힌 표(「단위: 억원」)는 그 단위를 붙여
+   쓴다. 원문에 없는 숫자(계산·환산·추정한 값)는 body·terms 에도 쓰지 않는다.
 6. 사람이 한 말과 문서에 적힌 것을 구분한다(「~라고 언급」 / 「문서: ~」).
 7. 인사·확인 응답(「네」「확인했습니다」)은 버린다.
 8. `⚠️ 스캔본 OCR` 표시가 붙은 첨부의 금액·조문은 인용하지 않는다 — 어떤 문서가 올라왔는지까지만.
@@ -117,13 +134,27 @@ SYSTEM_PROMPT = """너는 사내 Slack 아카이브의 **기록 정리기**다. 
 
 _NUMBER_RE = re.compile(
     # summary_review.NUMBER_RE 와 같은 규칙. 두 곳이 갈리면 한쪽만 통과하는 숫자가 생긴다.
+    # digest 검사는 이 글자 그대로가 아니라 `digest_numbers` 의 (수, 단위) 열쇠로 비교한다 —
+    # 숫자를 **찾는** 앞부분은 같고, 같은 값을 다른 표기로 쓴 것을 같다고 본다.
     r"(?<![가-힣A-Za-z])\d[\d,.]*(?:백만원|억원|천원|만원|개월|%|억|만|원|일|년)?"
 )
 _REF_RE = re.compile(r"^([LA])(\d{1,5})$")
 
 
 def _numbers(text: str) -> set[str]:
+    """숫자 표기 그대로(검토 화면용 옛 규칙과 같은 모양). 검사는 `digest_numbers` 를 쓴다."""
     return {m.group(0) for m in _NUMBER_RE.finditer(text or "")}
+
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?。])\s+|\n+")
+
+
+def _header_text(day_input: DayInput | None, dates=()) -> str:
+    """모델이 입력과 함께 받은 머리(채널명·날짜). 이 값은 지어낸 숫자가 아니다."""
+    if day_input is None:
+        return ""
+    days = tuple(dates) or (day_input.day,)
+    return " ".join([day_input.channel or "", *(d.isoformat() for d in days)])
 
 
 @dataclass(frozen=True)
@@ -144,10 +175,14 @@ class Draft:
 
 @dataclass(frozen=True)
 class Outcome:
-    """한 (채널, 날짜)의 결과. 실패면 `code` 만 있다(본문 없음)."""
+    """한 (채널, 날짜)의 결과. 실패면 `code` 와 `detail` 만 있다(본문 없음).
+
+    `detail` 은 진단용 — 어디서(`where`)·왜(`stop_reason`·숫자 모양). 값·문장은 담지 않는다.
+    """
 
     draft: Draft | None = None
     code: str = ""
+    detail: dict = field(default_factory=dict)
     model: str = ""
     provider: str = ""
     cost_usd: float = 0.0
@@ -218,14 +253,14 @@ def _check_sections(value, day_input: DayInput | None) -> tuple[dict, list[str]]
             if not refs:
                 dropped.append(DROP_NO_REF)
                 continue
-            allowed: set[str] = set()
+            allowed: set[tuple[str, str]] = set()
             for ref in refs:
-                allowed |= _numbers(known[ref])
+                allowed |= digest_numbers.source_keys(known[ref])
             if _FILE_META_RE.search(text):
                 # 「규정안.hwpx 파일 크기 103KB」 — 문서가 아니라 파일 이야기다.
                 dropped.append(DROP_FILE_META)
                 continue
-            if _numbers(text) - allowed:
+            if digest_numbers.unsupported(text, allowed):
                 dropped.append(DROP_NUMBER)
                 continue
             text = mask_sensitive(text).text
@@ -241,23 +276,34 @@ def _check_sections(value, day_input: DayInput | None) -> tuple[dict, list[str]]
 
 
 def check_output(
-    raw: str, source_text: str, day_input: DayInput | None = None
+    raw: str,
+    source_text: str,
+    day_input: DayInput | None = None,
+    *,
+    dates=(),
+    detail: dict | None = None,
 ) -> tuple[Draft | None, str]:
     """LLM 출력 → 저장 가능한 초안, 또는 거절 코드.
 
     `day_input` 이 없으면(B-93 색인만) 섹션은 비운다 — 항목이 가리키는 줄을 확인할 수 없다.
+    `dates` 는 모델이 머리로 받은 날짜(주간은 그 주 7일). `detail` 을 주면 거절 사유의 위치·
+    숫자 모양을 채운다(값은 넣지 않는다).
     """
+    detail = detail if detail is not None else {}
     from .pii_screen import screen_line
     from .sensitive_mask import mask_sensitive
 
     value = _json_object(raw)
     if value is None:
+        detail["where"] = "json"
         return None, REJECT_SHAPE
     body = value.get("body")
     terms = value.get("terms", [])
     if not isinstance(body, str) or not isinstance(terms, list):
+        detail["where"] = "body_or_terms_type"
         return None, REJECT_SHAPE
     if any(not isinstance(t, str) for t in terms):
+        detail["where"] = "terms_item_type"
         return None, REJECT_SHAPE
     body = body.strip()
     if not body:
@@ -269,9 +315,28 @@ def check_output(
     if len(terms) > TERMS_MAX:
         return None, REJECT_TOO_MANY_TERMS
 
-    allowed = _numbers(source_text)
-    if (_numbers(body) | _numbers(" ".join(terms))) - allowed:
+    allowed = digest_numbers.source_keys(f"{_header_text(day_input, dates)}\n{source_text}")
+    dropped_index: list[str] = []
+    bad: set[tuple[str, str]] = set()
+    kept_sentences = []
+    for sentence in _SENTENCE_SPLIT.split(body):
+        missing = digest_numbers.unsupported(sentence, allowed)
+        if missing:
+            bad |= missing
+            dropped_index.append(DROP_BODY_NUMBER)
+        elif sentence.strip():
+            kept_sentences.append(sentence.strip())
+    body = " ".join(kept_sentences)
+    if not body:
+        detail.update(where="body", numbers=sorted(digest_numbers.shape(k) for k in bad))
         return None, REJECT_NUMBER
+    kept_terms = []
+    for term in terms:
+        if digest_numbers.unsupported(term, allowed):
+            dropped_index.append(DROP_TERM_NUMBER)
+        else:
+            kept_terms.append(term)
+    terms = kept_terms
 
     body = mask_sensitive(body).text
     terms = [mask_sensitive(t).text for t in terms]
@@ -281,6 +346,7 @@ def check_output(
     sections, dropped = ({}, [])
     if day_input is not None:
         sections, dropped = _check_sections(value.get("sections"), day_input)
+    dropped = dropped_index + dropped
     return Draft(body=body, terms=tuple(terms), sections=sections, dropped_items=tuple(dropped)), ""
 
 
@@ -292,11 +358,13 @@ def generate(
     system: str = SYSTEM_PROMPT,
     span: str = "하루",
     max_chars: int | None = None,
+    max_tokens: int = MAX_OUTPUT_TOKENS,
+    dates=(),
 ) -> Outcome:
     """LLM 한 번 호출. 실패는 코드로 돌려준다 — 예외를 밖으로 던지지 않는다.
 
-    `system`·`span`·`max_chars` 는 주간 digest(`channel_week_digest`)가 같은 검사·좌표 경로를
-    쓰면서 프롬프트와 입력 상한만 바꾸려고 둔 것이다.
+    `system`·`span`·`max_chars`·`max_tokens`·`dates` 는 주간 digest(`channel_week_digest`)가 같은
+    검사·좌표 경로를 쓰면서 프롬프트·입력/출력 상한·머리 날짜만 바꾸려고 둔 것이다.
     """
     from .gateway.base import Message, Sensitivity
 
@@ -315,14 +383,28 @@ def generate(
             [Message("system", system), Message("user", user)],
             model=model,
             sensitivity=Sensitivity.CONFIDENTIAL,
-            max_tokens=MAX_OUTPUT_TOKENS,
+            max_tokens=max_tokens,
         )
     except Exception as exc:  # noqa: BLE001 - 한 날 실패가 배치를 멈추면 안 된다
-        return Outcome(code=f"digest_llm_{type(exc).__name__}")
-    draft, code = check_output(resp.text, rendered.text, day_input)
+        return Outcome(code=f"digest_llm_{type(exc).__name__}", detail={"where": "llm"})
+    stop_reason = str(getattr(resp, "stop_reason", "") or "")
+    detail: dict = {}
+    draft, code = check_output(
+        resp.text, rendered.text, day_input, dates=dates, detail=detail
+    )
+    if code:
+        detail.update(
+            stop_reason=stop_reason,
+            output_tokens=int(getattr(resp, "output_tokens", 0) or 0),
+            input_truncated=rendered.truncated,
+        )
+        if code == REJECT_SHAPE and stop_reason == "max_tokens":
+            # 상한에서 잘린 JSON — 형식 탈락과 처방이 다르다.
+            code = REJECT_TRUNCATED
     return Outcome(
         draft=draft,
         code=code,
+        detail=detail if code else {},
         model=resp.model,
         provider=resp.provider,
         cost_usd=float(resp.cost_usd or 0.0),
@@ -426,6 +508,8 @@ def save(connection, day_input: DayInput, outcome: Outcome, *, model: str) -> st
 
 __all__ = [
     "BODY_MAX_CHARS",
+    "MAX_OUTPUT_TOKENS",
+    "REJECT_TRUNCATED",
     "SECTIONS",
     "SYSTEM_PROMPT",
     "TERMS_MAX",

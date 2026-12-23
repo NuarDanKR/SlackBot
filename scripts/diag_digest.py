@@ -35,6 +35,10 @@ EXIT_OK, EXIT_CONFIG, EXIT_WARN = 0, 2, 3
 STALE_NIGHTLY = timedelta(hours=36)
 
 
+#: 이 거절률(만듦 + 거절 중 거절)을 넘으면 경고한다. 12-22·23 은 89% 였다.
+REJECT_RATE_WARN = 0.3
+
+
 def warnings(snap: dict, now: datetime) -> list[str]:
     out = []
     last = (snap.get("runs", {}).get("nightly") or {}).get("lastSuccessAt")
@@ -44,6 +48,13 @@ def warnings(snap: dict, now: datetime) -> list[str]:
         out.append(f"마지막 nightly 성공이 오래됐습니다: {last}")
     if (snap.get("channels") or {}).get("pending"):
         out.append(f"어제 digest 가 없는 채널 {snap['channels']['pending']}개(원문은 있음)")
+    window = snap.get("window") or {}
+    rate = window.get("rejectRate")
+    if rate is not None and rate >= REJECT_RATE_WARN:
+        out.append(
+            f"거절률 {rate * 100:.0f}% — 사유 {window.get('rejectedByCode') or {}} "
+            "(build_channel_digests.py --explain-rejects 로 세부 확인)"
+        )
     if snap.get("errors"):
         out.append("읽지 못한 표: " + ", ".join(snap["errors"]))
     return out
@@ -107,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
         f"{w['unchanged']} (캐시 적중 {rate}) · 거절 {w['rejected']} · 예산 이월 "
         f"{w['deferredBudget']} · 상한 {w['skippedOverCap']}"
     )
+    if w.get("rejected"):
+        reject_rate = "-" if w.get("rejectRate") is None else f"{w['rejectRate'] * 100:.1f}%"
+        print(f"  거절률 {reject_rate} · 사유 {w.get('rejectedByCode') or {}}")
     print(f"  토큰 입력 {w['inputTokens']:,} · 출력 {w['outputTokens']:,} · 비용 ${w['costUsd']}")
     for pool, v in sorted(snap["ledger"].items()):
         print(f"  원장 {pool:<11} ${v['costUsd']} · {v['calls']}회")

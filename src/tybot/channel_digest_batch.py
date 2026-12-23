@@ -31,6 +31,12 @@ DAILY_LIMIT_ENV = "TYBOT_DIGEST_DAILY_LIMIT_USD"
 DEFAULT_DAILY_LIMIT_USD = 5.0
 #: 매일 밤 다시 보는 최근 일 수. 그 안에서도 지문이 같은 날은 건너뛴다.
 NIGHTLY_DAYS = 3
+#: 매일 밤 범위 앞쪽에서 **현재 digest 가 아예 없는 날**을 다시 보는 일 수(2026-12-23).
+#: 거절된 날은 행이 없어 범위 안에서는 다음 밤에 다시 잡히지만, 범위를 벗어나면 소급 큐에
+#: 넣기 전까지 영영 빠진다. 범위 뒤에 붙여(최신부터) 예산·호출 상한 안에서만 부른다.
+RETRY_DAYS = 7
+#: 실행 하나가 남기는 거절 세부(진단용) 상한. 본문·숫자 값은 없다.
+REJECT_DETAILS_MAX = 500
 #: 한 번 실행에서 부를 수 있는 LLM 호출 상한(기본).
 DEFAULT_MAX_CALLS = 200
 #: 토큰 추정: 한국어 원문 글자 → 입력 토큰 대략 배수. 미리보기용이고 청구 기준이 아니다.
@@ -105,6 +111,11 @@ def nightly_window(today: date) -> tuple[date, date]:
     return today - timedelta(days=NIGHTLY_DAYS), today - timedelta(days=1)
 
 
+def retry_since(today: date) -> date:
+    """매일 밤 「digest 가 없는 날」 을 다시 보는 시작일(`RETRY_DAYS` 일 전)."""
+    return today - timedelta(days=RETRY_DAYS)
+
+
 @dataclass
 class Plan:
     channels: int = 0
@@ -116,6 +127,8 @@ class Plan:
     #: 다시 만든다 — 비용 변화를 미리 보이려고 센다.
     attachment_days: int = 0
     attachment_chars: int = 0
+    #: 범위 앞쪽에서 다시 잡은 「현재 digest 가 없는 날」 수(`RETRY_DAYS`). `todo` 에 들어 있다.
+    retry_days: int = 0
 
     @property
     def est_attachment_tokens(self) -> int:
@@ -138,6 +151,7 @@ class Plan:
             "est_input_tokens": self.est_input_tokens,
             "attachment_days": self.attachment_days,
             "est_attachment_tokens": self.est_attachment_tokens,
+            "retry_days": self.retry_days,
         }
 
 
@@ -149,25 +163,45 @@ def plan(
     since: date,
     until: date,
     model: str = DIGEST_MODEL,
+    retry_since: date | None = None,
 ) -> Plan:
-    """무엇을 만들지 센다. **쓰지 않는다.** 지문이 현재 판과 같은 날은 건너뛴다."""
+    """무엇을 만들지 센다. **쓰지 않는다.** 지문이 현재 판과 같은 날은 건너뛴다.
+
+    `retry_since` 를 주면 `[retry_since, since)` 에서 **현재 digest 가 아예 없는 날**(거절됐거나
+    아직 못 만든 날)을 범위 뒤에, 최신부터 붙인다. 옛 판이라도 현재 행이 있는 날은 잡지 않는다 —
+    그건 원문이 바뀐 날이고 소급(콘솔)의 몫이다.
+    """
     out = Plan()
+    retry: list = []
     for workspace, channel_id in channels:
         out.channels += 1
         current = channel_digest_build.current_revisions(connection, workspace, channel_id)
         for day in channel_digest.collect_channel_days(root, workspace, channel_id):
-            if not (since <= day.day <= until) or day.empty:
+            if day.empty:
+                continue
+            if retry_since is not None and retry_since <= day.day < since:
+                if day.day not in current:
+                    retry.append(day)
+                continue
+            if not (since <= day.day <= until):
                 continue
             out.days_seen += 1
             if current.get(day.day) == channel_digest.revision(day, model=model):
                 out.unchanged += 1
                 continue
-            out.todo.append(day)
-            out.input_chars += len(channel_digest.render_input(day).text)
-            if channel_digest.has_attachments(day):
-                out.attachment_days += 1
-                out.attachment_chars += sum(len(text) for _name, text in day.attachments)
+            _add(out, day)
+    for day in sorted(retry, key=lambda d: d.day, reverse=True):
+        out.retry_days += 1
+        _add(out, day)
     return out
+
+
+def _add(out: Plan, day) -> None:
+    out.todo.append(day)
+    out.input_chars += len(channel_digest.render_input(day).text)
+    if channel_digest.has_attachments(day):
+        out.attachment_days += 1
+        out.attachment_chars += sum(len(text) for _name, text in day.attachments)
 
 
 @dataclass
@@ -188,6 +222,45 @@ class RunStats:
     #: 소급으로 원문을 확인한 날이 속한 (채널 → 주 월요일). 주간 소급 대상이다(B-107).
     #: 실행 안에서만 쓰고 원장에 싣지 않는다.
     backfill_weeks: dict = field(default_factory=dict)
+    #: 거절 세부(2026-12-23 진단). (ws, 채널 ID, 날짜, 코드, detail) — 본문·숫자 값 없음.
+    #: 실행 안에서만 쓰고 원장에 싣지 않는다(`--explain-rejects`·요약 한 줄).
+    reject_details: list = field(default_factory=list)
+
+    def reject(self, code: str, day, detail: dict | None = None) -> None:
+        self.rejected[code] += 1
+        if len(self.reject_details) < REJECT_DETAILS_MAX:
+            self.reject_details.append(
+                {
+                    "workspace": day.workspace,
+                    "channel_id": day.channel_id,
+                    "day": day.day.isoformat(),
+                    "code": code,
+                    **(detail or {}),
+                }
+            )
+
+    @property
+    def calls(self) -> int:
+        """모델을 부른 수(만듦 + 거절). 거절률의 분모."""
+        return self.made + sum(self.rejected.values())
+
+    @property
+    def reject_rate(self) -> float | None:
+        return round(sum(self.rejected.values()) / self.calls, 4) if self.calls else None
+
+    def reject_summary(self) -> dict:
+        """거절을 (코드, 위치, 숫자 모양)으로 센다. 로그 한 줄용 — 값·본문 없음."""
+        out: Counter = Counter()
+        for d in self.reject_details:
+            key = d["code"]
+            if d.get("where"):
+                key += f":{d['where']}"
+            if d.get("stop_reason"):
+                key += f":stop={d['stop_reason']}"
+            out[key] += 1
+            for shape in d.get("numbers", ()):
+                out[f"{d['code']}:num={shape}"] += 1
+        return dict(out.most_common(20))
 
     def to_json(self) -> dict:
         return {
@@ -222,7 +295,7 @@ def _make_one(connection, day, router, *, model: str, stats: RunStats, budget) -
     if budget is not None and (outcome.cost_usd or outcome.input_tokens):
         budget.spend(day.workspace, outcome.cost_usd)
     if outcome.draft is None:
-        stats.rejected[outcome.code or "unknown"] += 1
+        stats.reject(outcome.code or "unknown", day, outcome.detail)
         if budget is not None:
             connection.commit()  # 거절돼도 비용은 들었다 — 예산 원장은 남긴다
         return "rejected"
@@ -353,6 +426,7 @@ __all__ = [
     "DEFAULT_MAX_CALLS",
     "DIGEST_MODEL",
     "NIGHTLY_DAYS",
+    "RETRY_DAYS",
     "RUNTIME_ROLE",
     "DigestDsnError",
     "Plan",
@@ -362,6 +436,7 @@ __all__ = [
     "nightly_window",
     "plan",
     "resolve_dsn",
+    "retry_since",
     "run",
     "run_backfill",
     "source_channels",
