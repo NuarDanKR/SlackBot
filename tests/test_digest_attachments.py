@@ -286,5 +286,7 @@ def test_report_marks_items_that_rest_on_an_attachment():
     }
     text = rep.render_block(block)
     assert "규정안 정원 12명 (📎첨부 문서)" in text
-    assert "검토 회의 (📄2026-12-15)" in text
+    # 일일 보고는 항목 끝 날짜를 달지 않는다(2026-12-23) — 주간만 짧게 `12-15`
+    assert "• [일정] 검토 회의\n" in text
+    assert "검토 회의 (12-15)" in rep.render_block(block, kind="weekly")
     assert text.rstrip().endswith("📄채널 기록(2026-12-15), 📎첨부 문서")
