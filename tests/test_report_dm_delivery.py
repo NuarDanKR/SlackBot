@@ -577,4 +577,7 @@ def test_deploy_never_turns_the_report_timers_back_on_and_keeps_operator_values(
     )
     assert "UPDATE report_policy SET enabled" not in org and "SET local_time" not in org
     assert "VALUES ('org_head', ARRAY['daily', 'weekly']::text[])" in view_sql
-    assert view_sql.count("ON CONFLICT (perspective) DO NOTHING") == 2
+    assert "VALUES ('exec_teams', ARRAY['daily', 'weekly']::text[])" in view_sql
+    # ceo·cfo·hq_head · org_head · exec_teams(2026-12-23) — 모두 「없으면 넣기」 뿐, 덮지 않는다
+    assert view_sql.count("ON CONFLICT (perspective) DO NOTHING") == 3
+    assert "UPDATE perspective_policy" not in view_sql

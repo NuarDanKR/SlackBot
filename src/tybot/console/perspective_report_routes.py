@@ -1,4 +1,4 @@
-"""콘솔 「관점 보고」 API (B-110 — VIPBot CEO·CFO·본부장 보고).
+"""콘솔 「관점 보고」 API (B-110 — VIPBot CEO·CFO·본부장·조직장·팀별 중요사항 보고).
 
 CLAUDE.md 「운영 기능은 콘솔에」 — 누가 CEO·CFO 인지, 어느 관점을 켤지를 서버 SQL 로만 정하면
 아무도 못 켠다. 시각·요일은 조직장 보고 정책(`/api/org-reports/policy`)을 따른다.
@@ -118,6 +118,8 @@ def build_router(
                         "designated": p.designated,
                         # org_head: 조직장 보고 대상 조직 전부(코드 상수가 아니다) · VIPBot 권한 '공통'
                         "dynamic": p.dynamic,
+                        # exec_teams: VIP 근거 채널의 전 팀을 팀별 4칸으로(조직 목록이 상수가 아니다)
+                        "teams": p.teams,
                         "orgs": [
                             {"code": o, "name": names.get(o, ""), "active": o in names}
                             for o in p.orgs
@@ -169,7 +171,9 @@ def build_router(
     def put_recipients(
         key: str, body: RecipientsBody, request: Request, user: ConsoleUser = user_dependency
     ) -> dict:
-        """CEO·CFO 받는 사람을 사번 목록으로 **통째로 바꾼다.** 본부장은 '공통' 규칙이라 지정하지 않는다."""
+        """CEO·CFO·팀별 중요사항(exec_teams) 받는 사람을 사번 목록으로 **통째로 바꾼다.**
+
+        본부장·조직장은 '공통' 규칙이라 지정하지 않는다."""
         _full_admin(user)
         check_write_request(request)
         p = PERSPECTIVES.get(key)

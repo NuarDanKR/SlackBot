@@ -974,6 +974,12 @@ def main(argv: list[str] | None = None) -> int:
         "--date", type=date.fromisoformat, help="기간(일일=그날, 주간=그 주). 없으면 실제 회차와 같음"
     )
     test.add_argument("--bot", choices=("tybot", "vipbot", "both"), default="both")
+    test.add_argument(
+        "--view",
+        choices=("org_head", "exec_teams"),
+        default="org_head",
+        help="VIPBot 보고 종류: org_head=조직장 관점(조직별) · exec_teams=팀별 중요사항(VIP 근거 채널 전 팀)",
+    )
     test.add_argument("--max-orgs", type=int, default=3)
     ap.add_argument(
         "--vip-sources",
@@ -986,6 +992,13 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("--test-to 와 --test-workspace 를 함께 주세요.")
     elif args.date or (args.org and not args.vip_sources):
         ap.error("--org·--date 는 시험 발송(--test-to)·--vip-sources 에서만 씁니다.")
+    elif args.view != "org_head":
+        ap.error("--view 는 시험 발송(--test-to)에서만 씁니다.")
+    if args.view == "exec_teams":
+        if args.bot == "tybot":
+            ap.error("--view exec_teams 는 VIPBot 보고입니다(--bot vipbot).")
+        if args.org:
+            ap.error("--view exec_teams 는 VIP 근거 채널의 전 팀을 보냅니다(--org 없이).")
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 
     from .envfile import load_env_file
@@ -1048,6 +1061,8 @@ def _test_main(args, url: str, archive: str, now: datetime) -> int:
         return 2
     kind = args.kind or "daily"
     bots = ts.BOTS if args.bot == "both" else (args.bot,)
+    if args.view == "exec_teams":
+        bots = ("vipbot",)
     tybot, vip = ts.clients_for(args.test_workspace, bots)
     with psycopg.connect(url, row_factory=psycopg.rows.dict_row) as conn:
         result = ts.run(
@@ -1064,6 +1079,7 @@ def _test_main(args, url: str, archive: str, now: datetime) -> int:
             tybot_client=tybot,
             vip_client=vip,
             dry_run=args.dry_run,
+            view=args.view,
         )
         if args.dry_run:
             conn.rollback()
