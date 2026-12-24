@@ -100,23 +100,23 @@ PERSPECTIVES: dict[str, Perspective] = {
             "important",
             "achievements",
             "issues",
-            "check",
             "problems",
             "risks",
             "schedule",
             "figures",
+            "check",
         ),
         per_org=True,
         designated=False,
         dynamic=True,
     ),
     # 2026-12-23 사용자 결정: 지정한 경영진 전원에게 VIP 근거 채널의 전 팀을 팀별 칸으로.
-    # 2026-12-24: 확인필요(검토·대조 지적) 칸을 현안 뒤에.
+    # 2026-12-24: 확인필요(검토·대조 지적) 칸은 맨 아래(오너 결정).
     "exec_teams": Perspective(
         "exec_teams",
         "팀별 중요사항",
         orgs=(),
-        sections=("achievements", "issues", "check", "problems", "risks"),
+        sections=("achievements", "issues", "problems", "risks", "check"),
         teams=True,
     ),
 }

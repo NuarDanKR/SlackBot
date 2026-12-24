@@ -66,7 +66,7 @@ from .orgsearch import OWN_COMPANY_CODE
 KEY = "exec_teams"
 TITLE = "팀별 중요사항"
 #: 팀 칸 — 순서 고정(사용자 결정 2026-12-23, 확인필요는 2026-12-24 추가).
-SECTIONS = ("achievements", "issues", "check", "problems", "risks")
+SECTIONS = ("achievements", "issues", "problems", "risks", "check")
 EMPTY_CELL = "특이사항 없음"
 #: 그 기간 항목이 하나도 없는 팀(VIP 근거 채널은 있다) — 칸들 대신 이 한 줄.
 EMPTY_TEAM = "내용 없음"

@@ -50,11 +50,11 @@ SECTION_TITLES = {
     "important": "중요사항",
     "achievements": "성과",
     "issues": "현안",
-    "check": "확인필요",
     "problems": "문제점",
     "risks": "위험요인",
     "schedule": "일정",
     "figures": "금액·수치",
+    "check": "확인필요",  # 맨 아래(2026-12-24 오너 결정)
 }
 #: 한 블록(채널)에 싣는 항목 상한. 넘는 것은 개수만 밝힌다.
 BLOCK_ITEMS_MAX = 12

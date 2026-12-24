@@ -161,7 +161,7 @@ def test_each_team_gets_four_fixed_cells_and_empty_ones_say_so(monkeypatch):
     # 4칸이 이 순서로, 빈 칸은 「특이사항 없음」
     heads = re.findall(r"^\*(성과|현안|확인필요|문제점|위험요인)\*", plan, flags=re.M)
     # 옛 digest(확인필요 섹션 없음)도 그대로 — 칸은 「특이사항 없음」
-    assert heads == ["성과", "현안", "확인필요", "문제점", "위험요인"]
+    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
     assert "*확인필요* 특이사항 없음" in plan
     assert "*현안* 특이사항 없음" in plan and "*문제점* 특이사항 없음" in plan
     # 일일 보고는 항목 끝 날짜를 달지 않는다(2026-12-23 사용자 결정)
@@ -600,8 +600,8 @@ def test_mapping_check_script_lists_unmapped_channels_without_names(monkeypatch)
         assert name not in joined
 
 
-def test_review_findings_go_to_the_check_cell_between_issues_and_problems(monkeypatch):
-    """2026-12-24 오너 결정 — 문서 간 수치 불일치 같은 검토 지적은 현안이 아니라 확인필요."""
+def test_review_findings_go_to_the_check_cell_at_the_bottom(monkeypatch):
+    """2026-12-24 오너 결정 — 문서 간 수치 불일치 같은 검토 지적은 현안이 아니라 확인필요(맨 아래)."""
     db = teams_world(monkeypatch)
     db.report_policy["daily"]["enabled"] = True
     dig(
@@ -618,15 +618,15 @@ def test_review_findings_go_to_the_check_cell_between_issues_and_problems(monkey
     tick(db, TUESDAY, tybot={"mgmt": slack}, vip={"exec": vip})
     plan = cells(posts(vip, "XE1")[0])["기획팀"]
     heads = re.findall(r"^\*(\S+)\*", plan, flags=re.M)
-    assert heads == ["성과", "현안", "확인필요", "문제점", "위험요인"]
-    issues = plan.split("*현안*", 1)[1].split("*확인필요*", 1)[0]
-    check = plan.split("*확인필요*", 1)[1].split("*문제점*", 1)[0]
+    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
+    issues = plan.split("*현안*", 1)[1].split("*문제점*", 1)[0]
+    check = plan.split("*확인필요*", 1)[1]
     assert "임원회의" in issues and "불일치" not in issues
     assert "• 개선계획 문서 본문과 별첨의 부채비율 수치 불일치" in check
     # TYBot 조직장 보고에는 같은 이름으로 보인다(섹션 표시 그대로)
     (manager,) = posts(slack, "UT1")
     assert "• [확인필요] 개선계획 문서 본문과 별첨의 부채비율 수치 불일치" in manager
-    assert manager.index("[현안]") < manager.index("[확인필요]") < manager.index("[문제점]")
+    assert manager.index("[현안]") < manager.index("[문제점]") < manager.index("[확인필요]")
 
 
 def test_a_period_without_any_item_is_not_sent(monkeypatch):
@@ -645,7 +645,7 @@ def test_a_period_without_any_item_is_not_sent(monkeypatch):
 def test_the_view_is_off_by_default_and_designated(monkeypatch):
     view = pr.PERSPECTIVES["exec_teams"]
     assert view.designated and view.teams and not view.per_org and not view.dynamic
-    assert view.sections == teams.SECTIONS == ("achievements", "issues", "check", "problems", "risks")
+    assert view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "check")
     sql = (ROOT / "deploy/sql/perspective_report_schema.sql").read_text(encoding="utf-8")
     assert "VALUES ('exec_teams', ARRAY['daily', 'weekly']::text[])" in sql
     assert "CHECK (perspective IN ('ceo', 'cfo', 'exec_teams'))" in sql
