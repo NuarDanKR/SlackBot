@@ -108,6 +108,22 @@ def posts(slack: Slack, user: str) -> list[str]:
     return [text for dm, text in slack.posts if dm == f"D-{user}"]
 
 
+def whole(slack: Slack, user: str) -> str:
+    """한 사람이 받은 통들(본부마다 한 통)의 글 대체본을 이어 붙인 보고 전체."""
+    return "\n\n".join(posts(slack, user))
+
+
+def tables(slack: Slack, user: str) -> list[list[dict]]:
+    """한 사람이 받은 통마다 블록 목록."""
+    return [blocks for dm, blocks in slack.blocks if dm == f"D-{user}"]
+
+
+def table_rows(blocks: list[dict]) -> list[list[str]]:
+    """통 하나의 표 → 행마다 칸 글자(머리 행 포함)."""
+    (table,) = [b for b in blocks if b["type"] == "table"]
+    return [[c["text"] for c in row] for row in table["rows"]]
+
+
 def flat(text: str) -> str:
     """들여쓰기(em space)를 걷은 본문 — 칸 안 구조를 줄 머리로 검사한다."""
     return "\n".join(line.lstrip(rep.INDENT) for line in text.split("\n"))
@@ -153,8 +169,8 @@ def test_each_team_gets_four_fixed_cells_and_empty_ones_say_so(monkeypatch):
     full_digests(db)
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    (text,) = posts(vip, "XE1")
-    assert text.startswith("📋 팀별 중요사항 일일 보고 · 2026-12-14 (전날)")
+    text = whole(vip, "XE1")
+    assert text.startswith("📋 팀별 일일 요약 · 2026-12-14(월)")
     got = cells(text)
     assert list(got) == CELL_ORDER
     plan = got["기획팀"]
@@ -180,11 +196,11 @@ def test_no_source_line_no_attachment_and_a_title_only_head(monkeypatch):
     _dig_file(db, "C110", "issues", "첨부 근거 현안", "F0SYN9")
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    (text,) = posts(vip, "XE1")
+    text = whole(vip, "XE1")
     assert "출처" not in text and "📎" not in text and "📄" not in text and "F0SYN9" not in text
     assert "• 첨부 근거 현안\n" in text  # 항목은 남고 표시만 없다
     first, second, *_rest = text.split("\n")
-    assert first == "📋 팀별 중요사항 일일 보고 · 2026-12-14 (전날)"
+    assert first == "📋 팀별 일일 요약 · 2026-12-14(월)"
     assert second == ""  # 둘째 줄부터 바로 트리(빈 줄 · 본부 머리)
     for gone in ("조직장에게 가는", "봇이 VIPBot", "위험요인·문제점이 있는 팀", "적힌 팀 없음"):
         assert gone not in text
@@ -205,17 +221,17 @@ def test_a_site_channel_rolls_up_to_its_team_and_hq_channels_are_hq_cells(monkey
     full_digests(db)
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    got = cells(posts(vip, "XE1")[0])
+    got = cells(whole(vip, "XE1"))
     site = got["토목현장팀"]
     # 트리 — 팀은 본부 머리 아래에 한 번씩, 본부 이름을 팀 줄마다 되풀이하지 않는다
-    placed = {name: hq for hq, name, _b in tree(posts(vip, "XE1")[0])}
+    placed = {name: hq for hq, name, _b in tree(whole(vip, "XE1"))}
     assert placed["토목현장팀"] == placed["토목사업팀"] == "토목본부"
     assert placed["기획팀"] == "경영본부"
     assert "· 토목본부" not in site and site.startswith("━ *토목현장팀*")
     assert "• 우기 토사 유출 위험" in site and "• 공정률 62%" in site and "• 가설 완료" in site
     assert got["토목본부"].startswith("━ *본부 직속*")
     assert got["투자사업본부"].startswith("━ *본부 직속*")
-    text = posts(vip, "XE1")[0]
+    text = whole(vip, "XE1")
     assert text.count("■ *토목본부*") == 1 and text.count("■ *경영본부*") == 1
     assert "김해외동현장" not in got  # 현장은 칸이 아니다
 
@@ -246,7 +262,7 @@ def test_only_vip_source_channels_of_taeyoung_active_orgs_are_included(monkeypat
     full_digests(db)
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    (text,) = posts(vip, "XE1")
+    text = whole(vip, "XE1")
     assert "토목사업팀" not in text and "입찰 서류" not in text
     assert "계열" not in text and "폐지" not in text
 
@@ -257,7 +273,8 @@ def test_every_designated_executive_gets_the_whole_report_once(monkeypatch):
     vip = Slack()
     for minutes in (0, 5, 10):
         tick(db, later(TUESDAY, minutes), tybot={}, vip={"exec": vip})
-    assert len(posts(vip, "XE1")) == 1 and len(posts(vip, "XE2")) == 1
+    # 본부마다 한 통 — 경영본부·토목본부·투자사업본부
+    assert len(posts(vip, "XE1")) == len(posts(vip, "XE2")) == 3
     assert posts(vip, "XE1") == posts(vip, "XE2")
     assert sorted(e for _c, e, s in db.statuses("vipbot") if s == "sent") == ["E1", "E2"]
     (report,) = [r for r in db.reports.values() if r["org_code"] == "view:exec_teams"]
@@ -303,7 +320,7 @@ def test_a_recipient_without_vipbot_access_gets_nothing(monkeypatch):
     full_digests(db)
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    assert posts(vip, "XE1") == [] and len(posts(vip, "XE2")) == 1
+    assert posts(vip, "XE1") == [] and len(posts(vip, "XE2")) == 3
     assert ("vipbot", "E1", "failed") in db.statuses("vipbot")
 
 
@@ -314,7 +331,7 @@ def test_a_grant_revoked_after_planning_stops_the_send(monkeypatch):
     db.grants.discard("E1")
     vip = Slack()
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
-    assert posts(vip, "XE1") == [] and len(posts(vip, "XE2")) == 1
+    assert posts(vip, "XE1") == [] and len(posts(vip, "XE2")) == 3
 
 
 def test_stale_and_unregistered_blocks_are_dropped_when_sending(monkeypatch):
@@ -326,12 +343,12 @@ def test_stale_and_unregistered_blocks_are_dropped_when_sending(monkeypatch):
     db.sources.discard(("mgmt", "C300"))  # 근거 채널 해제
     vip = Slack()
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
-    got = cells(posts(vip, "XE1")[0])
+    got = cells(whole(vip, "XE1"))
     # 근거 채널에서 빠진 본부 공지(토목본부)는 자리도 없다. stale 이 된 투자사업본부는 근거 채널이라
     # 팀은 남되 항목 없이 「내용 없음」
     assert list(got) == ["기획팀", "토목사업팀", "토목현장팀", "투자사업본부"]
     assert got["투자사업본부"] == "━ *본부 직속*\n내용 없음"
-    assert "PF 약정" not in posts(vip, "XE1")[0]
+    assert "PF 약정" not in whole(vip, "XE1")
 
 
 def test_nothing_visible_is_empty_not_sent(monkeypatch):
@@ -368,31 +385,57 @@ def many_teams(db, n=14, items=3, size=120):
     db.nightly(later(TUESDAY, -195))
 
 
-def test_a_long_report_is_split_at_team_boundaries_and_numbered(monkeypatch):
+def _names_in_tables(got: list[list[dict]]) -> list[str]:
+    """표 첫 칸(팀)에 적힌 이름들 — 빈 칸(이어지는 행)은 뺀다."""
+    return [r[0] for blocks in got for r in table_rows(blocks)[1:] if r[0].strip()]
+
+
+def _contents(got: list[list[dict]]) -> list[str]:
+    return [r[2] for blocks in got for r in table_rows(blocks)[1:]]
+
+
+def _assert_table_limits(got: list[list[dict]]) -> None:
+    for blocks in got:
+        rows = table_rows(blocks)
+        assert rows[0] == ["팀", "구분", "내용"]
+        assert len(rows) <= teams.TABLE_MAX_ROWS
+        assert sum(len(c) for r in rows for c in r) <= teams.TABLE_MAX_CHARS
+        assert all(len(r) == 3 and all(c for c in r) for r in rows)  # 빈 문자열 칸 없음
+        assert sum(1 for b in blocks if b["type"] == "table") == 1
+
+
+def test_a_long_hq_is_split_into_table_messages_at_team_boundaries(monkeypatch):
     db = teams_world(monkeypatch)
-    many_teams(db)
+    many_teams(db)  # 14팀 모두 토목본부 아래 — 표 한 통의 글자 한도를 넘는다
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    got = posts(vip, "XE1")
-    n = len(got)
-    assert n >= 3
-    for i, text in enumerate(got, 1):
-        assert len(text) <= rep.MESSAGE_MAX_CHARS
-        assert text.split("\n", 1)[0].endswith(f"({i}/{n})")
-        # 통마다 칸이 온전하다 — 칸 머리 수만큼 4칸 제목이 있다
-        names = cell_names(text)
-        assert names and flat(text).count("\n*성과*") == len(names)
-        assert flat(text).count("\n*위험요인*") == len(names)
-        assert "(이어서)" not in text.split("\n", 1)[1].replace("■ *토목본부* (이어서)", "")
-    names = [name for text in got for name in cell_names(text)]
-    assert names == [f"시험{i:02d}팀" for i in range(14)]  # 한 번씩, 트리 순
-    assert all("…(길어서 줄였습니다" not in t for t in got)  # 잘라 버리지 않는다
+    got, blocks = posts(vip, "XE1"), tables(vip, "XE1")
+    assert len(got) == len(blocks) >= 2
+    _assert_table_limits(blocks)
+    # 제목은 첫 통에만, 통 번호 「(1/n)」 없음. 이어지는 통은 본부 머리 「(이어서)」
+    assert got[0].startswith("📋 팀별 일일 요약 · 2026-12-14(월)\n\n■ *토목본부*\n")
+    assert blocks[0][0] == {
+        "type": "header",
+        "text": {"type": "plain_text", "text": "📋 팀별 일일 요약 · 2026-12-14(월)"},
+    }
+    for text, bl in zip(got[1:], blocks[1:], strict=True):
+        assert text.startswith("■ *토목본부* (이어서)\n") and "📋" not in text
+        assert bl[0] == {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "■ *토목본부* (이어서)"},
+        }
+    assert not any(re.search(r"\(\d+/\d+\)", t) for t in got)
+    # 팀은 한 번씩, 트리 순 — 팀 경계에서만 나눴다(칸 안 「(이어서)」 없음)
+    want = [f"시험{i:02d}팀" for i in range(14)]
+    assert _names_in_tables(blocks) == want
+    assert [n for t in got for n in cell_names(t)] == want
     # 항목은 하나도 빠지지 않는다 — 「외 N건」 없음
-    joined = "\n".join(got)
-    assert "외 " not in joined
+    contents = _contents(blocks)
     for i in range(14):
         for j in range(3):
-            assert joined.count(f"• 성과{i}-{j} ") == 1 and joined.count(f"• 위험{i}-{j} ") == 1
+            assert sum(c.startswith(f"성과{i}-{j} ") for c in contents) == 1
+            assert sum(c.startswith(f"위험{i}-{j} ") for c in contents) == 1
+    assert "외 " not in "\n".join(got)
 
 
 class FlakySlack(Slack):
@@ -408,7 +451,7 @@ class FlakySlack(Slack):
             err = RuntimeError("slack")
             err.response = {"error": self.code}
             raise err
-        self.posts.append((channel, text))
+        super().chat_postMessage(channel, text, **kw)
 
 
 def test_a_retry_after_a_partial_failure_sends_only_the_remaining_teams(monkeypatch):
@@ -427,9 +470,10 @@ def test_a_retry_after_a_partial_failure_sends_only_the_remaining_teams(monkeypa
     tick(db, later(TUESDAY, 10), tybot={}, vip={"exec": vip})
     tick(db, later(TUESDAY, 20), tybot={}, vip={"exec": vip})
     got = posts(vip, "XE1")
-    names = [name for text in got for name in cell_names(text)]
-    assert names == [f"시험{i:02d}팀" for i in range(14)]  # 빠짐도 겹침도 없다
-    assert all("(이어서 " in t.split("\n", 1)[0] for t in got[1:])
+    assert _names_in_tables(tables(vip, "XE1")) == [f"시험{i:02d}팀" for i in range(14)]
+    # 다시 보낸 통에는 제목이 없고, 이미 일부가 간 본부는 「(이어서)」
+    assert sum("📋" in t for t in got) == 1
+    assert all(t.startswith("■ *토목본부* (이어서)") for t in got[1:])
     assert delivery["status"] == "sent"
 
 
@@ -452,30 +496,38 @@ def _items_of(texts: list[str]) -> list[str]:
 
 def test_a_single_huge_team_cell_is_split_inside_at_item_boundaries(monkeypatch):
     db = teams_world(monkeypatch, designated=("E1",))
-    _huge(db)
+    _huge(db)  # 80건 × 150자 — 표 한 통의 글자 한도를 혼자 넘는다
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    got = posts(vip, "XE1")
-    n = len(got)
-    assert n >= 4
-    for i, text in enumerate(got, 1):
-        assert len(text) <= rep.MESSAGE_MAX_CHARS
-        assert text.split("\n", 1)[0].endswith(f"({i}/{n})")
-    # 다 싣는다 — 줄이지 않고, 같은 항목이 두 번 가지 않는다
-    items = _items_of(got)
+    got, blocks = posts(vip, "XE1"), tables(vip, "XE1")
+    assert len(got) >= 2
+    _assert_table_limits(blocks)
+    # 다 싣는다 — 줄이지 않고, 같은 항목이 두 번 가지 않는다(표·글 대체본 모두)
     want = [f"성과0-{j} " for j in range(40)] + [f"위험0-{j} " for j in range(40)]
-    assert [x[2:].split("가", 1)[0] for x in items if "뒤팀" not in x] == want
-    assert all(x.endswith("가" * 150) for x in items if "뒤팀" not in x)
-    assert "외 " not in "\n".join(got)
-    # 이어지는 통마다 본부·팀 머리를 「이어서」 로 다시 단다. 섹션 중간이면 섹션 제목도
-    for text in got[1:]:
-        assert "\n■ *토목본부* (이어서)\n" in text
-    tails = [t for t in got[1:] if "━ *시험00팀* (이어서)" in t]
-    assert len(tails) == n - 1 or len(tails) == n - 2
-    assert any(f"{rep.INDENT * 2}*성과* (이어서)" in t for t in tails)
-    assert flat("\n".join(got)).count("\n*위험요인*\n") == 1  # 위험요인 섹션 머리는 한 번
+    items = [c for c in _contents(blocks) if c.startswith(("성과", "위험"))]
+    assert [x.split("가", 1)[0] for x in items] == want
+    assert all(x.endswith("가" * 150) for x in items)
+    assert [x[2:].split("가", 1)[0] for x in _items_of(got) if "뒤팀" not in x] == want
+    # 이어지는 통은 팀 칸 「(이어서)」, 섹션 중간이면 구분 칸도 「(이어서)」
+    for bl in blocks[1:]:
+        first = table_rows(bl)[1]
+        if first[0].startswith("시험00팀"):
+            assert first[0] == "시험00팀 (이어서)"
+            assert first[1] in ("성과 (이어서)", "위험요인 (이어서)", "현안", "문제점", "위험요인")
+    assert any("━ *시험00팀* (이어서)" in t for t in got[1:])
     # 큰 팀 뒤의 팀은 그 뒤에 온다
-    assert cell_names(got[-1])[-1] == "뒤팀" and "• 뒤팀 현안" in got[-1]
+    assert _names_in_tables(blocks)[-1] == "뒤팀" and "• 뒤팀 현안" in got[-1]
+
+
+def test_a_table_never_exceeds_the_row_limit(monkeypatch):
+    db = teams_world(monkeypatch, designated=("E1",))
+    _huge(db, items=70, size=5)  # 짧은 항목 140건 — 글자가 아니라 행 한도(100)에 걸린다
+    vip = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    blocks = tables(vip, "XE1")
+    assert len(blocks) >= 2 and len(table_rows(blocks[0])) == teams.TABLE_MAX_ROWS
+    _assert_table_limits(blocks)
+    assert len([c for c in _contents(blocks) if c.startswith(("성과", "위험"))]) == 140
 
 
 def test_a_retry_resumes_inside_a_split_team_without_repeating_items(monkeypatch):
@@ -491,9 +543,87 @@ def test_a_retry_resumes_inside_a_split_team_without_repeating_items(monkeypatch
         tick(db, later(TUESDAY, minutes), tybot={}, vip={"exec": vip})
     got = posts(vip, "XE1")
     assert delivery["status"] == "sent"
-    items = _items_of(got)
+    items = [c for c in _contents(tables(vip, "XE1")) if c != teams.EMPTY_CELL]
     assert len(items) == len(set(items)) == 81  # 빠짐도 겹침도 없다
-    assert "━ *시험00팀* (이어서)" in got[1] and "(이어서 1/" in got[1].split("\n", 1)[0]
+    assert "━ *시험00팀* (이어서)" in got[1] and "📋" not in got[1]
+
+
+def test_report_titles_name_the_period_and_weekday():
+    assert teams.report_title("daily", date(2026, 12, 22)) == "📋 팀별 일일 요약 · 2026-12-22(화)"
+    assert (
+        teams.report_title("weekly", date(2026, 12, 14))
+        == "📋 팀별 주간 요약 · 2026-12-14(월)~12-20(일)"
+    )
+    assert teams.report_title("weekly", date(2026, 12, 28)).endswith("2026-12-28(월)~01-03(일)")
+
+
+def test_one_table_message_per_hq_with_team_rows(monkeypatch):
+    db = teams_world(monkeypatch)
+    full_digests(db)
+    vip = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    got, blocks = posts(vip, "XE1"), tables(vip, "XE1")
+    assert [t.split("\n")[0] for t in got[1:]] == ["■ *토목본부*", "■ *투자사업본부*"]
+    assert [b["type"] for b in blocks[0]] == ["header", "section", "table"]
+    assert [b["type"] for b in blocks[1]] == ["section", "table"]
+    _assert_table_limits(blocks)
+    blank = teams.BLANK
+    assert table_rows(blocks[0]) == [
+        ["팀", "구분", "내용"],
+        ["기획팀", "성과", "사업계획 초안 완료"],
+        [blank, "현안", "특이사항 없음"],
+        [blank, "문제점", "특이사항 없음"],
+        [blank, "위험요인", "인력 이탈 <!channel> 우려"],
+        [blank, "확인필요", "특이사항 없음"],
+    ]
+    civil = table_rows(blocks[1])
+    assert civil[1] == ["본부 직속", "성과", "특이사항 없음"]
+    assert ["토목현장팀", "성과", "가설 완료"] in civil
+    assert [blank, "현안", "공정률 62%"] in civil
+    # 표 열 설정 — 세 열 모두 줄바꿈
+    (table,) = [b for b in blocks[1] if b["type"] == "table"]
+    assert table["column_settings"] == [{"is_wrapped": True}] * 3
+    # 글 대체본은 그 본부 칸만, mrkdwn 트리 그대로
+    assert cell_names(got[1]) == ["토목본부", "토목사업팀", "토목현장팀"]
+    assert "&lt;!channel&gt;" in got[0] and "<!channel>" not in got[0]
+
+
+def test_an_empty_team_is_one_row_saying_no_content(monkeypatch):
+    db = teams_world(monkeypatch)
+    full_digests(db)
+    stale = next(i for i, d in db.digests.items() if d["ch"] == "C1300")
+    db.digests[stale]["stale"] = True
+    _plan(db)
+    vip = Slack()
+    pr.send_due(db, {"exec": vip}, now=TUESDAY)
+    last = table_rows(tables(vip, "XE1")[-1])
+    assert last == [["팀", "구분", "내용"], ["본부 직속", "—", "내용 없음"]]
+
+
+def test_a_rejected_table_is_resent_as_text_and_nothing_is_lost(monkeypatch, caplog):
+    db = teams_world(monkeypatch, designated=("E1",))
+    full_digests(db)
+    normal = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": normal})
+    db2 = teams_world(monkeypatch, designated=("E1",))
+    full_digests(db2)
+    vip = Slack(reject_blocks="invalid_blocks")
+    with caplog.at_level("WARNING"):
+        tick(db2, TUESDAY, tybot={}, vip={"exec": vip})
+    assert vip.blocks == [] and posts(vip, "XE1") == posts(normal, "XE1")
+    assert teams.TABLE_REJECTED in caplog.text and "invalid_blocks" in caplog.text
+    (delivery,) = [d for d in db2.deliveries if d["channel"] == "vipbot"]
+    assert delivery["status"] == "sent"
+
+
+def test_a_rejected_long_table_falls_back_to_texts_within_the_message_limit(monkeypatch):
+    db = teams_world(monkeypatch, designated=("E1",))
+    _huge(db)
+    vip = Slack(reject_blocks="invalid_blocks")
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    got = posts(vip, "XE1")
+    assert all(len(t) <= rep.MESSAGE_MAX_CHARS for t in got)
+    assert len(_items_of(got)) == len(set(_items_of(got))) == 81
 
 
 # =============================================================================
@@ -551,7 +681,7 @@ def test_every_vip_source_team_appears_even_without_items(monkeypatch):
         ref["workspace"] = "other"
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
-    (text,) = posts(vip, "XE1")
+    text = whole(vip, "XE1")
     got = cells(text)
     placed = {name: hq for hq, name, _b in tree(text)}
     assert list(got) == ["기획팀", "시험금융팀", "정보팀", *CELL_ORDER[1:]]
@@ -561,6 +691,57 @@ def test_every_vip_source_team_appears_even_without_items(monkeypatch):
     assert got["정보팀"] == "━ *정보팀*\n내용 없음"
     assert f"\n{rep.INDENT}━ *정보팀*\n{rep.INDENT * 2}내용 없음" in text
     assert "오타" not in text and "ABB12X9" not in text
+
+
+def _project_channels(db):
+    """조직 코드·조직 이름이 없는 근거 채널 — 채널 이름이 곧 프로젝트 이름(합성)."""
+    db.channels[("pfws", "CPJ1")] = "#가상역세권개발"
+    db.channels[("pfws", "CPJ2")] = "가상물류센터PF"
+    db.sources |= {("pfws", "CPJ1"), ("pfws", "CPJ2")}
+    did = dig(db, "CPJ1", {"issues": ["대주단 회신 대기"], "risks": ["금리 변동"]})
+    db.digests[did]["ws"] = "pfws"
+    for refs in db.digests[did]["sections"].values():
+        for item in refs:
+            for ref in item["refs"]:
+                ref["workspace"] = "pfws"
+    db.workspaces = {"pfws": "가상PF"}
+
+
+def test_channels_without_an_org_are_shown_per_channel_after_the_hqs(monkeypatch):
+    """2026-12-24 오너 결정 — 조직에 안 묶이는 근거 채널은 채널 이름(프로젝트 이름) 그대로 한 행씩."""
+    db = teams_world(monkeypatch)
+    db.channels[("mgmt", "CTYPO")] = "#팀-오타_abb12x9-공지"  # 오타 코드 — 여전히 빼는 채널
+    db.sources.add(("mgmt", "CTYPO"))
+    _project_channels(db)
+    full_digests(db)
+    vip = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    got, blocks = posts(vip, "XE1"), tables(vip, "XE1")
+    # 본부 메시지들 다음, 워크스페이스 표시 이름 머리로 한 통
+    assert [t.split("\n")[0] for t in got[1:]] == ["■ *토목본부*", "■ *투자사업본부*", "■ *가상PF*"]
+    last = got[-1]
+    assert cells(last) == {
+        "가상물류센터PF": "━ *가상물류센터PF*\n내용 없음",
+        "가상역세권개발": "━ *가상역세권개발*\n*성과* 특이사항 없음\n*현안*\n• 대주단 회신 대기"
+        "\n*문제점* 특이사항 없음\n*위험요인*\n• 금리 변동\n*확인필요* 특이사항 없음",
+    }
+    rows = table_rows(blocks[-1])
+    assert rows[1] == ["가상물류센터PF", "—", "내용 없음"]
+    assert ["가상역세권개발", "성과", "특이사항 없음"] in rows
+    assert [teams.BLANK, "현안", "대주단 회신 대기"] in rows
+    # 채널 ID·규칙 설명·안내 문구는 보이지 않는다. 오타 코드 채널은 여전히 없다
+    joined = "\n".join(got) + repr(blocks)
+    for gone in ("CPJ1", "CPJ2", "pfws", "#가상", "조직 코드", "미분류", "채널별", "오타"):
+        assert gone not in joined
+    # 워크스페이스 표시 이름이 없으면 키
+    db.workspaces = {}
+    (report,) = [r for r in db.reports.values() if r["org_code"] == "view:exec_teams"]
+    blocks2, _used = teams.collect(db, "/archive", "daily", YESTERDAY, db.sources)
+    assert {b["teamHq"] for b in blocks2 if b["teamKind"] == teams.CHANNEL} == {"pfws"}
+    assert [b["teamName"] for b in report["blocks"] if b["teamKind"] == teams.CHANNEL] == [
+        "가상역세권개발",
+        "가상물류센터PF",
+    ]
 
 
 def test_mapping_check_script_lists_unmapped_channels_without_names(monkeypatch):
@@ -591,13 +772,24 @@ def test_mapping_check_script_lists_unmapped_channels_without_names(monkeypatch)
     assert unmapped["CNONE"]["reason"] == "no_name"
     lines = script.format_lines(got)
     joined = "\n".join(lines)
-    assert lines[0] == "VIP 근거 채널 13개 · 수집 중 10개 · 팀에 묶임 9개 · 못 묶음 4개"
+    assert lines[0] == (
+        "VIP 근거 채널 13개 · 수집 중 10개 · 팀에 묶임 9개 · 채널별로 표시 0개 · 못 묶음 4개"
+    )
     assert "  other:CTYPO code_not_in_chart 코드=ABB12X9 (수집 중 아님)" in lines
     assert "  ABB130 채널 1 수집 중 0 — 수집 중인 채널 없음(늘 「내용 없음」)" in lines
     assert "  other:CINFO code 조직=ABB130 팀=ABB130 (수집 중 아님)" in lines
     # 채널 이름·팀 이름은 내지 않는다
     for name in ("시험금융팀", "정보", "오타", "기획", "공지", "#"):
         assert name not in joined
+    # 이름에 조직 코드·조직 이름이 없는 채널은 못 묶은 채널이 아니라 「채널별로 표시」
+    _project_channels(db)
+    got = script.build(db, "/archive")
+    assert got["perChannel"] == 2 and got["unmapped"] == 4 and "no_code" not in got["byReason"]
+    lines = script.format_lines(got)
+    assert "  pfws:CPJ1 채널별로 표시" in lines
+    assert "  pfws:CPJ2 채널별로 표시" in lines
+    assert not any("pfws" in ln and "no_code" in ln for ln in lines)
+    assert "가상" not in "\n".join(lines)
 
 
 def test_review_findings_go_to_the_check_cell_at_the_bottom(monkeypatch):
@@ -616,7 +808,7 @@ def test_review_findings_go_to_the_check_cell_at_the_bottom(monkeypatch):
     db.nightly(later(TUESDAY, -195))
     slack, vip = Slack(member=set(c for _w, c in CHANNELS)), Slack()
     tick(db, TUESDAY, tybot={"mgmt": slack}, vip={"exec": vip})
-    plan = cells(posts(vip, "XE1")[0])["기획팀"]
+    plan = cells(whole(vip, "XE1"))["기획팀"]
     heads = re.findall(r"^\*(\S+)\*", plan, flags=re.M)
     assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
     issues = plan.split("*현안*", 1)[1].split("*문제점*", 1)[0]
@@ -645,7 +837,9 @@ def test_a_period_without_any_item_is_not_sent(monkeypatch):
 def test_the_view_is_off_by_default_and_designated(monkeypatch):
     view = pr.PERSPECTIVES["exec_teams"]
     assert view.designated and view.teams and not view.per_org and not view.dynamic
-    assert view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "check")
+    assert (
+        view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "check")
+    )
     sql = (ROOT / "deploy/sql/perspective_report_schema.sql").read_text(encoding="utf-8")
     assert "VALUES ('exec_teams', ARRAY['daily', 'weekly']::text[])" in sql
     assert "CHECK (perspective IN ('ceo', 'cfo', 'exec_teams'))" in sql
@@ -668,8 +862,8 @@ def test_weekly_uses_the_weekly_digest_on_monday(monkeypatch):
     db.nightly(later(monday, -195))
     vip = Slack()
     tick(db, monday, tybot={}, vip={"exec": vip})
-    (text,) = posts(vip, "XE1")
-    assert text.startswith("📋 팀별 중요사항 주간 보고 · 2026-12-07 주") and "주간 현안" in text
+    text = whole(vip, "XE1")
+    assert text.startswith("📋 팀별 주간 요약 · 2026-12-07(월)~12-13(일)\n") and "주간 현안" in text
     # 주간은 항목마다 원문 날짜가 다를 수 있어 짧게(`12-07`, 이모지 없이) 남긴다
     assert "• 주간 현안 (12-07)" in text
 
@@ -684,7 +878,7 @@ def test_tybot_org_report_is_unchanged_when_the_team_view_is_on(monkeypatch):
     (manager,) = posts(slack, "UT1")  # 기획팀 조직장
     assert "📋 기획팀 일일 보고" in manager and "*[기획팀]경영계획수립*" in manager
     assert "특이사항 없음" not in manager
-    assert len(posts(vip, "XE1")) == 1
+    assert len(posts(vip, "XE1")) == 3
     assert {c for c, _e, _s in db.statuses()} == {"slack", "vipbot"}
 
 
@@ -732,32 +926,33 @@ def test_test_send_dry_run_counts_parts_and_sends_nothing(monkeypatch):
     vip = Slack()
     got = _test_run(db, vip=vip, dry_run=True)
     (row,) = got["results"]
-    assert row["status"] == "would_send" and row["parts"] >= 3
+    assert row["status"] == "would_send" and row["parts"] >= 2
     assert vip.posts == [] and db.deliveries == [] and db.reports == {}
     assert got["bots"] == ["vipbot"] and len(got["teams"]) == 14
 
 
-def test_test_send_posts_the_same_parts_with_a_test_head_and_no_delivery(monkeypatch):
+def test_test_send_looks_exactly_like_the_real_send_and_writes_no_delivery(monkeypatch):
+    """2026-12-24 오너 결정 — 시험 발송도 실제와 똑같이: [시험]·통 번호 없음, 본부마다 표 한 통."""
     db = teams_world(monkeypatch)
     full_digests(db)
     vip = Slack()
     got = _test_run(db, vip=vip, dry_run=False)
-    assert got["totals"] == {"sent": 1}
-    (text,) = posts(vip, "XE1")
-    assert text.startswith("🧪 [시험] 팀별 중요사항(VIPBot) 미리보기")
-    # 머리는 제목 한 줄뿐 — 안내·색인 줄 없음(2026-12-23 사용자 결정)
-    first, second, third, *_ = text.split("\n")
-    assert (
-        first == "🧪 [시험] 팀별 중요사항(VIPBot) 미리보기 · VIP 근거 채널 전 팀 · 2026-12-14 하루"
-    )
+    assert got["totals"] == {"sent": 1} and got["results"][0]["parts"] == 3
+    texts = posts(vip, "XE1")
+    first, second, third, *_ = texts[0].split("\n")
+    assert first == "📋 팀별 일일 요약 · 2026-12-14(월)"
     assert second == "" and third == "■ *경영본부*"
-    assert (
-        "조직장에게 가는" not in text
-        and "봇이 VIPBot" not in text
-        and "위험요인·문제점" not in text
-    )
-    assert "출처" not in text and "📎" not in text
-    assert cell_names(text) == CELL_ORDER
+    joined = "\n\n".join(texts)
+    for gone in ("🧪", "[시험]", "미리보기", "(1/", "조직장에게 가는", "출처", "📎"):
+        assert gone not in joined
+    assert cell_names(joined) == CELL_ORDER
+    assert len(tables(vip, "XE1")) == 3
+    # 실제 발송과 같은 통
+    real = Slack()
+    db2 = teams_world(monkeypatch, designated=("E1",))
+    full_digests(db2)
+    tick(db2, TUESDAY, tybot={}, vip={"exec": real})
+    assert posts(real, "XE1") == texts and tables(real, "XE1") == tables(vip, "XE1")
     assert db.deliveries == [] and db.reports == {}
     lines = "\n".join(ts.format_lines(got))
     assert "보고=팀별 중요사항(exec_teams)" in lines and "ABB340 토목현장팀" in lines
@@ -862,7 +1057,7 @@ def test_console_test_send_accepts_the_view_and_refuses_orgs(monkeypatch):
         reason="팀별 미리 보기",
     )
     got = post(body=body, request=None, user=_admin())
-    assert got["totals"] == {"sent": 1} and len(posts(vip, "UE3")) == 1
+    assert got["totals"] == {"sent": 1} and len(posts(vip, "UE3")) == 3
     assert audits[-1]["metadata"]["view"] == "exec_teams"
     with pytest.raises(HTTPException) as caught:
         post(body=body.model_copy(update={"orgs": ["ABB110"]}), request=None, user=_admin())
@@ -897,17 +1092,14 @@ def test_console_lists_the_view_and_allows_designating_recipients(monkeypatch):
 # =============================================================================
 
 
-def test_a_split_inside_one_hq_repeats_the_hq_head_as_a_continuation(monkeypatch):
+def test_the_text_fallback_keeps_the_tree_indentation(monkeypatch):
     db = teams_world(monkeypatch)
     many_teams(db)  # 14팀 모두 토목본부 아래
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
     got = posts(vip, "XE1")
-    assert len(got) >= 3
     assert got[0].count("■ *토목본부*") == 1 and "(이어서)" not in got[0]
     for text in got[1:]:
-        # 통 머리 바로 다음 칸 앞에 같은 본부 머리가 「이어서」 로 다시 온다
-        assert "\n■ *토목본부* (이어서)\n" in text
         assert text.count("■ *") == 1
     # 팀 줄은 본부 아래 한 칸, 섹션 두 칸, 항목 세 칸
     assert (
@@ -975,7 +1167,7 @@ def test_attachment_items_carry_no_file_link_or_mark(monkeypatch, tmp_path):
     )
     vip = Slack()
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
-    (text,) = posts(vip, "XE1")
+    text = whole(vip, "XE1")
     got = cells(text)
     assert "• 사업계획 초안 완료" in got["기획팀"].split("\n")
     assert "• 공정률 62%" in got["토목현장팀"].split("\n")
@@ -1002,7 +1194,7 @@ def test_a_stale_or_unregistered_source_drops_its_items(monkeypatch, tmp_path):
     db.sources.discard(("mgmt", "C340"))  # 근거 채널 해제
     vip = Slack()
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
-    (text,) = posts(vip, "XE1")
+    text = whole(vip, "XE1")
     assert "사업계획" not in text and "공정률" not in text
     got = cells(text)
     # 근거 채널에서 빠진 공정회의 채널의 항목은 없고, 남은 현장 채널 덕에 팀은 「내용 없음」 으로 남는다
@@ -1010,7 +1202,7 @@ def test_a_stale_or_unregistered_source_drops_its_items(monkeypatch, tmp_path):
     db.sources.discard(("mgmt", "C182"))
     (report,) = [r for r in db.reports.values() if r["org_code"] == "view:exec_teams"]
     live = teams.live_blocks(db, "daily", report["blocks"], db.sources)
-    ((again, _units),) = teams.render_parts("daily", YESTERDAY, live)
+    again = "\n\n".join(m.text for m in teams.render_messages("daily", YESTERDAY, live))
     assert "토목현장팀" not in cells(again)  # 근거 채널이 하나도 없으면 자리도 없다
     assert got["기획팀"] == "━ *기획팀*\n내용 없음"  # stale — 항목만 빠진다
     assert "• 입찰 공고" in got["토목사업팀"]

@@ -30,7 +30,7 @@ perspective_policy(켜짐·종류) ─▶ 관점별 조직(코드 상수) ─▶
 
 2026-12-23 사용자 결정 — **팀별 중요사항(`exec_teams`)**: 콘솔에서 지정한 경영진 전원에게, VIPBot
 근거 채널로 등록된 모든 팀을 팀별 칸(성과·현안·확인필요·문제점·위험요인)으로 묶어 보낸다. LLM 없이 조립만
-한다(머리 요약 없음). 길면 팀 경계에서 여러 통으로 나눈다 — `exec_team_report`.
+한다(머리 요약 없음). 본부마다 표 한 통(2026-12-24), 길면 칸 경계에서 나눈다 — `exec_team_report`.
 """
 
 from __future__ import annotations
@@ -600,12 +600,13 @@ _ADD_SENT = """UPDATE org_report_delivery
 
 
 def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
-    """팀별 중요사항 — 팀 경계로 나눈 여러 통. (상태, 오류 코드).
+    """팀별 중요사항 — 본부마다 표 한 통(2026-12-24 오너 결정). (상태, 오류 코드).
 
-    통 하나를 보낼 때마다 그 통의 팀 표시(코드, 칸 중간까지면 `코드#덩어리 수`)를 `sent_units` 에
+    통 하나를 보낼 때마다 그 통의 칸 표시(코드, 칸 중간까지면 `코드#행 수`)를 `sent_units` 에
     적고 커밋한다. 중간에 실패하면 다음 시도는 적힌 것을 빼고 「이어서」 보낸다 — 같은 회차에 같은
-    팀(덩어리)이 두 번 가지 않는다. 그 사이
-    권한·근거 채널이 바뀌어 남은 팀이 없으면 이미 간 것으로 끝(`sent`), 처음부터 없으면 `empty`.
+    칸(행)이 두 번 가지 않는다. Slack 이 표를 거절하면 그 통은 글 대체본으로 보낸다
+    (`exec_team_report.post_message`). 그 사이 권한·근거 채널이 바뀌어 남은 칸이 없으면 이미 간
+    것으로 끝(`sent`), 처음부터 없으면 `empty`.
     """
     from . import exec_team_report as teams
 
@@ -613,8 +614,8 @@ def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
         cur.execute(_SENT_UNITS, (row["id"],))
         got = cur.fetchone() or {}
     done = [str(u) for u in got.get("sent_units") or ()]
-    parts = teams.render_parts(row["kind"], row["period_start"], blocks, skip=done)
-    if not parts:
+    messages = teams.render_messages(row["kind"], row["period_start"], blocks, skip=done)
+    if not messages:
         return ("sent" if done else "empty"), ""
     with conn.cursor() as cur:
         cur.execute(_LEASE, (row["id"],))
@@ -622,14 +623,17 @@ def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
     try:
         opened = client.conversations_open(users=row["slack_user"])
         dm = (opened.get("channel") or {}).get("id")
-        for text, codes in parts:
-            client.chat_postMessage(channel=dm, text=text, unfurl_links=False, unfurl_media=False)
-            with conn.cursor() as cur:
-                cur.execute(_ADD_SENT, (codes, row["id"]))
-            conn.commit()
     except Exception as exc:  # noqa: BLE001
         code = rep._code(exc)
         return ("failed" if code in PERMANENT else "queued"), code
+    tables: dict = {}
+    for message in messages:
+        code = teams.post_message(client, dm, message, tables=tables)
+        if code:
+            return ("failed" if code in PERMANENT else "queued"), code
+        with conn.cursor() as cur:
+            cur.execute(_ADD_SENT, (message.units, row["id"]))
+        conn.commit()
     return "sent", ""
 
 

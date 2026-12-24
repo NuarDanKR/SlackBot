@@ -15,7 +15,7 @@
 ```text
 VIP 근거 채널 ─▶ 채널 조직(`resolve`) ─▶ 팀(가장 가까운 team, 없으면 그 위 hq)
         ─▶ digest 블록(팀 칸 섹션만, 수집 중 채널) + 항목 없는 팀 자리 ─▶ org_report(view:exec_teams)
-보내는 순간: VIPBot 권한 · 근거 채널 · stale 로 다시 거른다 ─▶ 팀 경계에서 여러 통(1/n)
+보내는 순간: VIPBot 권한 · 근거 채널 · stale 로 다시 거른다 ─▶ 본부마다 표 한 통
 ```
 
 팀 묶기 규칙(`team_of`):
@@ -28,18 +28,27 @@ VIP 근거 채널 ─▶ 채널 조직(`resolve`) ─▶ 팀(가장 가까운 te
    본부 칸이 그 하위 팀보다 앞에 온다. **위험·문제가 있는 팀을 앞으로 올리지 않는다** — 날마다
    같은 자리에 같은 팀이 있어야 찾는다
 
-모양(2026-12-23 사용자 보고 반영): 조직 트리대로 **본부 머리(`■ 본부`) 한 번, 그 아래 팀(`━ 팀`)**.
-본부 칸 자신은 그 본부 아래 「본부 직속」 으로 먼저 온다. 위계는 em space(`org_report.INDENT`)로
-들여쓴다 — 팀 한 칸, 섹션 두 칸, 항목 세 칸. 팀 사이는 빈 줄.
+모양(2026-12-24 오너 결정 — 표 블록): **본부마다 한 통, 그 통에 Slack 표 하나**(`팀 | 구분 | 내용`).
+팀 이름은 그 팀 첫 행에만, 구분(섹션 제목)은 섹션 첫 행에만 적고 항목은 한 행씩이다(칸 안 줄바꿈이
+렌더되는지 문서에 없어 쓰지 않는다). 항목 없는 팀은 `팀 | — | 내용 없음` 한 행, 빈 섹션은
+`특이사항 없음`. 본부 칸 자신은 「본부 직속」. 제목은 보고 첫 통에만 —
+`📋 팀별 주간 요약 · 2026-12-14(월)~12-20(일)` / `📋 팀별 일일 요약 · 2026-12-22(화)`(`report_title`).
+시험 발송도 똑같다(「[시험]」·통 번호 없음).
 
-여러 통 규칙(`render_parts`): Slack 본문 상한(`org_report.MESSAGE_MAX_CHARS`)을 넘으면 잘라 버리지
-않고 **팀 경계에서** 나눠 `(1/3)` 처럼 번호를 단다. 같은 본부가 다음 통으로 이어지면 그 통 첫머리에
-`■ 본부 (이어서)`. 한 팀 칸이 혼자 상한을 넘으면 칸 안 **섹션·항목 경계에서**(항목 한가운데는 자르지
-않는다) 나누고 다음 통에 `■ 본부 (이어서)`·`━ 팀 (이어서)`(섹션 중간이면 섹션 제목 `(이어서)`)를 다시
-단다. 보낸 팀은 전달 행(`org_report_delivery.sent_units`)에 통마다 적어(칸 중간까지 간 팀은
-`코드#보낸 덩어리 수`), 중간에 실패해 다시 보낼 때 이미 보낸 것을 다시 보내지 않는다(「이어서」).
-통 수 상한은 두지 않는다 — 다 싣는 것이 사용자 결정이고, Slack 속도 제한에 걸리면 그 자리에서
-멈췄다가 재시도가 「이어서」 보낸다.
+표 한도(https://docs.slack.dev/reference/block-kit/blocks/table-block): 100행·20열, 한 메시지 표 칸
+글자 합 10,000자. 넘으면 **칸 경계에서**, 칸 하나가 혼자 넘으면 **행(항목) 경계에서** 같은 본부의
+다음 통으로 나누고 머리에 `■ 본부 (이어서)`, 첫 행 팀 칸에 `팀 (이어서)`(섹션 중간이면 구분 칸도).
+통마다 글 대체본(`text`, 예전 mrkdwn 트리 — 팀 한 칸·섹션 두 칸·항목 세 칸 em space 들여쓰기)을 함께
+싣는다. Slack 이 표를 거절하면(`invalid_blocks` 등) 고정 코드 `exec_teams_table_rejected` 를 남기고
+그 통을 글로 다시 보낸다 — 내용을 잃지 않는다(`post_message`). 보낸 칸은 전달 행
+(`org_report_delivery.sent_units`)에 통마다 적어(칸 중간까지 간 팀은 `코드#보낸 행 수`), 중간에 실패해
+다시 보낼 때 이미 보낸 것을 다시 보내지 않는다(제목 없이 「이어서」).
+
+2026-12-24 오너 결정 — 이름에 조직 코드도 조직표의 팀·본부 이름도 없는 근거 채널(`NO_CODE`, 지금은
+tec 워크스페이스의 프로젝트 채널)은 버리지 않고 **채널 하나가 한 칸**이다. 행 이름은 채널의 원래
+이름(앞 `#` 만 뗀다 — 채널 이름이 곧 프로젝트 이름), 본부 메시지들 뒤에 워크스페이스 표시 이름
+머리로 한 통씩. 워크스페이스 이름을 코드에 적지 않고, 보고에 규칙 설명 문구를 싣지 않는다.
+조직표에 없는 코드(`CODE_NOT_IN_CHART`, 잘못 만든 채널)는 지금처럼 싣지 않는다.
 
 2026-12-23 사용자 결정(시험 발송 뒤):
 
@@ -47,7 +56,7 @@ VIP 근거 채널 ─▶ 채널 조직(`resolve`) ─▶ 팀(가장 가까운 te
   파일·채널을 열 수 없다. 근거 좌표(`refs`)는 저장된 블록(`org_report.blocks`)에 그대로 남고,
   받는 사람별 VIPBot 권한·근거 채널·stale 거르기도 그대로다(원칙 2 의 이 보고 한정 예외)
 - **머리는 제목 한 줄뿐** — 안내 문구·「위험요인·문제점이 있는 팀」 줄을 싣지 않는다
-- **「외 N건」 없이 다 싣는다** — 길면 위 규칙대로 여러 통
+- **「외 N건」 없이 다 싣는다** — 길면 위 규칙대로 같은 본부의 다음 통
 - **VIP 근거 채널이 있는 팀은 늘 보인다** — 그 기간 항목이 없으면 `━ 팀` 아래 `내용 없음` 한 줄.
   채널 → 팀은 `resolve` 가 정한다: 채널명 규칙(`channels.parse`) → 이름 속 조직 코드 → 조직표의
   팀·본부 이름. 이름은 아카이브 원문 머리, 없으면 근거 채널 등록 때 적힌 이름
@@ -58,7 +67,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from . import org_report as rep
 from .orgsearch import OWN_COMPANY_CODE
@@ -73,10 +82,10 @@ EMPTY_TEAM = "내용 없음"
 #: 항목 문장 하나의 최대 글자 수. digest 문장은 이보다 훨씬 짧다 — 통 하나를 넘는 문장을 막는
 #: 마지막 수단일 뿐 「외 N건」 같은 줄이기가 아니다.
 ITEM_TEXT_HARD_MAX = 1_500
-#: 통 머리 뒤 번호(「(이어서 12/12)」) 자리.
-MARKER_RESERVE = 20
 #: 칸 중간까지 보낸 팀의 `sent_units` 표시 — `코드#보낸 덩어리 수`.
 PARTIAL = "#"
+#: 조직에 안 묶이는 근거 채널의 칸 종류 — 채널 하나가 한 칸(행 이름은 채널의 원래 이름).
+CHANNEL = "channel"
 
 
 # ---------------------------------------------------------------------------
@@ -339,12 +348,51 @@ def _team_fields(team: Team) -> dict:
     }
 
 
+_WORKSPACE_LABELS_SQL = "SELECT key, label FROM workspace"
+
+
+def workspace_labels(conn) -> dict[str, str]:
+    """워크스페이스 표시 이름(콘솔 레지스트리). 못 읽으면 빈 dict — 키를 그대로 쓴다."""
+    try:
+        if hasattr(conn, "transaction"):
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(_WORKSPACE_LABELS_SQL)
+                rows = cur.fetchall()
+        else:
+            with conn.cursor() as cur:
+                cur.execute(_WORKSPACE_LABELS_SQL)
+                rows = cur.fetchall()
+    except Exception:  # noqa: BLE001 - 표시 이름일 뿐이다
+        return {}
+    return {str(r["key"]): str(r.get("label") or r["key"]).strip() for r in rows or ()}
+
+
+def channel_title(name: str) -> str:
+    """채널 칸의 행 이름 — 채널의 원래 이름(앞 `#` 만 뗀다). 규칙에 맞는 이름이면 출처 이름."""
+    from .channels import source_label
+
+    return source_label(name).lstrip("#").strip()
+
+
+def channel_team(r: Resolved, labels: dict[str, str]) -> Team:
+    """조직에 안 묶이는 근거 채널(이름에 조직 코드·조직 이름이 없다) — 채널 하나가 한 칸.
+
+    2026-12-24 오너 결정: 그런 채널은 채널 이름이 곧 프로젝트 이름이다(지금은 tec 워크스페이스).
+    버리지 않고 채널별로 싣고, 워크스페이스 표시 이름 아래 묶는다. 워크스페이스 이름을 코드에
+    적지 않는다 — 규칙(`NO_CODE`)으로 정한다. 보고에 이 규칙을 설명하는 문구는 싣지 않는다.
+    """
+    name = channel_title(r.name) or r.channel_id
+    group = labels.get(r.workspace) or r.workspace
+    return Team(f"{r.workspace}:{r.channel_id}", name, CHANNEL, group, (r.workspace, r.channel_id))
+
+
 def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tuple[list[dict], list]:
     """VIP 근거 채널의 그 기간 digest 블록(팀 칸 섹션만)에 팀 표시를 단다. (블록, 넣은 digest id).
 
     항목이 없는 근거 채널(수집 중이 아니거나 그 기간 기록이 없다)도 **항목 없는 자리 블록**
-    (`items: []`)으로 남긴다 — 그 팀이 「내용 없음」 으로 보이게. 태영 조직에 안 묶이는 채널은
-    싣지 않는다. 보내는 순간에 근거 채널·stale 을 다시 거른다(`live_blocks`).
+    (`items: []`)으로 남긴다 — 그 팀이 「내용 없음」 으로 보이게. 이름에 조직 코드도 조직 이름도
+    없는 채널(`NO_CODE`)은 채널 하나가 한 칸이다(`channel_team`). 조직표에 없는 코드(오타)·
+    계열사·비활성 조직 채널은 싣지 않는다. 보내는 순간에 근거 채널·stale 을 다시 거른다.
     """
     from . import channel_digest_batch as batch
 
@@ -352,12 +400,18 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
     sources = frozenset(sources or ())
     if not sources:
         return [], []
-    resolved = [r for r in resolve(conn, root, sources, active, team_tree(conn)) if r.team]
-    if not resolved:
+    got_all = resolve(conn, root, sources, active, team_tree(conn))
+    loose = [r for r in got_all if r.team is None and r.reason == NO_CODE]
+    labels = workspace_labels(conn) if loose else {}
+    placed = {(r.workspace, r.channel_id): (r, r.team) for r in got_all if r.team}
+    for r in loose:
+        placed[(r.workspace, r.channel_id)] = (r, channel_team(r, labels))
+    if not placed:
         return [], []
-    teams = {(r.workspace, r.channel_id): r for r in resolved}
     mine = [
-        rep.OrgChannel(r.workspace, r.channel_id, r.name, r.org_code) for r in resolved if r.active
+        rep.OrgChannel(r.workspace, r.channel_id, r.name, r.org_code)
+        for r, _team in placed.values()
+        if r.active
     ]
     got, _used = rep.assemble(conn, kind, start, mine, root=root)
     order = {key: i for i, key in enumerate(SECTIONS)}
@@ -368,11 +422,10 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
             continue
         items.sort(key=lambda i: order[i["section"]])  # 안정 정렬 — 섹션 안 순서는 digest 그대로
         key = (block["workspace"], block["channelId"])
-        blocks.append({**block, "items": items, **_team_fields(teams[key].team)})
+        blocks.append({**block, "items": items, **_team_fields(placed[key][1])})
         used.append(block["digestId"])
         filled.add(key)
-    for r in resolved:
-        key = (r.workspace, r.channel_id)
+    for key, (r, team) in placed.items():
         if key in filled:
             continue
         blocks.append(
@@ -381,10 +434,17 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
                 "channelId": r.channel_id,
                 "label": rep.OrgChannel(r.workspace, r.channel_id, r.name, r.org_code).label,
                 "items": [],
-                **_team_fields(r.team),
+                **_team_fields(team),
             }
         )
-    blocks.sort(key=lambda b: (order_key(b["teamPath"]), b["workspace"], b["channelId"]))
+    blocks.sort(
+        key=lambda b: (
+            b.get("teamKind") == CHANNEL,
+            order_key(b["teamPath"]) if b.get("teamKind") != CHANNEL else (),
+            b["workspace"],
+            b["channelId"],
+        )
+    )
     return blocks, used
 
 
@@ -438,7 +498,14 @@ def group(blocks: list[dict]) -> list[Cell]:
                 [],
             )
         cell.blocks.append(b)
-    return sorted(cells.values(), key=lambda c: (order_key(c.path), c.code))
+    return sorted(cells.values(), key=_cell_order)
+
+
+def _cell_order(cell: Cell) -> tuple:
+    """본부·팀 칸은 조직 트리 순, 채널 칸은 그 뒤 워크스페이스 이름·채널 이름 순."""
+    if cell.kind == CHANNEL:
+        return (1, (), cell.hq, cell.name, cell.code)
+    return (0, order_key(cell.path), "", "", cell.code)
 
 
 def _items(cell: Cell, section: str) -> list[dict]:
@@ -456,24 +523,34 @@ def _items(cell: Cell, section: str) -> list[dict]:
     return out
 
 
-def _item_line(item: dict, pad: str = "", kind: str = "daily") -> str:
-    """항목 한 줄 — digest 문장 그대로(마스킹·escape). 주간만 짧은 원문 날짜(`12-17`).
-
-    첨부 링크·표시는 달지 않는다(2026-12-23 사용자 결정 — 다른 워크스페이스 파일은 열리지 않는다).
-    """
+def _item_text(item: dict, kind: str = "daily") -> tuple[str, str]:
+    """항목 문장(마스킹·길이 상한, escape 전)과 끝 날짜 표시. 주간만 짧은 원문 날짜(`12-17`)."""
     from .sensitive_mask import mask_sensitive
 
     text = mask_sensitive(str(item.get("text") or "")).text
     if len(text) > ITEM_TEXT_HARD_MAX:
         text = text[: ITEM_TEXT_HARD_MAX - 1].rstrip() + "…"
     marks = rep.item_day_mark(item, kind)  # 일일은 날짜 없음, 주간은 `12-17`
-    tail = f" ({' · '.join(marks)})" if marks else ""
+    return text, (f" ({' · '.join(marks)})" if marks else "")
+
+
+def _item_line(item: dict, pad: str = "", kind: str = "daily") -> str:
+    """항목 한 줄(mrkdwn) — digest 문장 그대로(마스킹·escape).
+
+    첨부 링크·표시는 달지 않는다(2026-12-23 사용자 결정 — 다른 워크스페이스 파일은 열리지 않는다).
+    """
+    text, tail = _item_text(item, kind)
     return f"{pad}• {rep.slack_escape(text)}{tail}"
 
 
 def hq_of(cell: Cell) -> str:
-    """칸이 놓일 본부 이름 — 본부 칸은 자기 자신, 팀 칸은 그 위 본부. 없으면 빈 값(본부 없이 맨 위)."""
+    """칸이 놓일 본부 이름 — 본부 칸은 자기 자신, 팀·채널 칸은 그 위 묶음(본부·워크스페이스)."""
     return cell.name if cell.kind == "hq" else cell.hq
+
+
+def group_of(cell: Cell) -> tuple[bool, str]:
+    """메시지 묶음 — (채널 칸인가, 본부·워크스페이스 이름). 본부 묶음이 먼저다."""
+    return cell.kind == CHANNEL, hq_of(cell)
 
 
 def hq_head(name: str, *, cont: bool = False) -> str:
@@ -486,40 +563,52 @@ def _pads(cell: Cell) -> tuple[str, str, str]:
     return pad, pad + rep.INDENT, pad + rep.INDENT * 2
 
 
+def cell_label(cell: Cell) -> str:
+    """칸 이름(escape 전) — 본부 칸 자신은 「본부 직속」."""
+    return "본부 직속" if cell.kind == "hq" else cell.name
+
+
 def team_head(cell: Cell, *, cont: bool = False) -> str:
     pad, _sec, _item = _pads(cell)
-    name = "본부 직속" if cell.kind == "hq" else rep.slack_escape(cell.name)
-    return f"{pad}━ *{name}*" + (" (이어서)" if cont else "")
+    return f"{pad}━ *{rep.slack_escape(cell_label(cell))}*" + (" (이어서)" if cont else "")
 
 
 @dataclass(frozen=True)
 class Chunk:
-    """칸 안에서 나눌 수 있는 가장 작은 덩어리 — 항목 한가운데는 자르지 않는다."""
+    """칸 안에서 나눌 수 있는 가장 작은 덩어리 = 표 한 행 — 항목 한가운데는 자르지 않는다."""
 
     section: str
     #: 섹션 제목 줄로 시작하나. 아니면(섹션 둘째 항목부터) 이어 받는 통에 제목을 다시 단다.
     opens: bool
+    #: 글 대체본(mrkdwn) 줄.
     text: str
+    #: 표 행의 「구분」(섹션 제목, 항목 없는 팀은 `—`)·「내용」 칸(escape 전 평문).
+    label: str = ""
+    plain: str = ""
 
 
 def chunks(cell: Cell, kind: str = "daily") -> list[Chunk]:
-    """칸 본문(팀 줄 뒤) 덩어리. 항목이 하나도 없으면 「내용 없음」 한 줄.
+    """칸 본문(팀 줄 뒤) 덩어리 = 표 행. 항목이 하나도 없으면 「내용 없음」 한 줄.
 
     섹션 제목은 첫 항목과 한 덩어리다 — 제목만 앞 통 끝에 남지 않게.
     """
-    _pad, sec, item = _pads(cell)
+    _pad, sec, pad = _pads(cell)
     filled = {s: _items(cell, s) for s in SECTIONS}
     if not any(filled.values()):
-        return [Chunk("", True, f"{sec}{EMPTY_TEAM}")]
+        return [Chunk("", True, f"{sec}{EMPTY_TEAM}", "—", EMPTY_TEAM)]
     out = []
     for section in SECTIONS:
         title = rep.SECTION_TITLES[section]
         items = filled[section]
         if not items:
-            out.append(Chunk(section, True, f"{sec}*{title}* {EMPTY_CELL}"))
+            out.append(Chunk(section, True, f"{sec}*{title}* {EMPTY_CELL}", title, EMPTY_CELL))
             continue
-        out.append(Chunk(section, True, f"{sec}*{title}*\n{_item_line(items[0], item, kind)}"))
-        out.extend(Chunk(section, False, _item_line(i, item, kind)) for i in items[1:])
+        for n, item in enumerate(items):
+            text, tail = _item_text(item, kind)
+            line = f"{pad}• {rep.slack_escape(text)}{tail}"
+            if n == 0:
+                line = f"{sec}*{title}*\n{line}"
+            out.append(Chunk(section, n == 0, line, title, text + tail))
     return out
 
 
@@ -529,23 +618,12 @@ def section_cont(cell: Cell, section: str) -> str:
 
 
 def render_cell(cell: Cell, kind: str = "daily") -> str:
-    """칸 하나 — 트리 모양(본부 ■ ▸ 팀 ━ ▸ 섹션 ▸ 항목). 본부 머리는 `render_parts` 가 단다.
-
-    본부 아래 칸은 한 칸(`rep.INDENT`) 들어가고, 본부 칸 자신은 「본부 직속」 으로 보인다.
-    본부가 없는 칸은 들여쓰지 않는다. 항목은 줄이지 않고 다 싣는다.
-    """
+    """칸 하나 — 트리 모양(본부 ■ ▸ 팀 ━ ▸ 섹션 ▸ 항목). 본부 머리는 `render_messages` 가 단다."""
     return "\n".join([team_head(cell), *(c.text for c in chunks(cell, kind))])
 
 
-def _mark(head: str, marker: str) -> str:
-    if not marker:
-        return head
-    first, sep, rest = head.partition("\n")
-    return f"{first} {marker}{sep}{rest}"
-
-
 def _progress(skip) -> tuple[set[str], dict[str, int]]:
-    """`sent_units` → (다 보낸 팀, 칸 중간까지 보낸 팀 → 보낸 덩어리 수)."""
+    """`sent_units` → (다 보낸 칸, 칸 중간까지 보낸 칸 → 보낸 행 수)."""
     done, partial = set(), {}
     for unit in skip or ():
         code, sep, count = str(unit).partition(PARTIAL)
@@ -556,112 +634,263 @@ def _progress(skip) -> tuple[set[str], dict[str, int]]:
     return done, partial
 
 
-def render_parts(
-    kind: str,
-    start: date,
-    blocks: list[dict],
-    *,
-    head: str = "",
-    skip=(),
-    title: str = TITLE,
-) -> list[tuple[str, list[str]]]:
-    """보낼 통들 — `[(본문, 그 통에 실린 팀 표시)]`. 항목이 하나도 없으면 빈 목록.
+# ---------------------------------------------------------------------------
+# 제목 · 표 메시지 (2026-12-24 오너 결정 — 본부마다 표 한 통)
+# ---------------------------------------------------------------------------
 
-    팀 표시는 다 실은 팀은 코드, 칸 중간까지 실은 팀은 `코드#덩어리 수` 다. `skip` 은 이미 보낸
-    표시다(다시 보내기 — 「이어서」). `head` 를 주면 첫 줄 머리를 바꾼다. 머리는 제목 한 줄뿐이다.
+_WEEKDAYS = "월화수목금토일"
+
+
+def _day(d: date, *, year: bool = True) -> str:
+    text = d.isoformat() if year else d.strftime("%m-%d")
+    return f"{text}({_WEEKDAYS[d.weekday()]})"
+
+
+def report_title(kind: str, start: date) -> str:
+    """보고 제목 — 시험 발송도 같다. `start` 는 KST 날짜(일일=그날, 주간=그 주 월요일)."""
+    if kind == "weekly":
+        end = start + timedelta(days=6)
+        return f"📋 팀별 주간 요약 · {_day(start)}~{_day(end, year=False)}"
+    return f"📋 팀별 일일 요약 · {_day(start)}"
+
+
+#: Slack 표 블록 한도(https://docs.slack.dev/reference/block-kit/blocks/table-block, 2026-12-24 확인):
+#: 표 하나 100행(머리 행 포함)·20열, 한 메시지의 모든 표 칸 글자 합 10,000자.
+TABLE_MAX_ROWS = 100
+TABLE_MAX_CHARS = 10_000
+#: 칸 글자 합 예산 — 한도보다 여유를 둔다(Slack 이 세는 방식이 우리와 조금 달라도 넘지 않게).
+TABLE_CHAR_BUDGET = 9_000
+COLUMNS = ("팀", "구분", "내용")
+#: 빈 칸 — 빈 문자열이 허용되는지 문서에 없어 공백 한 글자(em space)를 넣는다.
+BLANK = rep.INDENT
+#: 표를 Slack 이 거절했을 때 남기는 고정 코드(그 통은 글 대체본으로 다시 보낸다).
+TABLE_REJECTED = "exec_teams_table_rejected"
+#: 표 자체를 받지 않는 오류 — 이것이면 글로 다시 보낸다. 다른 오류(속도 제한 등)는 재시도로.
+_TABLE_ERRORS = frozenset({"invalid_blocks", "invalid_blocks_format", "invalid_arguments"})
+
+
+@dataclass
+class Message:
+    """보낼 한 통 — 본부(또는 워크스페이스) 하나의 표. 길면 같은 묶음이 「(이어서)」 로 여러 통."""
+
+    #: 글 대체본(mrkdwn) — 알림·표를 못 그리는 곳에 보이고, 표가 거절되면 이것을 보낸다.
+    text: str
+    blocks: list[dict]
+    #: 이 통에 실린 칸 표시 — 다 실은 칸은 코드, 칸 중간까지면 `코드#행 수`(`sent_units`).
+    units: list[str]
+    group: str
+
+
+def _cell(text: str) -> dict:
+    return {"type": "raw_text", "text": text or BLANK}
+
+
+def _row_chars(row: list[str]) -> int:
+    return sum(len(x) for x in row)
+
+
+@dataclass
+class _Part:
+    cell: Cell
+    rows: list[Chunk]
+    cont: bool
+
+
+def _table_rows(part: _Part) -> list[list[str]]:
+    out = []
+    for n, chunk in enumerate(part.rows):
+        team = ""
+        label = chunk.label if chunk.opens else ""
+        if n == 0:
+            team = cell_label(part.cell) + (" (이어서)" if part.cont else "")
+            if part.cont and not chunk.opens:
+                label = f"{chunk.label} (이어서)"
+        out.append([team, label, chunk.plain])
+    return out
+
+
+def _message(title: str, head: str, parts: list[_Part], units: list[str], name: str) -> Message:
+    lines = [title, ""] if title else []
+    if head:
+        lines.append(head)
+    rows = [list(COLUMNS)]
+    for i, part in enumerate(parts):
+        if i or not head:
+            lines.append("")
+        lines.append(team_head(part.cell, cont=part.cont))
+        if part.cont and part.rows and not part.rows[0].opens:
+            lines.append(section_cont(part.cell, part.rows[0].section))
+        lines.extend(c.text for c in part.rows)
+        rows.extend(_table_rows(part))
+    blocks: list[dict] = []
+    if title:
+        blocks.append({"type": "header", "text": {"type": "plain_text", "text": title}})
+    if head:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": head}})
+    blocks.append(
+        {
+            "type": "table",
+            "column_settings": [{"is_wrapped": True}] * len(COLUMNS),
+            "rows": [[_cell(x) for x in row] for row in rows],
+        }
+    )
+    text = "\n".join(lines).strip("\n")
+    return Message(text, blocks, list(units), name)
+
+
+class _Packer:
+    """한 묶음(본부·워크스페이스)을 표 한도 안의 통들로 채운다."""
+
+    def __init__(self, out: list[Message], name: str, cont: bool, title: str):
+        self.out, self.name, self.cont, self.title = out, name, cont, title
+        self.parts: list[_Part] = []
+        self.units: list[str] = []
+        self.rows = 0
+        self.chars = _row_chars(list(COLUMNS))
+
+    def fits(self, rows: int, chars: int) -> bool:
+        return self.rows + rows <= TABLE_MAX_ROWS - 1 and self.chars + chars <= TABLE_CHAR_BUDGET
+
+    def flush(self) -> None:
+        if not self.parts:
+            return
+        head = hq_head(self.name, cont=self.cont) if self.name else ""
+        self.out.append(_message(self.title, head, self.parts, self.units, self.name))
+        self.title, self.cont = "", True
+        self.parts, self.units = [], []
+        self.rows, self.chars = 0, _row_chars(list(COLUMNS))
+
+
+def _part_chars(part: _Part) -> int:
+    return sum(_row_chars(r) for r in _table_rows(part))
+
+
+def render_messages(kind: str, start: date, blocks: list[dict], *, skip=()) -> list[Message]:
+    """보낼 통들 — 본부마다 표 한 통(조직 트리 순), 그 뒤 워크스페이스 묶음(채널 칸). 항목이
+    하나도 없으면 빈 목록.
+
+    제목은 보고의 첫 통에만 단다. `skip` 은 이미 보낸 칸 표시(`sent_units`)다 — 다시 보낼 때는 남은
+    칸만, 제목 없이 보내고, 이미 일부가 간 묶음은 머리에 「(이어서)」 를 단다. 표 한도(행·글자)를
+    넘으면 칸 경계에서, 칸 하나가 혼자 넘으면 행(항목) 경계에서 같은 묶음의 다음 통으로 나눈다.
     """
     cells = group(blocks)
     if not any(_items(c, s) for c in cells for s in SECTIONS):
         return []
     done, partial = _progress(skip)
-    resumed = bool(skip)
-    cells = [c for c in cells if c.code not in done]
-    if not cells:
-        return []
-    base = (head or rep.report_head(title, kind, start)).split("\n", 1)[0]
-    room = rep.MESSAGE_MAX_CHARS - MARKER_RESERVE
-
-    packs: list[dict] = []
-
-    def open_pack() -> dict:
-        pack = {"lines": [base], "units": [], "size": len(base), "hq": None}
-        packs.append(pack)
-        return pack
-
-    def add(pack: dict, lines: list[str]) -> None:
-        pack["lines"].extend(lines)
-        pack["size"] += sum(len(x) + 1 for x in lines)
-
-    def lead(pack: dict, cell: Cell, *, cont: bool) -> list[str]:
-        """칸 앞 줄 — 본부가 바뀌면(또는 통 첫 칸이면) 본부 머리, 아니면 빈 줄 하나."""
-        hq = hq_of(cell)
-        if hq and hq != pack["hq"]:
-            previous = packs[-2]["hq"] if len(packs) > 1 and not pack["units"] else None
-            return ["", hq_head(hq, cont=cont or (not pack["units"] and hq == previous))]
-        return [""]
-
-    def cost(lines: list[str]) -> int:
-        return sum(len(x) + 1 for x in lines)
-
-    pack = open_pack()
+    started = {group_of(c) for c in cells if c.code in done or c.code in partial}
+    title = "" if skip else report_title(kind, start)
+    groups: list[tuple[tuple[bool, str], list[Cell]]] = []
     for cell in cells:
-        sent = partial.get(cell.code, 0)
-        body = chunks(cell, kind)
-        sent = min(sent, len(body) - 1) if sent else 0
-        rest = body[sent:]
-        cont = sent > 0
-        first = [team_head(cell, cont=cont)]
-        if cont and not rest[0].opens:
-            first.append(section_cont(cell, rest[0].section))
-        whole = first + [c.text for c in rest]
-        if pack["units"] and pack["size"] + cost(lead(pack, cell, cont=False) + whole) > room:
-            pack = open_pack()  # 팀 경계에서 다음 통
-        lines = lead(pack, cell, cont=cont) + whole
-        if pack["size"] + cost(lines) <= room:
-            add(pack, lines)
-            pack["units"].append(cell.code)
-            pack["hq"] = hq_of(cell)
+        if cell.code in done:
             continue
-        # 한 팀 칸이 혼자 한 통을 넘는다 — 섹션·항목 경계에서 나눈다
-        add(pack, lead(pack, cell, cont=cont) + first)
-        pack["hq"] = hq_of(cell)
-        count = sent
-        for n, chunk in enumerate(rest):
-            if n and pack["size"] + len(chunk.text) + 1 > room:
-                pack["units"].append(f"{cell.code}{PARTIAL}{count}")
-                pack = open_pack()
-                again = [*lead(pack, cell, cont=True), team_head(cell, cont=True)]
-                if not chunk.opens:
-                    again.append(section_cont(cell, chunk.section))
-                add(pack, again)
-                pack["hq"] = hq_of(cell)
-            add(pack, [chunk.text])
-            count += 1
-        pack["units"].append(cell.code)
-    packs = [p for p in packs if p["units"]]
-    total = len(packs)
-    out = []
-    for i, p in enumerate(packs, 1):
-        if total == 1 and not resumed:
-            marker = ""
+        key = group_of(cell)
+        if groups and groups[-1][0] == key:
+            groups[-1][1].append(cell)
         else:
-            marker = f"({'이어서 ' if resumed else ''}{i}/{total})"
-        lines = [_mark(p["lines"][0], marker), *p["lines"][1:]]
-        out.append(("\n".join(lines), list(p["units"])))
+            groups.append((key, [cell]))
+    out: list[Message] = []
+    for key, members in groups:
+        pack = _Packer(out, key[1], key in started, title)
+        for cell in members:
+            body = chunks(cell, kind)
+            sent = min(partial.get(cell.code, 0), len(body) - 1)
+            whole = _Part(cell, body[sent:], sent > 0)
+            size = _part_chars(whole)
+            if pack.parts and not pack.fits(len(whole.rows), size):
+                pack.flush()  # 칸 경계에서 다음 통
+            if pack.fits(len(whole.rows), size):
+                pack.parts.append(whole)
+                pack.units.append(cell.code)
+                pack.rows += len(whole.rows)
+                pack.chars += size
+                continue
+            # 칸 하나가 혼자 한 통을 넘는다 — 행(항목) 경계에서 나눈다
+            count, part = sent, _Part(cell, [], sent > 0)
+            pack.parts.append(part)
+            for chunk in whole.rows:
+                before = _part_chars(part)
+                after = _part_chars(_Part(cell, [*part.rows, chunk], part.cont))
+                if part.rows and not pack.fits(1, after - before):
+                    pack.units.append(f"{cell.code}{PARTIAL}{count}")
+                    pack.flush()
+                    part = _Part(cell, [], True)
+                    pack.parts.append(part)
+                    before, after = 0, _part_chars(_Part(cell, [chunk], True))
+                part.rows.append(chunk)
+                pack.rows += 1
+                pack.chars += after - before
+                count += 1
+            pack.units.append(cell.code)
+        pack.flush()
+        title = pack.title
     return out
 
 
+def _split_text(text: str, limit: int) -> list[str]:
+    """글 대체본을 줄 경계에서 `limit` 이하 덩어리로(표가 거절됐을 때만)."""
+    out, cur = [], ""
+    for line in text.split("\n"):
+        if cur and len(cur) + 1 + len(line) > limit:
+            out.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        out.append(cur)
+    return out
+
+
+def post_message(client, channel: str, message: Message, *, tables: dict | None = None) -> str:
+    """한 통을 보낸다 — 표 블록 + 글 대체본. 보냈으면 빈 값, 아니면 Slack 오류 코드(예외 아님).
+
+    Slack 이 표를 거절하면(`invalid_blocks` 등) 고정 코드로 남기고 그 통을 글 대체본으로 다시 보낸다
+    — 내용을 잃지 않는다. `tables` 를 넘기면 거절 뒤 같은 받는 사람의 다음 통은 곧장 글로 보낸다.
+    """
+    import logging
+
+    tables = {} if tables is None else tables
+    if not tables.get("off"):
+        try:
+            client.chat_postMessage(
+                channel=channel,
+                text=message.text,
+                blocks=message.blocks,
+                unfurl_links=False,
+                unfurl_media=False,
+            )
+            return ""
+        except Exception as exc:  # noqa: BLE001
+            code = rep._code(exc)
+            if code not in _TABLE_ERRORS:
+                return code
+            logging.getLogger(__name__).warning("%s slack=%s", TABLE_REJECTED, code)
+            tables["off"] = code
+    for piece in _split_text(message.text, rep.MESSAGE_MAX_CHARS):
+        try:
+            client.chat_postMessage(
+                channel=channel, text=piece, unfurl_links=False, unfurl_media=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            return rep._code(exc)
+    return ""
+
+
 __all__ = [
+    "CHANNEL",
+    "COLUMNS",
     "EMPTY_CELL",
     "EMPTY_TEAM",
     "KEY",
     "SECTIONS",
+    "TABLE_REJECTED",
     "TITLE",
+    "Message",
     "Resolved",
     "Team",
     "chunks",
     "collect",
     "group",
+    "group_of",
     "has_items",
     "hq_head",
     "hq_of",
@@ -669,10 +898,13 @@ __all__ = [
     "name_codes",
     "order_key",
     "org_of_name",
+    "post_message",
     "registered_names",
     "render_cell",
-    "render_parts",
+    "render_messages",
+    "report_title",
     "resolve",
     "team_of",
     "team_tree",
+    "workspace_labels",
 ]
