@@ -373,6 +373,17 @@ def workspace_labels(conn) -> dict[str, str]:
     return {str(r["key"]): str(r.get("label") or r["key"]).strip() for r in rows or ()}
 
 
+#: 보고에서 빼는 채널의 업무명 — 그 워크스페이스 내용을 사람이 이미 요약해 올리는 채널이라 실으면
+#: 같은 내용이 두 번 나온다(2026-12-24 오너 결정). 채널명 마지막 `_`·`-` 뒤 업무명으로 본다.
+SUMMARY_TASKS = frozenset({"정기업데이트"})
+
+
+def is_summary_channel(name: str) -> bool:
+    """`…_정기업데이트` 처럼 요약을 다시 올리는 채널인가(팀별 중요사항 일일·주간 모두에서 뺀다)."""
+    task = re.split(r"[_-]", str(name or "").strip().lstrip("#"))[-1].strip()
+    return task in SUMMARY_TASKS
+
+
 def channel_title(name: str) -> str:
     """채널 칸의 행 이름 — 채널의 원래 이름(앞 `#` 만 뗀다). 규칙에 맞는 이름이면 출처 이름."""
     from .channels import source_label
@@ -406,7 +417,9 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
     sources = frozenset(sources or ())
     if not sources:
         return [], []
-    got_all = resolve(conn, root, sources, active, team_tree(conn))
+    got_all = [
+        r for r in resolve(conn, root, sources, active, team_tree(conn)) if not is_summary_channel(r.name)
+    ]
     loose = [r for r in got_all if r.team is None and r.reason == NO_CODE]
     labels = workspace_labels(conn) if loose else {}
     placed = {(r.workspace, r.channel_id): (r, r.team) for r in got_all if r.team}
@@ -902,10 +915,7 @@ CANVAS_FAILED = "exec_teams_canvas_failed"
 #: Slack 문서상 `document_content` 상한(1 MiB). 넘으면 만들지 않고 표 메시지로.
 CANVAS_MAX_BYTES = 1_048_576
 #: 첫 블록 — 생성 문서 표식(수집 제외, 원칙 1 조건 5). `canvas_answer.REPORT_DISCLAIMER_MARK` 를 담는다.
-CANVAS_NOTICE = (
-    "> VIPBot이 팀 채널 요약을 모아 자동으로 만든 AI 문서입니다. "
-    "숫자·날짜가 원문과 다르면 원문이 우선입니다."
-)
+CANVAS_NOTICE = "> VIPBot이 각 팀별 내용을 수집하여 자동 생성한 보고서입니다."
 #: `sent_units` 의 Canvas 진행 표시 — 칸 코드와 섞이지 않게 `@` 로 시작한다.
 U_CANVAS = "@canvas:"
 U_LINK = "@link:"
@@ -972,10 +982,7 @@ def canvas_markdown(kind: str, blocks: list[dict]) -> str:
     if not any(_items(c, s) for c in cells for s in SECTIONS):
         return ""
     groups = _groups(cells)
-    names = [name for (_ch, name), _m in groups if name]
     lines: list[str] = []
-    if len(names) > 1:
-        lines += [" · ".join(_md(n) for n in dict.fromkeys(names)), ""]
     for n, ((_ch, name), members) in enumerate(groups):
         if n or lines:
             lines += ["---", ""]

@@ -116,8 +116,11 @@ def test_canvas_markdown_layout(monkeypatch):
     assert md.startswith(teams.CANVAS_NOTICE + "\n\n")
     assert canvas_answer.REPORT_DISCLAIMER_MARK in md.split("\n")[0]
     assert _headings(md, "#") == []
-    # 목차 한 줄 → 본부(조직 트리 순) → 워크스페이스 프로젝트 묶음
-    assert "경영본부 · 토목본부 · 투자사업본부 · 가상PF" in md
+    # 머리 문구 한 줄뿐 — 원문 우선 문장·본부 목차 줄 없음(2026-12-24 오너 결정)
+    assert teams.CANVAS_NOTICE == "> VIPBot이 각 팀별 내용을 수집하여 자동 생성한 보고서입니다."
+    assert "원문이 우선" not in md
+    assert " · " not in md.split("## ")[0]
+    assert md.split("\n")[2] == "## ■ 경영본부"
     assert _headings(md, "##") == ["■ 경영본부", "■ 토목본부", "■ 투자사업본부", "■ 가상PF"]
     names = _headings(md, "###")
     assert names == [

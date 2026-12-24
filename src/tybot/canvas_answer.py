@@ -36,11 +36,13 @@ VIP_TITLE_SUFFIX = " · VIPBot"
 TITLE_SUFFIXES = (TITLE_SUFFIX, VIP_TITLE_SUFFIX)
 #: VIPBot 「팀별 중요사항」 Canvas(2026-12-24 오너 결정)의 첫 블록 표식. 정기 보고라 「요청 시점」
 #: 문구가 맞지 않고, 출처 줄을 싣지 않는 보고라 「아래 출처」 도 맞지 않아 따로 둔다.
-REPORT_DISCLAIMER_MARK = "VIPBot이 팀 채널 요약을 모아 자동으로 만든 AI 문서"
+REPORT_DISCLAIMER_MARK = "VIPBot이 각 팀별 내용을 수집하여 자동 생성한 보고서"
 DISCLAIMER_MARKS = (
     DISCLAIMER_MARK,
     "VIPBot이 요청 시점에 확인 가능한 사내 자료를 바탕으로 생성한 AI 문서",
     REPORT_DISCLAIMER_MARK,
+    # 2026-12-24 앞판 표식 — 이미 만든 보고 Canvas 도 계속 수집에서 뺀다
+    "VIPBot이 팀 채널 요약을 모아 자동으로 만든 AI 문서",
 )
 #: 제목 접미사 대신 쓰는 생성 문서 표식 — 「팀별 중요사항」 Canvas 의 제목은 보고 제목 그대로다
 #: (`exec_team_report.report_title`). 수집 제외(`archive.canvas.is_generated_canvas`)가 본다.

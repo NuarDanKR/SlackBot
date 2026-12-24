@@ -746,6 +746,25 @@ def test_channels_without_an_org_are_shown_per_channel_after_the_hqs(monkeypatch
     ]
 
 
+def test_summary_channels_are_left_out_of_daily_and_weekly_reports(monkeypatch):
+    """2026-12-24 오너 결정 — `…_정기업데이트` 는 그 워크스페이스를 이미 요약한 채널이라 싣지 않는다."""
+    assert teams.is_summary_channel("#가상PF_정기업데이트")
+    assert teams.is_summary_channel("팀-기획_abb110-정기업데이트")
+    assert not teams.is_summary_channel("#가상역세권개발")
+    assert not teams.is_summary_channel("#정기업데이트_자료실")
+    db = teams_world(monkeypatch)
+    _project_channels(db)
+    db.channels[("pfws", "CPJS")] = "#가상PF_정기업데이트"
+    db.sources.add(("pfws", "CPJS"))
+    did = dig(db, "CPJS", {"issues": ["이미 요약된 내용"]})
+    db.digests[did]["ws"] = "pfws"
+    for kind in ("daily", "weekly"):
+        blocks, used = teams.collect(db, "/archive", kind, YESTERDAY, db.sources)
+        assert all(b["channelId"] != "CPJS" for b in blocks)
+        assert did not in used
+    assert "가상역세권개발" in {b.get("teamName") for b in blocks}
+
+
 def test_mapping_check_script_lists_unmapped_channels_without_names(monkeypatch):
     import importlib.util
 
