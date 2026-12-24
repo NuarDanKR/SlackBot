@@ -211,7 +211,7 @@ class _Cur:
         elif flat.startswith(
             "SELECT d.id, d.report_id, d.status, d.error_code FROM org_report_delivery"
         ):
-            org, kind, start, channel, emp = params
+            org, kind, start, channel, emp, ws = params
             self.rows = [
                 {
                     "id": d["id"],
@@ -222,6 +222,7 @@ class _Cur:
                 for d in db.deliveries
                 if d["channel"] == channel
                 and d["emp"] == emp
+                and d["workspace"] == ws
                 and db.reports[d["report_id"]]["org_code"] == org
                 and db.reports[d["report_id"]]["kind"] == kind
                 and db.reports[d["report_id"]]["period_start"] == start
@@ -234,7 +235,10 @@ class _Cur:
         elif flat.startswith("INSERT INTO org_report_delivery"):
             rid, channel, emp, ws, su = params
             if not any(
-                d["report_id"] == rid and d["channel"] == channel and d["emp"] == emp
+                d["report_id"] == rid
+                and d["channel"] == channel
+                and d["emp"] == emp
+                and d["workspace"] == ws
                 for d in db.deliveries
             ):
                 db.deliveries.append(

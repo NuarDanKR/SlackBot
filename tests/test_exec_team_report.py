@@ -1266,3 +1266,18 @@ def test_a_stale_or_unregistered_source_drops_its_items(monkeypatch, tmp_path):
     assert "토목현장팀" not in cells(again)  # 근거 채널이 하나도 없으면 자리도 없다
     assert got["기획팀"] == "━ *기획팀*\n내용 없음"  # stale — 항목만 빠진다
     assert "• 입찰 공고" in got["토목사업팀"]
+
+
+def test_a_user_with_accounts_in_two_vip_workspaces_gets_one_each(monkeypatch):
+    """2026-12-24 오너 결정 — 계정 있는 VIPBot 워크스페이스마다 한 통. 다시 돌려도 더 가지 않는다."""
+    db = teams_world(monkeypatch)
+    db.identities.append(("E1", "exec2", "YE1"))
+    full_digests(db)
+    a, b = Slack(), Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": a, "exec2": b})
+    assert posts(a, "XE1") and posts(b, "YE1")
+    assert posts(a, "XE2") and not posts(b, "XE2")  # E2 는 exec 에만 계정이 있다
+    sent = sorted((d["emp"], d["workspace"]) for d in db.deliveries if d["status"] == "sent")
+    assert sent == [("E1", "exec"), ("E1", "exec2"), ("E2", "exec")]
+    tick(db, TUESDAY, tybot={}, vip={"exec": a, "exec2": b})
+    assert len([d for d in db.deliveries if d["status"] == "sent"]) == 3
