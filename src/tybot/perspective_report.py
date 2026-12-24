@@ -600,13 +600,16 @@ _ADD_SENT = """UPDATE org_report_delivery
 
 
 def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
-    """팀별 중요사항 — 본부마다 표 한 통(2026-12-24 오너 결정). (상태, 오류 코드).
+    """팀별 중요사항 — 받는 사람마다 Canvas 한 장 + DM 한 줄(2026-12-24 오너 결정). (상태, 오류 코드).
 
-    통 하나를 보낼 때마다 그 통의 칸 표시(코드, 칸 중간까지면 `코드#행 수`)를 `sent_units` 에
-    적고 커밋한다. 중간에 실패하면 다음 시도는 적힌 것을 빼고 「이어서」 보낸다 — 같은 회차에 같은
-    칸(행)이 두 번 가지 않는다. Slack 이 표를 거절하면 그 통은 글 대체본으로 보낸다
-    (`exec_team_report.post_message`). 그 사이 권한·근거 채널이 바뀌어 남은 칸이 없으면 이미 간
-    것으로 끝(`sent`), 처음부터 없으면 `empty`.
+    진행은 `sent_units` 에 바로바로 적고 커밋한다(`exec_team_report.send_canvas`): Canvas ID·링크 →
+    DM → 권한. 다시 시도하면 적힌 Canvas 를 쓰고(두 번째 Canvas 없음) DM 이 안 갔으면 DM 만 다시 보낸다.
+
+    Canvas 를 못 만들었거나 권한을 못 주면 `@fallback:코드` 를 적고 예전 표 메시지(본부마다 표 한 통,
+    `render_messages`)로 보낸다 — 내용을 잃지 않는다. 그 회차는 다시 Canvas 를 만들지 않고, 표 메시지가
+    중간에 끊기면 지금처럼 남은 칸만 「이어서」 보낸다. 표로 다 보냈으면 `sent` 에 오류 코드
+    `exec_teams_canvas_failed:<Slack 코드>` 를 남겨 전달 기록에서 대체 사유가 보이게 한다.
+    그 사이 권한·근거 채널이 바뀌어 항목이 없으면 이미 간 것이 있으면 `sent`, 처음부터 없으면 `empty`.
     """
     from . import exec_team_report as teams
 
@@ -614,8 +617,7 @@ def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
         cur.execute(_SENT_UNITS, (row["id"],))
         got = cur.fetchone() or {}
     done = [str(u) for u in got.get("sent_units") or ()]
-    messages = teams.render_messages(row["kind"], row["period_start"], blocks, skip=done)
-    if not messages:
+    if not teams.has_items(blocks):
         return ("sent" if done else "empty"), ""
     with conn.cursor() as cur:
         cur.execute(_LEASE, (row["id"],))
@@ -626,15 +628,40 @@ def _send_teams(conn, client, row: dict, blocks: list[dict]) -> tuple[str, str]:
     except Exception as exc:  # noqa: BLE001
         code = rep._code(exc)
         return ("failed" if code in PERMANENT else "queued"), code
+
+    def record(units: list[str]) -> None:
+        with conn.cursor() as cur:
+            cur.execute(_ADD_SENT, (list(units), row["id"]))
+        conn.commit()
+
+    reason = teams.canvas_fallback(done)
+    if not reason:
+        outcome, code = teams.send_canvas(
+            client,
+            dm,
+            kind=row["kind"],
+            start=row["period_start"],
+            blocks=blocks,
+            slack_user=row["slack_user"],
+            workspace=row["workspace"],
+            ref=f"exec-teams:{row['id']}",
+            done=done,
+            record=record,
+        )
+        if outcome == "sent":
+            return "sent", ""
+        if outcome == "error":
+            return ("failed" if code in PERMANENT else "queued"), code
+        reason = code
+    skip = teams.table_units(done)
+    messages = teams.render_messages(row["kind"], row["period_start"], blocks, skip=skip)
     tables: dict = {}
     for message in messages:
         code = teams.post_message(client, dm, message, tables=tables)
         if code:
             return ("failed" if code in PERMANENT else "queued"), code
-        with conn.cursor() as cur:
-            cur.execute(_ADD_SENT, (message.units, row["id"]))
-        conn.commit()
-    return "sent", ""
+        record(message.units)
+    return "sent", f"{teams.CANVAS_FAILED}:{reason}"[:64]
 
 
 def vip_clients() -> dict:

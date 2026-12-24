@@ -537,7 +537,9 @@ def test_a_retry_resumes_inside_a_split_team_without_repeating_items(monkeypatch
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
     (delivery,) = [d for d in db.deliveries if d["channel"] == "vipbot"]
     assert delivery["status"] == "queued"
-    assert delivery["sent_units"] and delivery["sent_units"][0].startswith("ABB400#")
+    # Canvas 를 못 만드는 워크스페이스(대역 기본) — 표 메시지 대체 사유가 먼저 적힌다
+    assert delivery["sent_units"][0] == "@fallback:canvas_disabled"
+    assert teams.table_units(delivery["sent_units"])[0].startswith("ABB400#")
     tick(db, later(TUESDAY, 10), tybot={}, vip={"exec": vip})
     for minutes in (20, 40, 80, 160):
         tick(db, later(TUESDAY, minutes), tybot={}, vip={"exec": vip})
@@ -926,7 +928,7 @@ def test_test_send_dry_run_counts_parts_and_sends_nothing(monkeypatch):
     vip = Slack()
     got = _test_run(db, vip=vip, dry_run=True)
     (row,) = got["results"]
-    assert row["status"] == "would_send" and row["parts"] >= 2
+    assert row["status"] == "would_send" and row["delivery"] == "canvas"
     assert vip.posts == [] and db.deliveries == [] and db.reports == {}
     assert got["bots"] == ["vipbot"] and len(got["teams"]) == 14
 

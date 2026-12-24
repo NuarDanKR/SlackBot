@@ -15,8 +15,14 @@
 ```text
 VIP 근거 채널 ─▶ 채널 조직(`resolve`) ─▶ 팀(가장 가까운 team, 없으면 그 위 hq)
         ─▶ digest 블록(팀 칸 섹션만, 수집 중 채널) + 항목 없는 팀 자리 ─▶ org_report(view:exec_teams)
-보내는 순간: VIPBot 권한 · 근거 채널 · stale 로 다시 거른다 ─▶ 본부마다 표 한 통
+보내는 순간: VIPBot 권한 · 근거 채널 · stale 로 다시 거른다 ─▶ 받는 사람마다 Canvas 한 장 + DM 한 줄
+                                                       (실패하면 본부마다 표 한 통)
 ```
+
+2026-12-24 오너 결정(표 메시지를 읽어 본 뒤) — **받는 사람마다 Canvas 한 장**, DM 은 제목과 링크 한 줄
+(`send_canvas`·`canvas_markdown`). Canvas 제목은 보고 제목 그대로, 본문은 `## ■ 본부` ▸ `### 팀` ▸
+`| 구분 | 내용 |` 표. Canvas 를 만들거나 권한을 주지 못하면 아래 표 메시지가 그대로 대체 경로다
+(고정 코드 `exec_teams_canvas_failed`). 만든 Canvas 는 생성 문서로 기록해 수집하지 않는다(원칙 1 조건 5).
 
 팀 묶기 규칙(`team_of`):
 
@@ -28,7 +34,7 @@ VIP 근거 채널 ─▶ 채널 조직(`resolve`) ─▶ 팀(가장 가까운 te
    본부 칸이 그 하위 팀보다 앞에 온다. **위험·문제가 있는 팀을 앞으로 올리지 않는다** — 날마다
    같은 자리에 같은 팀이 있어야 찾는다
 
-모양(2026-12-24 오너 결정 — 표 블록): **본부마다 한 통, 그 통에 Slack 표 하나**(`팀 | 구분 | 내용`).
+대체 경로 모양(2026-12-24 오너 결정 — 표 블록): **본부마다 한 통, 그 통에 Slack 표 하나**(`팀 | 구분 | 내용`).
 팀 이름은 그 팀 첫 행에만, 구분(섹션 제목)은 섹션 첫 행에만 적고 항목은 한 행씩이다(칸 안 줄바꿈이
 렌더되는지 문서에 없어 쓰지 않는다). 항목 없는 팀은 `팀 | — | 내용 없음` 한 행, 빈 섹션은
 `특이사항 없음`. 본부 칸 자신은 「본부 직속」. 제목은 보고 첫 통에만 —
@@ -875,7 +881,220 @@ def post_message(client, channel: str, message: Message, *, tables: dict | None 
     return ""
 
 
+# ---------------------------------------------------------------------------
+# Canvas 한 장 (2026-12-24 오너 결정 — 표 메시지 여러 통은 읽기 어렵다)
+# ---------------------------------------------------------------------------
+#
+# 받는 사람마다 Canvas 한 장 + DM 한 줄(제목 · Canvas 열기). 내용이 받는 사람별로 걸러지므로
+# (VIPBot 권한·근거 채널·stale) **한 장을 여럿이 나눠 보지 않는다.** 만들기·권한이 실패하면
+# 위 표 메시지(`render_messages`)로 보내 내용을 잃지 않는다.
+#
+# Canvas Markdown 근거(https://docs.slack.dev/surfaces/canvases ·
+# https://docs.slack.dev/reference/methods/canvases.create, 2026-12-24 확인):
+# - 제목 h1~h3, 구분선(`---`), Markdown 표 — 표 하나 300칸(`canvas_answer._split_large_tables`),
+#   본문 1 MiB(`CANVAS_MAX_BYTES`)
+# - 표 칸 안 목록은 문서 예시대로 `<br>` 뒤 `- ` (「Items:<br>- Apple<br>- Banana」)
+# - 본문 H1 은 쓰지 않는다 — Slack 이 Canvas 제목을 따로 보여 줘 두 번 보인다(`canvas_answer.markdown`)
+# - `canvases.access.set(user_ids)` 는 그 사람에게 Canvas 를 **먼저 보낸 뒤**여야 한다 → 만들기 ▸ DM ▸ 권한
+
+#: Canvas 를 못 만들었거나 권한을 못 줘 표 메시지로 보냈을 때의 고정 코드(로그·전달 행 `error_code`).
+CANVAS_FAILED = "exec_teams_canvas_failed"
+#: Slack 문서상 `document_content` 상한(1 MiB). 넘으면 만들지 않고 표 메시지로.
+CANVAS_MAX_BYTES = 1_048_576
+#: 첫 블록 — 생성 문서 표식(수집 제외, 원칙 1 조건 5). `canvas_answer.REPORT_DISCLAIMER_MARK` 를 담는다.
+CANVAS_NOTICE = (
+    "> VIPBot이 팀 채널 요약을 모아 자동으로 만든 AI 문서입니다. "
+    "숫자·날짜가 원문과 다르면 원문이 우선입니다."
+)
+#: `sent_units` 의 Canvas 진행 표시 — 칸 코드와 섞이지 않게 `@` 로 시작한다.
+U_CANVAS = "@canvas:"
+U_LINK = "@link:"
+U_DM = "@dm:"  # + Canvas ID — 그 Canvas 의 링크를 보냈다
+U_HASH = "@hash:"  # + 그 Canvas 본문의 해시 — 재시도 때 지금 권한으로 만든 본문과 같은지
+U_GRANTED = "@granted"
+U_FALLBACK = "@fallback:"
+#: Canvas 표의 머리 행.
+CANVAS_COLUMNS = ("구분", "내용")
+
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>|~#])")
+
+
+def _md(text: str) -> str:
+    """Canvas Markdown 한 줄 — 줄바꿈은 공백, 구조 문자는 escape(표 `|`·굵게 `*`·링크 `[]`·`<…>`)."""
+    return _MD_SPECIAL.sub(r"\\\1", " ".join(str(text or "").split()))
+
+
+def _canvas_content(items: list[dict], kind: str) -> str:
+    texts = []
+    for item in items:
+        text, tail = _item_text(item, kind)
+        texts.append(_md(text + tail))
+    if len(texts) == 1:
+        return texts[0]
+    return "<br>".join(f"- {t}" for t in texts)
+
+
+def _canvas_cell(cell: Cell, kind: str) -> list[str]:
+    out = [f"### {_md(cell_label(cell))}", ""]
+    filled = {s: _items(cell, s) for s in SECTIONS}
+    if not any(filled.values()):
+        return [*out, EMPTY_TEAM]
+    out += [f"| {' | '.join(CANVAS_COLUMNS)} |", "| --- | --- |"]
+    for section in SECTIONS:
+        title = rep.SECTION_TITLES[section]
+        content = _canvas_content(filled[section], kind) if filled[section] else EMPTY_CELL
+        out.append(f"| **{title}** | {content} |")
+    return out
+
+
+def _groups(cells: list[Cell]) -> list[tuple[tuple[bool, str], list[Cell]]]:
+    out: list[tuple[tuple[bool, str], list[Cell]]] = []
+    for cell in cells:
+        key = group_of(cell)
+        if out and out[-1][0] == key:
+            out[-1][1].append(cell)
+        else:
+            out.append((key, [cell]))
+    return out
+
+
+def canvas_markdown(kind: str, blocks: list[dict]) -> str:
+    """받는 사람 한 명의 Canvas 본문(제목·첫 블록 표식 제외). 항목이 하나도 없으면 빈 값.
+
+    본부(조직 트리 순) ▸ 워크스페이스 묶음(채널 칸) 마다 `## ■ 이름`, 팀(프로젝트)마다 `### 팀` 과
+    `| 구분 | 내용 |` 표(성과·현안·문제점·위험요인·확인필요 — 확인필요는 맨 아래). 항목이 없는 팀은
+    표 없이 「내용 없음」, 빈 칸은 「특이사항 없음」. 주간 항목만 `(12-17)`. 출처·첨부·채널 ID·규칙
+    설명은 싣지 않는다(2026-12-23·24 오너 결정).
+    """
+    cells = group(blocks)
+    if not any(_items(c, s) for c in cells for s in SECTIONS):
+        return ""
+    groups = _groups(cells)
+    names = [name for (_ch, name), _m in groups if name]
+    lines: list[str] = []
+    if len(names) > 1:
+        lines += [" · ".join(_md(n) for n in dict.fromkeys(names)), ""]
+    for n, ((_ch, name), members) in enumerate(groups):
+        if n or lines:
+            lines += ["---", ""]
+        if name:
+            lines += [f"## ■ {_md(name)}", ""]
+        for cell in members:
+            lines += [*_canvas_cell(cell, kind), ""]
+    return "\n".join(lines).strip() + "\n"
+
+
+def canvas_dm_text(title: str, permalink: str) -> str:
+    """Canvas 를 알리는 DM 한 줄 — 제목과 링크뿐."""
+    return f"{rep.slack_escape(title)} — <{permalink}|Canvas 열기>"
+
+
+def _unit_value(done, prefix: str) -> str:
+    """가장 나중에 적힌 값 — Canvas 를 다시 만들었으면 새 것이 뒤에 붙는다."""
+    found = ""
+    for unit in done or ():
+        if str(unit).startswith(prefix):
+            found = str(unit)[len(prefix):]
+    return found
+
+
+def _body_hash(body: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+
+
+def canvas_fallback(done) -> str:
+    """이미 표 메시지로 돌아선 회차면 그 사유 코드(다시 Canvas 를 만들지 않는다)."""
+    return _unit_value(done, U_FALLBACK)
+
+
+def table_units(done) -> list[str]:
+    """`sent_units` 중 표 메시지 칸 표시만(Canvas 진행 표시 `@…` 제외)."""
+    return [str(u) for u in done or () if not str(u).startswith("@")]
+
+
+def send_canvas(
+    client,
+    dm: str,
+    *,
+    kind: str,
+    start: date,
+    blocks: list[dict],
+    slack_user: str,
+    workspace: str,
+    ref: str,
+    done=(),
+    record=None,
+) -> tuple[str, str]:
+    """Canvas 한 장 + DM 한 줄. (결과, 코드) — 결과는 `sent`·`fallback`(코드=Canvas 실패 사유,
+    호출자가 표 메시지로 보낸다)·`error`(코드=DM 오류, 재시도하면 DM 만 다시 보낸다).
+
+    `done` 은 지난 시도의 `sent_units`, `record(units)` 는 진행 표시를 바로 적는 함수다. Canvas 를
+    만들었으면 ID·링크를 적어 두므로 다시 시도해도 **두 번째 Canvas 를 만들지 않는다.**
+    """
+    import logging
+
+    from . import canvas_answer
+
+    record = record or (lambda units: None)
+    if U_GRANTED in (done or ()):
+        return "sent", ""
+    title = report_title(kind, start)
+    canvas_id, link = _unit_value(done, U_CANVAS), _unit_value(done, U_LINK)
+    # 본문은 **지금** 권한·근거 채널·stale 로 거른 블록으로 만든다. 지난 시도에서 만든 Canvas 가
+    # 지금 본문과 다르면(그사이 권한 회수·원문 수정) 그 Canvas 를 링크·권한 부여에 쓰지 않는다.
+    body = canvas_markdown(kind, blocks)
+    digest = _body_hash(body)
+    if canvas_id and _unit_value(done, U_HASH) != digest:
+        try:
+            client.canvases_delete(canvas_id=canvas_id)
+        except Exception as exc:  # noqa: BLE001 - 아직 권한을 주지 않은 Canvas 라 남아도 열 수 없다
+            logging.getLogger(__name__).warning(
+                "%s stale_canvas_delete slack=%s", CANVAS_FAILED, rep._code(exc)
+            )
+        canvas_id = link = ""
+
+    def fallback(code: str) -> tuple[str, str]:
+        logging.getLogger(__name__).warning("%s slack=%s", CANVAS_FAILED, code)
+        record([U_FALLBACK + code])
+        return "fallback", code
+
+    if not canvas_id or not link:
+        if len((CANVAS_NOTICE + "\n\n" + body).encode("utf-8")) > CANVAS_MAX_BYTES:
+            return fallback("too_large")
+        try:
+            made = canvas_answer.create(
+                client,
+                body,
+                title=title,
+                bot_name="vipbot",
+                provenance={"workspace": workspace, "channel_id": dm, "qa_record_id": ref},
+                mrkdwn=False,
+                notice=CANVAS_NOTICE,
+            )
+        except Exception as exc:  # noqa: BLE001 - 어떤 오류든 내용은 표 메시지로
+            return fallback(rep._code(exc))
+        canvas_id, link = made.canvas_id, made.permalink
+        record([U_CANVAS + canvas_id, U_LINK + link, U_HASH + digest])
+        done = ()  # 새 Canvas — 앞 Canvas 의 DM 표시는 이 Canvas 에 해당하지 않는다
+    if U_DM + canvas_id not in (done or ()):
+        try:
+            client.chat_postMessage(channel=dm, text=canvas_dm_text(title, link))
+        except Exception as exc:  # noqa: BLE001
+            return "error", rep._code(exc)
+        record([U_DM + canvas_id])
+    try:
+        # Slack 은 그 사람에게 Canvas 를 먼저 보낸 뒤에야 사용자 권한을 준다(문서·`slack.pilot`)
+        canvas_answer.grant_user(client, canvas_id, slack_user)
+    except Exception as exc:  # noqa: BLE001 - 열 수 없는 링크만 남기지 않는다
+        return fallback(rep._code(exc))
+    record([U_GRANTED])
+    return "sent", ""
+
+
 __all__ = [
+    "CANVAS_FAILED",
     "CHANNEL",
     "COLUMNS",
     "EMPTY_CELL",
@@ -887,6 +1106,9 @@ __all__ = [
     "Message",
     "Resolved",
     "Team",
+    "canvas_dm_text",
+    "canvas_fallback",
+    "canvas_markdown",
     "chunks",
     "collect",
     "group",
@@ -904,6 +1126,8 @@ __all__ = [
     "render_messages",
     "report_title",
     "resolve",
+    "send_canvas",
+    "table_units",
     "team_of",
     "team_tree",
     "workspace_labels",
