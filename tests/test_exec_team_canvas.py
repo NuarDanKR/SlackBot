@@ -129,7 +129,7 @@ def test_canvas_markdown_layout(monkeypatch):
         "가상물류센터PF",
         "가상역세권개발",
     ]
-    # 팀 표 — 구분 다섯 줄, 확인필요 맨 아래, 빈 칸은 특이사항 없음, 여러 항목은 <br> 목록
+    # 팀 표 — 구분 다섯 줄, 확인필요 맨 아래, 빈 칸은 특이사항 없음, 여러 항목은 <br> 로 이은 • 글 줄(목록 아님 — 열 너비)
     rows = _table_after(md, "토목현장팀")
     assert [r[0] for r in rows] == [
         "**성과**",
@@ -139,7 +139,7 @@ def test_canvas_markdown_layout(monkeypatch):
         "**확인필요**",
     ]
     assert rows[0][1] == "가설 완료"
-    assert rows[1][1] == "- 공정률 62%<br>- 자재 단가 상승"
+    assert rows[1][1] == "• 공정률 62%<br>• 자재 단가 상승"
     assert rows[2][1] == teams.EMPTY_CELL
     assert rows[4][1] == "별첨 수치 대조 필요"
     assert "| 구분 | 내용 |" in md
@@ -184,7 +184,7 @@ def test_weekly_items_keep_their_short_date():
         ],
     }
     md = teams.canvas_markdown("weekly", [block])
-    assert "| **현안** | - 주간 현안 \\| 파이프 (12-17)<br>- \\*굵게 아님\\* (12-18) |" in md
+    assert "| **현안** | • 주간 현안 \\| 파이프 (12-17)<br>• \\*굵게 아님\\* (12-18) |" in md
     assert teams.canvas_markdown("weekly", [{**block, "items": []}]) == ""
 
 
