@@ -94,7 +94,9 @@ def test_each_recipient_gets_one_canvas_and_one_dm_line(monkeypatch):
     d = _delivery(db)
     assert d["status"] == "sent" and d["error_code"] == ""
     (cid,) = [c for c, u in vip.grants if u == "XE1"]
-    assert d["sent_units"] == [f"@canvas:{cid}", f"@link:{_link(cid)}", "@dm", "@granted"]
+    units = d["sent_units"]
+    assert units[:2] == [f"@canvas:{cid}", f"@link:{_link(cid)}"]
+    assert units[2].startswith("@hash:") and units[3:] == [f"@dm:{cid}", "@granted"]
     # 생성 Canvas 기록 — 수집 제외의 한 겹
     assert canvas_answer.is_generated(cid)
 
@@ -237,7 +239,8 @@ def test_a_retry_after_a_failed_dm_resends_only_the_dm(monkeypatch):
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
     d = _delivery(db)
     assert d["status"] == "queued" and d["error_code"] == "ratelimited"
-    assert d["sent_units"] == ["@canvas:F001", f"@link:{_link('F001')}"]
+    assert d["sent_units"][:2] == ["@canvas:F001", f"@link:{_link('F001')}"]
+    assert len(d["sent_units"]) == 3 and d["sent_units"][2].startswith("@hash:")
     assert vip.grants == [] and posts(vip, "XE1") == []
     for minutes in (1, 10, 20):
         tick(db, later(TUESDAY, minutes), tybot={}, vip={"exec": vip})
@@ -322,3 +325,75 @@ def test_too_large_canvas_falls_back(monkeypatch):
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
     assert vip.canvases == [] and len(tables(vip, "XE1")) == 3
     assert _delivery(db)["error_code"] == "exec_teams_canvas_failed:too_large"
+
+
+def test_a_retry_never_reuses_a_canvas_built_from_content_no_longer_visible(monkeypatch):
+    """보안: 만든 뒤 DM 이 실패하고 그사이 권한·원문이 바뀌면, 옛 Canvas 에 링크·권한을 주지 않는다."""
+    from tybot import exec_team_report as et
+
+    made, deleted, grants, dms = [], [], [], []
+
+    def create(client, body, **kw):
+        cid = f"F{len(made) + 1:03d}"
+        made.append((cid, body))
+        return type("Made", (), {"canvas_id": cid, "permalink": f"https://slack.example/docs/{cid}"})()
+
+    class Client:
+        fail_dm = True
+
+        def chat_postMessage(self, channel, text, **kw):
+            if self.fail_dm:
+                self.fail_dm = False
+                raise RuntimeError("ratelimited")
+            dms.append(text)
+
+        def canvases_delete(self, canvas_id):
+            deleted.append(canvas_id)
+
+    monkeypatch.setattr(et, "canvas_markdown", lambda kind, blocks: "\n".join(blocks))
+    monkeypatch.setattr(canvas_answer, "create", create)
+    monkeypatch.setattr(canvas_answer, "grant_user", lambda c, cid, u: grants.append((cid, u)))
+    units: list[str] = []
+    kw = dict(kind="daily", start=YESTERDAY, slack_user="XE1", workspace="exec", ref="r1",
+              record=units.extend)
+    client = Client()
+    first = et.send_canvas(client, "D1", blocks=["기획팀 비밀 현안"], done=(), **kw)
+    assert first[0] == "error" and grants == [] and dms == []
+    # 그사이 받는 사람이 그 채널 권한을 잃어 지금 블록이 달라졌다
+    second = et.send_canvas(client, "D1", blocks=["자금팀 현안"], done=tuple(units), **kw)
+    assert second == ("sent", "")
+    assert deleted == ["F001"]
+    assert grants == [("F002", "XE1")]
+    assert len(dms) == 1 and "F002" in dms[0] and "F001" not in dms[0]
+
+
+def test_a_retry_with_unchanged_content_reuses_the_canvas(monkeypatch):
+    from tybot import exec_team_report as et
+
+    made, grants = [], []
+
+    def create(client, body, **kw):
+        made.append(body)
+        return type("Made", (), {"canvas_id": "F001", "permalink": "https://slack.example/docs/F001"})()
+
+    class Client:
+        calls = 0
+
+        def chat_postMessage(self, channel, text, **kw):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("ratelimited")
+
+        def canvases_delete(self, canvas_id):
+            raise AssertionError("같은 본문이면 지우지 않는다")
+
+    monkeypatch.setattr(et, "canvas_markdown", lambda kind, blocks: "\n".join(blocks))
+    monkeypatch.setattr(canvas_answer, "create", create)
+    monkeypatch.setattr(canvas_answer, "grant_user", lambda c, cid, u: grants.append((cid, u)))
+    units: list[str] = []
+    kw = dict(kind="daily", start=YESTERDAY, slack_user="XE1", workspace="exec", ref="r1",
+              record=units.extend)
+    client = Client()
+    et.send_canvas(client, "D1", blocks=["같은 내용"], done=(), **kw)
+    assert et.send_canvas(client, "D1", blocks=["같은 내용"], done=tuple(units), **kw) == ("sent", "")
+    assert len(made) == 1 and grants == [("F001", "XE1")]

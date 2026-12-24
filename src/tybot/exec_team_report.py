@@ -909,7 +909,8 @@ CANVAS_NOTICE = (
 #: `sent_units` 의 Canvas 진행 표시 — 칸 코드와 섞이지 않게 `@` 로 시작한다.
 U_CANVAS = "@canvas:"
 U_LINK = "@link:"
-U_DM = "@dm"
+U_DM = "@dm:"  # + Canvas ID — 그 Canvas 의 링크를 보냈다
+U_HASH = "@hash:"  # + 그 Canvas 본문의 해시 — 재시도 때 지금 권한으로 만든 본문과 같은지
 U_GRANTED = "@granted"
 U_FALLBACK = "@fallback:"
 #: Canvas 표의 머리 행.
@@ -989,10 +990,18 @@ def canvas_dm_text(title: str, permalink: str) -> str:
 
 
 def _unit_value(done, prefix: str) -> str:
+    """가장 나중에 적힌 값 — Canvas 를 다시 만들었으면 새 것이 뒤에 붙는다."""
+    found = ""
     for unit in done or ():
         if str(unit).startswith(prefix):
-            return str(unit)[len(prefix):]
-    return ""
+            found = str(unit)[len(prefix):]
+    return found
+
+
+def _body_hash(body: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
 
 
 def canvas_fallback(done) -> str:
@@ -1033,6 +1042,18 @@ def send_canvas(
         return "sent", ""
     title = report_title(kind, start)
     canvas_id, link = _unit_value(done, U_CANVAS), _unit_value(done, U_LINK)
+    # 본문은 **지금** 권한·근거 채널·stale 로 거른 블록으로 만든다. 지난 시도에서 만든 Canvas 가
+    # 지금 본문과 다르면(그사이 권한 회수·원문 수정) 그 Canvas 를 링크·권한 부여에 쓰지 않는다.
+    body = canvas_markdown(kind, blocks)
+    digest = _body_hash(body)
+    if canvas_id and _unit_value(done, U_HASH) != digest:
+        try:
+            client.canvases_delete(canvas_id=canvas_id)
+        except Exception as exc:  # noqa: BLE001 - 아직 권한을 주지 않은 Canvas 라 남아도 열 수 없다
+            logging.getLogger(__name__).warning(
+                "%s stale_canvas_delete slack=%s", CANVAS_FAILED, rep._code(exc)
+            )
+        canvas_id = link = ""
 
     def fallback(code: str) -> tuple[str, str]:
         logging.getLogger(__name__).warning("%s slack=%s", CANVAS_FAILED, code)
@@ -1040,7 +1061,6 @@ def send_canvas(
         return "fallback", code
 
     if not canvas_id or not link:
-        body = canvas_markdown(kind, blocks)
         if len((CANVAS_NOTICE + "\n\n" + body).encode("utf-8")) > CANVAS_MAX_BYTES:
             return fallback("too_large")
         try:
@@ -1056,13 +1076,14 @@ def send_canvas(
         except Exception as exc:  # noqa: BLE001 - 어떤 오류든 내용은 표 메시지로
             return fallback(rep._code(exc))
         canvas_id, link = made.canvas_id, made.permalink
-        record([U_CANVAS + canvas_id, U_LINK + link])
-    if U_DM not in (done or ()):
+        record([U_CANVAS + canvas_id, U_LINK + link, U_HASH + digest])
+        done = ()  # 새 Canvas — 앞 Canvas 의 DM 표시는 이 Canvas 에 해당하지 않는다
+    if U_DM + canvas_id not in (done or ()):
         try:
             client.chat_postMessage(channel=dm, text=canvas_dm_text(title, link))
         except Exception as exc:  # noqa: BLE001
             return "error", rep._code(exc)
-        record([U_DM])
+        record([U_DM + canvas_id])
     try:
         # Slack 은 그 사람에게 Canvas 를 먼저 보낸 뒤에야 사용자 권한을 준다(문서·`slack.pilot`)
         canvas_answer.grant_user(client, canvas_id, slack_user)
