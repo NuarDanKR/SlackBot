@@ -66,7 +66,8 @@ def teams_world(monkeypatch, *, grants=("E1", "E2"), designated=("E1", "E2"), vi
     db.orgs, db.channels = dict(ORGS), dict(CHANNELS)
     db.employees.update({"E2": {"org": "ABB300", "position": "팀원"}})
     db.identities.append(("E2", "exec", "XE2"))
-    db.designated = {"exec_teams": list(designated)}
+    # 2026-12-24: 받는 사람 = VIPBot 권한자 전원. `designated` 는 시험에서 권한자를 좁히는 데만 쓴다.
+    db.grants = set(grants) & set(designated)
     db.sources = set(CHANNELS)  # 계열·폐지 채널도 근거로 등록돼 있다 — 그래도 실리면 안 된다
     return db
 
@@ -321,7 +322,28 @@ def test_a_recipient_without_vipbot_access_gets_nothing(monkeypatch):
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
     assert posts(vip, "XE1") == [] and len(posts(vip, "XE2")) == 3
-    assert ("vipbot", "E1", "failed") in db.statuses("vipbot")
+    # 권한자 전원이 받는 사람이라 권한 없는 E1 은 계획에도 없다
+    assert [s for s in db.statuses("vipbot") if s[1] == "E1"] == []
+
+
+def test_every_vipbot_user_receives_without_designation(monkeypatch):
+    """2026-12-24 오너 결정 — 받는 사람 = 콘솔의 VIPBot 사용자 전원. 지정 목록은 보지 않는다."""
+    db = teams_world(monkeypatch)
+    db.designated = {"exec_teams": []}
+    full_digests(db)
+    assert _plan(db).deliveries == 2
+    db.grants.add("E3")  # 새 VIPBot 사용자 — Slack 매핑이 없으면 받을 곳이 없다
+    db.employees["E3"] = {"org": "ABB110", "position": "팀원"}
+    assert pr.recipients(db, pr.PERSPECTIVES["exec_teams"], ["exec"]) == [
+        rep.Recipient("E1", "exec", "XE1"),
+        rep.Recipient("E2", "exec", "XE2"),
+    ]
+    db.identities.append(("E3", "exec", "XE3"))
+    assert [r.emp_no for r in pr.recipients(db, pr.PERSPECTIVES["exec_teams"], ["exec"])] == [
+        "E1",
+        "E2",
+        "E3",
+    ]
 
 
 def test_a_grant_revoked_after_planning_stops_the_send(monkeypatch):
@@ -867,9 +889,10 @@ def test_a_period_without_any_item_is_not_sent(monkeypatch):
 # =============================================================================
 
 
-def test_the_view_is_off_by_default_and_designated(monkeypatch):
+def test_the_view_is_off_by_default_and_goes_to_vipbot_users(monkeypatch):
     view = pr.PERSPECTIVES["exec_teams"]
-    assert view.designated and view.teams and not view.per_org and not view.dynamic
+    assert view.grantees and not view.designated
+    assert view.teams and not view.per_org and not view.dynamic
     assert (
         view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "check")
     )
@@ -1074,7 +1097,7 @@ def test_console_test_send_accepts_the_view_and_refuses_orgs(monkeypatch):
     from tybot.console import org_report_routes as routes
     from tybot.console.org_report_routes import TestSendBody
 
-    db = teams_world(monkeypatch, grants=("E1", "E2", "E3"))
+    db = teams_world(monkeypatch, grants=("E1", "E2", "E3"), designated=("E1", "E2", "E3"))
     db.employees["E3"] = {"org": "ABB110", "position": "팀원"}
     db.identities.append(("E3", "exec", "UE3"))  # 콘솔은 Slack ID 형식(U…)을 검사한다
     full_digests(db)
@@ -1097,7 +1120,7 @@ def test_console_test_send_accepts_the_view_and_refuses_orgs(monkeypatch):
     assert caught.value.status_code == 422
 
 
-def test_console_lists_the_view_and_allows_designating_recipients(monkeypatch):
+def test_console_lists_the_view_and_refuses_designating_recipients(monkeypatch):
     from test_perspective_report import _Conn, _routes, _user
 
     from tybot import bot_access
@@ -1108,16 +1131,20 @@ def test_console_lists_the_view_and_allows_designating_recipients(monkeypatch):
     )
     conn = _Conn({"SELECT emp_no FROM employee": [{"emp_no": "E1"}, {"emp_no": "E2"}]})
     endpoints, _audits = _routes(conn)
-    got = endpoints[("PUT", "/api/perspective-reports/{key}/recipients")](
-        key="exec_teams",
-        body=RecipientsBody(empNos=["E1", "E2"], reason="경영진 지정"),
-        request=None,
-        user=_user(),
-    )
-    assert [r["empNo"] for r in got["recipients"]] == ["E1", "E2"]
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as caught:
+        endpoints[("PUT", "/api/perspective-reports/{key}/recipients")](
+            key="exec_teams",
+            body=RecipientsBody(empNos=["E1", "E2"], reason="경영진 지정"),
+            request=None,
+            user=_user(),
+        )
+    assert caught.value.status_code == 422 and "VIPBot 사용자 전원" in caught.value.detail
     listed = endpoints[("GET", "/api/perspective-reports")](user=_user())
     view = next(p for p in listed["perspectives"] if p["key"] == "exec_teams")
-    assert view["teams"] and view["designated"] and view["title"] == "팀별 중요사항"
+    assert view["teams"] and view["grantees"] and not view["designated"]
+    assert view["title"] == "팀별 중요사항"
 
 
 # =============================================================================

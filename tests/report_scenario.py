@@ -149,6 +149,15 @@ class _Cur:
                 for (ie, ws, su) in sorted(db.identities)
                 if ie == emp
             ]
+        elif "FROM bot_access a" in flat and "JOIN user_identity i" in flat:
+            _bot, wss = params  # VIPBot 사용 권한자 전원(exec_teams)
+            self.rows = [
+                {"emp_no": emp, "workspace": ws, "slack_user": su}
+                for emp in sorted(db.grants)
+                if emp in db.employees
+                for (ie, ws, su) in sorted(db.identities)
+                if ie == emp and ws in wss
+            ]
         elif "FROM perspective_recipient r" in flat:
             key, wss = params
             self.rows = [

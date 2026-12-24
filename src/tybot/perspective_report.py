@@ -28,9 +28,10 @@ perspective_policy(켜짐·종류) ─▶ 관점별 조직(코드 상수) ─▶
 12-10 「본부장은 한 통」은 폐기했다. 본부장 관점(`hq_head`)이 같은 종류로 켜져 있으면 그 본부는
 본부장 관점이 맡고 조직장 관점은 건너뛴다(같은 사람에게 VIPBot 두 통 방지).
 
-2026-12-23 사용자 결정 — **팀별 중요사항(`exec_teams`)**: 콘솔에서 지정한 경영진 전원에게, VIPBot
-근거 채널로 등록된 모든 팀을 팀별 칸(성과·현안·확인필요·문제점·위험요인)으로 묶어 보낸다. LLM 없이 조립만
-한다(머리 요약 없음). 본부마다 표 한 통(2026-12-24), 길면 칸 경계에서 나눈다 — `exec_team_report`.
+2026-12-23 사용자 결정 — **팀별 중요사항(`exec_teams`)**: VIPBot 근거 채널로 등록된 모든 팀을 팀별
+칸(성과·현안·문제점·위험요인·확인필요)으로 묶어 받는 사람마다 Canvas 한 장으로 보낸다. LLM 없이 조립만
+한다(머리 요약 없음) — `exec_team_report`. 2026-12-24 오너 결정: 받는 사람은 콘솔에서 설정한 **VIPBot
+사용자 전원**(`bot_access`)이다 — 따로 지정하지 않는다.
 """
 
 from __future__ import annotations
@@ -66,6 +67,8 @@ class Perspective:
     dynamic: bool = False
     #: VIP 근거 채널의 모든 팀을 팀별 칸으로 묶나(exec_teams — `exec_team_report`). 머리 요약 없음.
     teams: bool = False
+    #: 받는 사람이 VIPBot 사용 권한자 전원인가(콘솔 「VIPBot 사용자」 — `bot_access`). 지정·'공통' 아님.
+    grantees: bool = False
 
 
 #: 2026-12-10 오너 결정. 조직 코드는 `org_unit.code`(태영건설). 이름이 아니라 코드로 묶는다 —
@@ -110,7 +113,7 @@ PERSPECTIVES: dict[str, Perspective] = {
         designated=False,
         dynamic=True,
     ),
-    # 2026-12-23 사용자 결정: 지정한 경영진 전원에게 VIP 근거 채널의 전 팀을 팀별 칸으로.
+    # 2026-12-23 사용자 결정: VIP 근거 채널의 전 팀을 팀별 칸으로. 받는 사람은 VIPBot 사용자 전원.
     # 2026-12-24: 확인필요(검토·대조 지적) 칸은 맨 아래(오너 결정).
     "exec_teams": Perspective(
         "exec_teams",
@@ -118,6 +121,9 @@ PERSPECTIVES: dict[str, Perspective] = {
         orgs=(),
         sections=("achievements", "issues", "problems", "risks", "check"),
         teams=True,
+        # 2026-12-24 오너 결정: 받는 사람 = 콘솔에서 설정한 VIPBot 사용자 전원(따로 지정하지 않는다).
+        designated=False,
+        grantees=True,
     ),
 }
 
@@ -183,6 +189,16 @@ _DESIGNATED_SQL = """SELECT r.emp_no, i.workspace, i.slack_user
  WHERE r.perspective = %s AND i.workspace = ANY(%s)
  ORDER BY r.emp_no, i.workspace"""
 
+#: VIPBot 사용 권한이 살아 있는 재직자 — `bot_access.GRANT_SQL` 과 같은 판정(회수·만료 제외).
+#: 보내는 순간 `decide_for_emp` 로 한 번 더 거른다.
+_GRANTEES_SQL = """SELECT a.emp_no, i.workspace, i.slack_user
+  FROM bot_access a
+  JOIN employee e ON e.emp_no = a.emp_no AND e.active
+  JOIN user_identity i ON i.emp_no = a.emp_no
+ WHERE a.bot = %s AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())
+   AND i.workspace = ANY(%s)
+ ORDER BY a.emp_no, i.workspace"""
+
 _HEAD_SQL = """SELECT e.emp_no, i.workspace, i.slack_user
   FROM org_unit o
   JOIN employee e ON e.org_code = o.code AND e.active AND e.position = %s
@@ -205,7 +221,9 @@ def recipients(
     conn, perspective: Perspective, vip_workspaces: list[str], org_code: str = ""
 ) -> list[rep.Recipient]:
     with conn.cursor() as cur:
-        if perspective.designated:
+        if perspective.grantees:
+            cur.execute(_GRANTEES_SQL, (BOT, list(vip_workspaces)))
+        elif perspective.designated:
             cur.execute(_DESIGNATED_SQL, (perspective.key, list(vip_workspaces)))
         else:
             cur.execute(

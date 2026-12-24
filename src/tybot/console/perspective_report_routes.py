@@ -116,6 +116,8 @@ def build_router(
                         "title": p.title,
                         "perOrg": p.per_org,
                         "designated": p.designated,
+                        # exec_teams: 받는 사람 = VIPBot 사용 권한자 전원(지정 목록을 쓰지 않는다)
+                        "grantees": p.grantees,
                         # org_head: 조직장 보고 대상 조직 전부(코드 상수가 아니다) · VIPBot 권한 '공통'
                         "dynamic": p.dynamic,
                         # exec_teams: VIP 근거 채널의 전 팀을 팀별 4칸으로(조직 목록이 상수가 아니다)
@@ -171,14 +173,19 @@ def build_router(
     def put_recipients(
         key: str, body: RecipientsBody, request: Request, user: ConsoleUser = user_dependency
     ) -> dict:
-        """CEO·CFO·팀별 중요사항(exec_teams) 받는 사람을 사번 목록으로 **통째로 바꾼다.**
+        """CEO·CFO 받는 사람을 사번 목록으로 **통째로 바꾼다.**
 
-        본부장·조직장은 '공통' 규칙이라 지정하지 않는다."""
+        본부장·조직장은 '공통' 규칙, 팀별 중요사항은 VIPBot 사용자 전원이라 지정하지 않는다."""
         _full_admin(user)
         check_write_request(request)
         p = PERSPECTIVES.get(key)
         if p is None:
             raise HTTPException(status_code=404, detail="없는 관점입니다.")
+        if p.grantees:
+            raise HTTPException(
+                status_code=422,
+                detail="팀별 중요사항은 VIPBot 사용자 전원이 받습니다. 따로 지정하지 않습니다.",
+            )
         if not p.designated:
             raise HTTPException(
                 status_code=422,
