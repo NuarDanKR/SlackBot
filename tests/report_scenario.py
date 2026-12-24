@@ -46,6 +46,8 @@ class Db:
     deliveries: list = field(default_factory=list)
     grants: set = field(default_factory=set)  # vipbot 권한 있는 사번
     sources: set = field(default_factory=set)  # vipbot 근거 채널 (ws, ch)
+    #: 근거 채널 등록 때 적힌 이름 (ws, ch) -> 이름. 없으면 빈 값.
+    source_names: dict = field(default_factory=dict)
     #: 조직·채널 — 시험마다 바꿀 수 있다(기본은 위 상수).
     orgs: dict = field(default_factory=lambda: dict(ORGS))
     channels: dict = field(default_factory=lambda: dict(CHANNELS))
@@ -286,6 +288,11 @@ class _Cur:
                 {"code": c, "name": o["name"], "kind": o["kind"], "parent_code": o["parent"] or None}
                 for c, o in db.orgs.items()
                 if o.get("active", True) and o.get("company", TY) == TY
+            ]
+        elif flat.startswith("SELECT workspace, channel_id, channel_name FROM bot_source_channel"):
+            self.rows = [
+                {"workspace": w, "channel_id": c, "channel_name": db.source_names.get((w, c), "")}
+                for w, c in sorted(db.sources)
             ]
         elif flat.startswith("SELECT sent_units FROM org_report_delivery"):
             self.rows = [

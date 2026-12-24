@@ -159,22 +159,45 @@ def test_each_team_gets_four_fixed_cells_and_empty_ones_say_so(monkeypatch):
     assert list(got) == CELL_ORDER
     plan = got["기획팀"]
     # 4칸이 이 순서로, 빈 칸은 「특이사항 없음」
-    heads = re.findall(r"^\*(성과|현안|문제점|위험요인)\*", plan, flags=re.M)
-    assert heads == ["성과", "현안", "문제점", "위험요인"]
+    heads = re.findall(r"^\*(성과|현안|확인필요|문제점|위험요인)\*", plan, flags=re.M)
+    # 옛 digest(확인필요 섹션 없음)도 그대로 — 칸은 「특이사항 없음」
+    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
+    assert "*확인필요* 특이사항 없음" in plan
     assert "*현안* 특이사항 없음" in plan and "*문제점* 특이사항 없음" in plan
-    # 일일 보고는 항목 끝 날짜를 달지 않는다(2026-12-23 사용자 결정) — 출처 줄에는 원문 날짜
-    assert "\n• 사업계획 초안 완료\n" in plan and "(📄2026-12-14)" not in plan.split("\n출처: ")[0]
-    # 두 채널(경영계획수립·인사)이 한 칸에 합쳐지고, 채널 구분은 출처 줄에만
+    # 일일 보고는 항목 끝 날짜를 달지 않는다(2026-12-23 사용자 결정)
+    assert "\n• 사업계획 초안 완료\n" in plan and "2026-12-14" not in plan
+    # 두 채널(경영계획수립·인사)이 한 칸에 합쳐지고, 채널 구분은 본문에 없다
     assert "인력 이탈 &lt;!channel&gt; 우려" in plan and "<!channel>" not in text
-    body, source = plan.rstrip().rsplit("\n출처: ", 1)
-    assert "[기획팀]" not in body
-    assert source == "[기획팀]경영계획수립(📄2026-12-14), [기획팀]인사(📄2026-12-14)"
+    assert "[기획팀]" not in text
     # 4칸이 아닌 섹션(일정·중요사항)은 싣지 않는다 — 새 칸을 만들지 않는다
     assert "임원회의" not in text and "중요 칸은" not in text
-    # 머리: 위험·문제가 있는 팀을 이름·건수로(코드가 센 것)
-    assert (
-        "위험요인·문제점이 있는 팀: 기획팀(위험 1), 토목사업팀(문제 1), 토목현장팀(위험 1)" in text
-    )
+
+
+def test_no_source_line_no_attachment_and_a_title_only_head(monkeypatch):
+    """2026-12-23 사용자 결정 — 출처 줄·첨부 표시 없음, 머리는 제목 한 줄. 근거 좌표는 보고 행에."""
+    db = teams_world(monkeypatch)
+    full_digests(db)
+    _dig_file(db, "C110", "issues", "첨부 근거 현안", "F0SYN9")
+    vip = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    (text,) = posts(vip, "XE1")
+    assert "출처" not in text and "📎" not in text and "📄" not in text and "F0SYN9" not in text
+    assert "• 첨부 근거 현안\n" in text  # 항목은 남고 표시만 없다
+    first, second, *_rest = text.split("\n")
+    assert first == "📋 팀별 중요사항 일일 보고 · 2026-12-14 (전날)"
+    assert second == ""  # 둘째 줄부터 바로 트리(빈 줄 · 본부 머리)
+    for gone in ("조직장에게 가는", "봇이 VIPBot", "위험요인·문제점이 있는 팀", "적힌 팀 없음"):
+        assert gone not in text
+    # 근거 좌표는 전달 기록(보고 블록)에 그대로 남는다 — 그리기만 뺐다
+    (report,) = [r for r in db.reports.values() if r["org_code"] == "view:exec_teams"]
+    refs = [ref for b in report["blocks"] for i in b["items"] for ref in i["refs"]]
+    assert {
+        "kind": "attachment",
+        "workspace": "mgmt",
+        "channel_id": "C110",
+        "file_id": "F0SYN9",
+    } in refs
+    assert all(b.get("digestId") for b in report["blocks"] if b["items"])
 
 
 def test_a_site_channel_rolls_up_to_its_team_and_hq_channels_are_hq_cells(monkeypatch):
@@ -190,7 +213,6 @@ def test_a_site_channel_rolls_up_to_its_team_and_hq_channels_are_hq_cells(monkey
     assert placed["기획팀"] == "경영본부"
     assert "· 토목본부" not in site and site.startswith("━ *토목현장팀*")
     assert "• 우기 토사 유출 위험" in site and "• 공정률 62%" in site and "• 가설 완료" in site
-    assert "[180182]김해외동-채팅방(📄2026-12-14)" in site.rsplit("\n출처: ", 1)[1]
     assert got["토목본부"].startswith("━ *본부 직속*")
     assert got["투자사업본부"].startswith("━ *본부 직속*")
     text = posts(vip, "XE1")[0]
@@ -304,8 +326,12 @@ def test_stale_and_unregistered_blocks_are_dropped_when_sending(monkeypatch):
     db.sources.discard(("mgmt", "C300"))  # 근거 채널 해제
     vip = Slack()
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
-    names = cell_names(posts(vip, "XE1")[0])
-    assert names == ["기획팀", "토목사업팀", "토목현장팀"]
+    got = cells(posts(vip, "XE1")[0])
+    # 근거 채널에서 빠진 본부 공지(토목본부)는 자리도 없다. stale 이 된 투자사업본부는 근거 채널이라
+    # 팀은 남되 항목 없이 「내용 없음」
+    assert list(got) == ["기획팀", "토목사업팀", "토목현장팀", "투자사업본부"]
+    assert got["투자사업본부"] == "━ *본부 직속*\n내용 없음"
+    assert "PF 약정" not in posts(vip, "XE1")[0]
 
 
 def test_nothing_visible_is_empty_not_sent(monkeypatch):
@@ -324,6 +350,7 @@ def test_nothing_visible_is_empty_not_sent(monkeypatch):
 
 
 def many_teams(db, n=14, items=3, size=120):
+    db.sources -= set(CHANNELS)  # 시험 팀만 근거 채널 — 기본 팀이 「내용 없음」 으로 끼지 않게
     for i in range(n):
         code = f"ABB{400 + i}"
         db.orgs[code] = {"name": f"시험{i:02d}팀", "kind": "team", "parent": "ABB300"}
@@ -352,14 +379,20 @@ def test_a_long_report_is_split_at_team_boundaries_and_numbered(monkeypatch):
     for i, text in enumerate(got, 1):
         assert len(text) <= rep.MESSAGE_MAX_CHARS
         assert text.split("\n", 1)[0].endswith(f"({i}/{n})")
-        # 통마다 칸이 온전하다 — 칸 머리 수만큼 출처 줄과 4칸 제목이 있다
+        # 통마다 칸이 온전하다 — 칸 머리 수만큼 4칸 제목이 있다
         names = cell_names(text)
-        assert names and flat(text).count("\n출처: ") == len(names)
+        assert names and flat(text).count("\n*성과*") == len(names)
         assert flat(text).count("\n*위험요인*") == len(names)
+        assert "(이어서)" not in text.split("\n", 1)[1].replace("■ *토목본부* (이어서)", "")
     names = [name for text in got for name in cell_names(text)]
     assert names == [f"시험{i:02d}팀" for i in range(14)]  # 한 번씩, 트리 순
-    assert "위험요인·문제점이 있는 팀" in got[0] and "위험요인·문제점" not in got[1]
     assert all("…(길어서 줄였습니다" not in t for t in got)  # 잘라 버리지 않는다
+    # 항목은 하나도 빠지지 않는다 — 「외 N건」 없음
+    joined = "\n".join(got)
+    assert "외 " not in joined
+    for i in range(14):
+        for j in range(3):
+            assert joined.count(f"• 성과{i}-{j} ") == 1 and joined.count(f"• 위험{i}-{j} ") == 1
 
 
 class FlakySlack(Slack):
@@ -400,15 +433,208 @@ def test_a_retry_after_a_partial_failure_sends_only_the_remaining_teams(monkeypa
     assert delivery["status"] == "sent"
 
 
-def test_a_single_huge_team_cell_is_trimmed_with_a_count(monkeypatch):
+def _huge(db, items=40, size=150):
+    many_teams(db, n=1, items=items, size=size)  # 시험00팀 — 성과·위험 각 40건
+    db.orgs["ABB401"] = {"name": "뒤팀", "kind": "team", "parent": "ABB300"}
+    db.channels[("mgmt", "CBACK")] = "#팀-뒤_abb401-주간보고"
+    db.sources.add(("mgmt", "CBACK"))
+    dig(db, "CBACK", {"issues": ["뒤팀 현안"]})
+
+
+def _items_of(texts: list[str]) -> list[str]:
+    return [
+        ln.lstrip(rep.INDENT)
+        for t in texts
+        for ln in t.split("\n")
+        if ln.lstrip(rep.INDENT).startswith("• ")
+    ]
+
+
+def test_a_single_huge_team_cell_is_split_inside_at_item_boundaries(monkeypatch):
+    db = teams_world(monkeypatch, designated=("E1",))
+    _huge(db)
+    vip = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    got = posts(vip, "XE1")
+    n = len(got)
+    assert n >= 4
+    for i, text in enumerate(got, 1):
+        assert len(text) <= rep.MESSAGE_MAX_CHARS
+        assert text.split("\n", 1)[0].endswith(f"({i}/{n})")
+    # 다 싣는다 — 줄이지 않고, 같은 항목이 두 번 가지 않는다
+    items = _items_of(got)
+    want = [f"성과0-{j} " for j in range(40)] + [f"위험0-{j} " for j in range(40)]
+    assert [x[2:].split("가", 1)[0] for x in items if "뒤팀" not in x] == want
+    assert all(x.endswith("가" * 150) for x in items if "뒤팀" not in x)
+    assert "외 " not in "\n".join(got)
+    # 이어지는 통마다 본부·팀 머리를 「이어서」 로 다시 단다. 섹션 중간이면 섹션 제목도
+    for text in got[1:]:
+        assert "\n■ *토목본부* (이어서)\n" in text
+    tails = [t for t in got[1:] if "━ *시험00팀* (이어서)" in t]
+    assert len(tails) == n - 1 or len(tails) == n - 2
+    assert any(f"{rep.INDENT * 2}*성과* (이어서)" in t for t in tails)
+    assert flat("\n".join(got)).count("\n*위험요인*\n") == 1  # 위험요인 섹션 머리는 한 번
+    # 큰 팀 뒤의 팀은 그 뒤에 온다
+    assert cell_names(got[-1])[-1] == "뒤팀" and "• 뒤팀 현안" in got[-1]
+
+
+def test_a_retry_resumes_inside_a_split_team_without_repeating_items(monkeypatch):
+    db = teams_world(monkeypatch, designated=("E1",))
+    _huge(db)
+    vip = FlakySlack(fail_at=2)
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    (delivery,) = [d for d in db.deliveries if d["channel"] == "vipbot"]
+    assert delivery["status"] == "queued"
+    assert delivery["sent_units"] and delivery["sent_units"][0].startswith("ABB400#")
+    tick(db, later(TUESDAY, 10), tybot={}, vip={"exec": vip})
+    for minutes in (20, 40, 80, 160):
+        tick(db, later(TUESDAY, minutes), tybot={}, vip={"exec": vip})
+    got = posts(vip, "XE1")
+    assert delivery["status"] == "sent"
+    items = _items_of(got)
+    assert len(items) == len(set(items)) == 81  # 빠짐도 겹침도 없다
+    assert "━ *시험00팀* (이어서)" in got[1] and "(이어서 1/" in got[1].split("\n", 1)[0]
+
+
+# =============================================================================
+# 근거 채널 팀은 늘 보인다 · 채널 → 팀 대체 경로 (2026-12-23 사용자 보고)
+# =============================================================================
+
+#: 합성 조직 — 채널명에 코드가 없거나 옛 모양인 팀들.
+EXTRA_ORGS = {
+    "ABB120": {"name": "시험금융팀", "kind": "team", "parent": "ABB100"},
+    "ABB130": {"name": "정보팀", "kind": "team", "parent": "ABB100"},
+    "ABB140": {"name": "경영기획팀", "kind": "team", "parent": "ABB100"},
+}
+
+
+def test_org_of_name_fallbacks():
+    tree = {
+        c: teams.Node(c, o["name"], o["kind"], o["parent"])
+        for c, o in {**ORGS, **EXTRA_ORGS}.items()
+        if o.get("active", True) and o.get("company", "TY") == "TY"
+    }
+    f = teams.org_of_name
+    assert f("#팀-기획_abb110-경영계획수립", tree) == ("ABB110", teams.BY_RULE, "")
+    # 옛 모양(괄호 코드) — 규칙 밖이지만 이름 속 코드가 조직표에 있다
+    assert f("#팀_정보(ABB130)_공지", tree) == ("ABB130", teams.BY_CODE, "")
+    # 코드 없는 이름 — 조직표의 팀 이름(끝말 뗀 조각 포함)
+    assert f("시험금융팀-공지", tree) == ("ABB120", teams.BY_ORG_NAME, "")
+    assert f("#팀_정보_주간회의", tree) == ("ABB130", teams.BY_ORG_NAME, "")
+    # 더 긴 이름이 이긴다(경영기획팀 ⊃ 기획팀)
+    assert f("경영기획팀_회의록", tree) == ("ABB140", teams.BY_ORG_NAME, "")
+    # 연도 숫자는 코드가 아니다
+    assert f("2026 시험금융팀 회의", tree) == ("ABB120", teams.BY_ORG_NAME, "")
+    # 조직표에 없는 코드(오타)는 싣지 않는다 — 이름으로 짐작하지도 않는다
+    assert f("#팀-정보_abb13-공지", tree) == ("", "", teams.CODE_NOT_IN_CHART)
+    assert f("#팀_정보(ABB1399)_공지", tree) == ("", "", teams.CODE_NOT_IN_CHART)
+    assert f("정보팀-시험금융팀-협업", tree) == ("", "", teams.AMBIGUOUS)
+    assert f("잡담방", tree) == ("", "", teams.NO_CODE)
+    assert f("", tree) == ("", "", teams.NO_NAME)
+
+
+def test_every_vip_source_team_appears_even_without_items(monkeypatch):
     db = teams_world(monkeypatch)
-    many_teams(db, n=1, items=40, size=150)
+    db.orgs.update(EXTRA_ORGS)
+    # ① 아카이브 이름에 코드가 없다(조직표의 팀 이름으로)  ② 수집 중이 아니라 아카이브 이름이 없고
+    # 등록 이름만 있다(옛 괄호 코드)  ③ 코드 오타 — 싣지 않는다
+    db.channels[("other", "CFIN")] = "시험금융팀-공지"
+    db.sources |= {("other", "CFIN"), ("other", "CINFO"), ("other", "CTYPO")}
+    db.source_names = {
+        ("other", "CINFO"): "#팀_정보(ABB130)_공지",
+        ("other", "CTYPO"): "#팀-오타_abb12x9-공지",
+    }
+    full_digests(db)
+    dig(db, "CFIN", {"issues": ["금융 현안"]})
+    db.digests[next(reversed(db.digests))]["ws"] = "other"
+    for ref in db.digests[next(reversed(db.digests))]["sections"]["issues"][0]["refs"]:
+        ref["workspace"] = "other"
     vip = Slack()
     tick(db, TUESDAY, tybot={}, vip={"exec": vip})
     (text,) = posts(vip, "XE1")
-    assert len(text) <= rep.MESSAGE_MAX_CHARS
-    assert re.search(r"• 외 \d+건", text)
-    assert flat(text).count("\n*성과*") == 1 and flat(text).count("\n*위험요인*") == 1
+    got = cells(text)
+    placed = {name: hq for hq, name, _b in tree(text)}
+    assert list(got) == ["기획팀", "시험금융팀", "정보팀", *CELL_ORDER[1:]]
+    assert placed["시험금융팀"] == placed["정보팀"] == "경영본부"
+    assert "• 금융 현안" in got["시험금융팀"]
+    # 항목 없는 팀은 4칸 대신 「내용 없음」 한 줄(팀 아래 한 칸 들여)
+    assert got["정보팀"] == "━ *정보팀*\n내용 없음"
+    assert f"\n{rep.INDENT}━ *정보팀*\n{rep.INDENT * 2}내용 없음" in text
+    assert "오타" not in text and "ABB12X9" not in text
+
+
+def test_mapping_check_script_lists_unmapped_channels_without_names(monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "vip_team_mapping_check", ROOT / "scripts/vip_team_mapping_check.py"
+    )
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    src = (ROOT / "scripts/vip_team_mapping_check.py").read_text(encoding="utf-8")
+    assert "from tybot.envfile import load_env_file" in src and "load_env_file()" in src
+    db = teams_world(monkeypatch)
+    db.orgs.update(EXTRA_ORGS)
+    db.channels[("other", "CFIN")] = "시험금융팀-공지"
+    db.sources |= {("other", "CFIN"), ("other", "CINFO"), ("other", "CTYPO"), ("other", "CNONE")}
+    db.source_names = {
+        ("other", "CINFO"): "#팀_정보(ABB130)_공지",
+        ("other", "CTYPO"): "#팀-오타_abb12x9-공지",
+    }
+    got = script.build(db, "/archive")
+    assert got["sources"] == 13 and got["mapped"] == 9 and got["unmapped"] == 4
+    assert got["byHow"] == {"code": 1, "org_name": 1, "rule": 7}
+    assert got["byReason"] == {"code_not_in_chart": 3, "no_name": 1}
+    unmapped = {r["channelId"]: r for r in got["unmappedChannels"]}
+    assert unmapped["CTYPO"]["codes"] == ["ABB12X9"] and not unmapped["CTYPO"]["active"]
+    assert unmapped["CSUB"]["codes"] == ["SUB011"]  # 계열사 — 태영 조직표 밖
+    assert unmapped["CNONE"]["reason"] == "no_name"
+    lines = script.format_lines(got)
+    joined = "\n".join(lines)
+    assert lines[0] == "VIP 근거 채널 13개 · 수집 중 10개 · 팀에 묶임 9개 · 못 묶음 4개"
+    assert "  other:CTYPO code_not_in_chart 코드=ABB12X9 (수집 중 아님)" in lines
+    assert "  ABB130 채널 1 수집 중 0 — 수집 중인 채널 없음(늘 「내용 없음」)" in lines
+    assert "  other:CINFO code 조직=ABB130 팀=ABB130 (수집 중 아님)" in lines
+    # 채널 이름·팀 이름은 내지 않는다
+    for name in ("시험금융팀", "정보", "오타", "기획", "공지", "#"):
+        assert name not in joined
+
+
+def test_review_findings_go_to_the_check_cell_at_the_bottom(monkeypatch):
+    """2026-12-24 오너 결정 — 문서 간 수치 불일치 같은 검토 지적은 현안이 아니라 확인필요(맨 아래)."""
+    db = teams_world(monkeypatch)
+    db.report_policy["daily"]["enabled"] = True
+    dig(
+        db,
+        "C110",
+        {
+            "issues": ["임원회의 안건 확정 대기"],
+            "check": ["개선계획 문서 본문과 별첨의 부채비율 수치 불일치"],
+            "problems": ["입력 양식 누락"],
+        },
+    )
+    db.nightly(later(TUESDAY, -195))
+    slack, vip = Slack(member=set(c for _w, c in CHANNELS)), Slack()
+    tick(db, TUESDAY, tybot={"mgmt": slack}, vip={"exec": vip})
+    plan = cells(posts(vip, "XE1")[0])["기획팀"]
+    heads = re.findall(r"^\*(\S+)\*", plan, flags=re.M)
+    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
+    issues = plan.split("*현안*", 1)[1].split("*문제점*", 1)[0]
+    check = plan.split("*확인필요*", 1)[1]
+    assert "임원회의" in issues and "불일치" not in issues
+    assert "• 개선계획 문서 본문과 별첨의 부채비율 수치 불일치" in check
+    # TYBot 조직장 보고에는 같은 이름으로 보인다(섹션 표시 그대로)
+    (manager,) = posts(slack, "UT1")
+    assert "• [확인필요] 개선계획 문서 본문과 별첨의 부채비율 수치 불일치" in manager
+    assert manager.index("[현안]") < manager.index("[문제점]") < manager.index("[확인필요]")
+
+
+def test_a_period_without_any_item_is_not_sent(monkeypatch):
+    db = teams_world(monkeypatch)
+    db.nightly(later(TUESDAY, -195))
+    vip = Slack()
+    tick(db, TUESDAY, tybot={}, vip={"exec": vip})
+    assert vip.posts == [] and not [r for r in db.reports.values()]
 
 
 # =============================================================================
@@ -419,7 +645,7 @@ def test_a_single_huge_team_cell_is_trimmed_with_a_count(monkeypatch):
 def test_the_view_is_off_by_default_and_designated(monkeypatch):
     view = pr.PERSPECTIVES["exec_teams"]
     assert view.designated and view.teams and not view.per_org and not view.dynamic
-    assert view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks")
+    assert view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "check")
     sql = (ROOT / "deploy/sql/perspective_report_schema.sql").read_text(encoding="utf-8")
     assert "VALUES ('exec_teams', ARRAY['daily', 'weekly']::text[])" in sql
     assert "CHECK (perspective IN ('ceo', 'cfo', 'exec_teams'))" in sql
@@ -519,6 +745,18 @@ def test_test_send_posts_the_same_parts_with_a_test_head_and_no_delivery(monkeyp
     assert got["totals"] == {"sent": 1}
     (text,) = posts(vip, "XE1")
     assert text.startswith("🧪 [시험] 팀별 중요사항(VIPBot) 미리보기")
+    # 머리는 제목 한 줄뿐 — 안내·색인 줄 없음(2026-12-23 사용자 결정)
+    first, second, third, *_ = text.split("\n")
+    assert (
+        first == "🧪 [시험] 팀별 중요사항(VIPBot) 미리보기 · VIP 근거 채널 전 팀 · 2026-12-14 하루"
+    )
+    assert second == "" and third == "■ *경영본부*"
+    assert (
+        "조직장에게 가는" not in text
+        and "봇이 VIPBot" not in text
+        and "위험요인·문제점" not in text
+    )
+    assert "출처" not in text and "📎" not in text
     assert cell_names(text) == CELL_ORDER
     assert db.deliveries == [] and db.reports == {}
     lines = "\n".join(ts.format_lines(got))
@@ -672,7 +910,9 @@ def test_a_split_inside_one_hq_repeats_the_hq_head_as_a_continuation(monkeypatch
         assert "\n■ *토목본부* (이어서)\n" in text
         assert text.count("■ *") == 1
     # 팀 줄은 본부 아래 한 칸, 섹션 두 칸, 항목 세 칸
-    assert f"\n{rep.INDENT}━ *시험00팀*\n{rep.INDENT * 2}*성과*\n{rep.INDENT * 3}• 성과0-0" in got[0]
+    assert (
+        f"\n{rep.INDENT}━ *시험00팀*\n{rep.INDENT * 2}*성과*\n{rep.INDENT * 3}• 성과0-0" in got[0]
+    )
 
 
 def _canonical(root: Path, ch: str, file_id: str, name: str, permalink: str):
@@ -715,14 +955,15 @@ def _dig_file(db, ch, section, text, file_id):
     return did
 
 
-def test_attachment_items_link_the_original_file(monkeypatch, tmp_path):
+def test_attachment_items_carry_no_file_link_or_mark(monkeypatch, tmp_path):
+    """2026-12-23 사용자 결정 — 다른 워크스페이스 파일은 열리지 않아 첨부 링크·표시를 싣지 않는다."""
     db = teams_world(monkeypatch)
     url = "https://example-ws.slack.com/files/U0SYN/F0SYN1/plan.pdf"
     _canonical(tmp_path, "C110", "F0SYN1", "사업계획|<안>.pdf", url)
-    _canonical(tmp_path, "C340", "F0SYN2", "공정표.pdf", "")  # permalink 없음 → 메시지 링크
+    _canonical(tmp_path, "C340", "F0SYN2", "공정표.pdf", "")  # permalink 없음
     _dig_file(db, "C110", "achievements", "사업계획 초안 완료", "F0SYN1")
     _dig_file(db, "C340", "issues", "공정률 62%", "F0SYN2")
-    _dig_file(db, "C310", "problems", "입찰 서류 누락", "F0GONE")  # 정본 없음 → 옛 표시
+    _dig_file(db, "C310", "problems", "입찰 서류 누락", "F0GONE")  # 정본 없음
     db.nightly(later(TUESDAY, -195))
     pr.plan(
         db,
@@ -736,20 +977,15 @@ def test_attachment_items_link_the_original_file(monkeypatch, tmp_path):
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
     (text,) = posts(vip, "XE1")
     got = cells(text)
-    plan = f"📎<{url}|사업계획¦&lt;안&gt;.pdf>"
-    # 첨부 좌표만 문 항목은 원문 날짜가 없다(날짜는 원문 줄 좌표에서 온다)
-    assert f"• 사업계획 초안 완료 ({plan})" in got["기획팀"]
-    assert got["기획팀"].rstrip().endswith(f", {plan}")  # 출처 줄에도
-    msg = "📎<https://slack.com/archives/C340/p1765700000000100|공정표.pdf>"
-    assert msg in got["토목현장팀"]
-    assert "• 입찰 서류 누락 (📎첨부 문서)" in got["토목사업팀"]
+    assert "• 사업계획 초안 완료" in got["기획팀"].split("\n")
+    assert "• 공정률 62%" in got["토목현장팀"].split("\n")
+    assert "• 입찰 서류 누락" in got["토목사업팀"].split("\n")
+    for gone in ("📎", "http", "plan.pdf", "공정표", "첨부 문서", "출처"):
+        assert gone not in text
 
 
-def test_a_stale_or_unregistered_source_takes_its_file_link_with_it(monkeypatch, tmp_path):
+def test_a_stale_or_unregistered_source_drops_its_items(monkeypatch, tmp_path):
     db = teams_world(monkeypatch)
-    url = "https://example-ws.slack.com/files/U0SYN/F0SYN1/plan.pdf"
-    _canonical(tmp_path, "C110", "F0SYN1", "사업계획.pdf", url)
-    _canonical(tmp_path, "C340", "F0SYN2", "공정표.pdf", url.replace("F0SYN1", "F0SYN2"))
     stale = _dig_file(db, "C110", "achievements", "사업계획 초안 완료", "F0SYN1")
     _dig_file(db, "C340", "issues", "공정률 62%", "F0SYN2")
     _dig_file(db, "C310", "issues", "입찰 공고", "F0NONE")
@@ -767,5 +1003,14 @@ def test_a_stale_or_unregistered_source_takes_its_file_link_with_it(monkeypatch,
     vip = Slack()
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
     (text,) = posts(vip, "XE1")
-    assert "F0SYN1" not in text and "F0SYN2" not in text
-    assert cell_names(text) == ["토목사업팀"]
+    assert "사업계획" not in text and "공정률" not in text
+    got = cells(text)
+    # 근거 채널에서 빠진 공정회의 채널의 항목은 없고, 남은 현장 채널 덕에 팀은 「내용 없음」 으로 남는다
+    assert got["토목현장팀"] == "━ *토목현장팀*\n내용 없음"
+    db.sources.discard(("mgmt", "C182"))
+    (report,) = [r for r in db.reports.values() if r["org_code"] == "view:exec_teams"]
+    live = teams.live_blocks(db, "daily", report["blocks"], db.sources)
+    ((again, _units),) = teams.render_parts("daily", YESTERDAY, live)
+    assert "토목현장팀" not in cells(again)  # 근거 채널이 하나도 없으면 자리도 없다
+    assert got["기획팀"] == "━ *기획팀*\n내용 없음"  # stale — 항목만 빠진다
+    assert "• 입찰 공고" in got["토목사업팀"]

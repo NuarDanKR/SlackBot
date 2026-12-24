@@ -429,3 +429,41 @@ def test_a_unit_declaration_reaches_only_later_attachment_numbers():
     assert not dn.unsupported(
         "1,200억원", dn.source_keys("(단위: 억원)\n토공 1,200", attachment=True)
     )
+
+
+# --- 확인필요(check) 섹션 (2026-12-24 오너 결정) ---------------------------------------
+
+
+def test_the_check_section_is_kept_with_the_same_number_and_coordinate_rules():
+    """검토·대조 지적은 현안이 아니라 확인필요 — 숫자·좌표 검사는 다른 섹션과 같다."""
+    draft, code = _check(
+        sections={
+            "issues": [{"text": "이사회 보고 12/29(화) 예정", "lines": ["L2"]}],
+            "check": [
+                {"text": "사업계획 문서 부채비율 185% 와 본문 수치 대조 필요", "lines": ["A1"]},
+                {"text": "부채비율 210% 로 별첨과 불일치", "lines": ["A1"]},  # 원문에 없는 숫자
+                {"text": "좌표 없는 지적", "lines": []},
+            ],
+        }
+    )
+    assert code == ""
+    assert [i.text for i in draft.sections["check"]] == [
+        "사업계획 문서 부채비율 185% 와 본문 수치 대조 필요"
+    ]
+    assert build.DROP_NUMBER in draft.dropped_items and build.DROP_NO_REF in draft.dropped_items
+    assert [i.text for i in draft.sections["issues"]] == ["이사회 보고 12/29(화) 예정"]
+    saved = build.sections_json(DAY, draft)
+    assert list(saved) == ["issues", "check"] and saved["check"][0]["refs"][0]["kind"] == "attachment"
+
+
+def test_the_prompt_separates_review_findings_from_issues_and_forbids_invented_ones():
+    from tybot import channel_week_digest as week
+
+    assert build.SECTIONS["check"] == "확인필요"
+    assert list(build.SECTIONS).index("check") == list(build.SECTIONS).index("issues") + 1
+    for prompt in (build.SYSTEM_PROMPT, week.WEEK_PROMPT):
+        assert '"check": []' in prompt and "확인필요(check)" in prompt
+        assert "현안(issues)은 진행 중인 업무와 결정을 기다리는 사항만" in prompt
+        assert "새로 찾아내 쓰지 않는다" in prompt
+    # 프롬프트가 바뀌었으니 판이 올라간다(최근 범위만 다시 만든다)
+    assert cd.PROMPT_REVISION == "2026-12-24.1"
