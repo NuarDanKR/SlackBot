@@ -137,6 +137,48 @@ def build_router(
                 )
         return {"perspectives": out, "error": ""}
 
+    @router.get("/api/perspective-reports/exec-teams/status")
+    def exec_teams_status(kind: str, date: str = "", user: ConsoleUser = user_dependency) -> dict:
+        """팀별 중요사항 한 기간의 단계별 상태(2026-12-24) — `scripts/diag_exec_teams.py` 와 같은 함수.
+
+        정책·digest 준비(VIP 근거 채널 수량)·보고 행·전달 상태·감시 기록·판정 코드. **읽기만 한다.**
+        수량·고정 코드·시각뿐이다 — 이름·사번·Slack ID·채널 이름·본문 없음.
+        """
+        import datetime as dt
+        import os
+
+        from .. import exec_team_watch as watch
+        from ..channel_digest import KST
+        from ..report_funnel import TIMERS, _vip_workspaces
+
+        _full_admin(user)
+        if kind not in ("daily", "weekly"):
+            raise HTTPException(status_code=422, detail="kind 는 daily·weekly 입니다.")
+        try:
+            day = dt.date.fromisoformat(date) if date else None
+        except ValueError:
+            raise HTTPException(status_code=422, detail="date 는 YYYY-MM-DD 입니다.") from None
+        timers = None
+        try:
+            from . import timer_manager
+
+            timers = {
+                row["unit"]: {"enabled": bool(row["enabled"])}
+                for row in timer_manager.snapshot()
+                if row["unit"] in TIMERS
+            }
+        except Exception as exc:  # noqa: BLE001 - 타이머를 못 읽어도 나머지 단계는 보인다
+            logger.info("팀별 중요사항 상태: 타이머를 읽지 못함 err=%s", type(exc).__name__)
+        now = dt.datetime.now(KST)
+        start = watch.period_start(kind, now, day)
+        archive = os.getenv("ARCHIVE_DIR", "").strip()
+        with open_db() as conn:
+            got = watch.status(
+                conn, archive, kind, start, now, vip_workspaces=_vip_workspaces(), timers=timers
+            )
+            conn.rollback()
+        return got
+
     @router.put("/api/perspective-reports/{key}/policy")
     def put_policy(
         key: str, body: PolicyBody, request: Request, user: ConsoleUser = user_dependency

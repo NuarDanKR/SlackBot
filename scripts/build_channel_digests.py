@@ -23,6 +23,10 @@
 주간(B-107): --weekly 면 끝난 가장 최근 주(월~일)의 채널×주 digest 도 만든다. 입력은 그 주의
 원문이다(일일 digest 아님). 지문이 같으면 다시 만들지 않으므로 매일 밤 돌려도 주에 한 번 부른다.
 
+VIP 근거 채널 먼저(2026-12-24): 경영진 「팀별 중요사항」 의 재료라 호출 상한·예산에 밀리지 않게
+VIP 근거 채널의 주간(--weekly)을 맨 먼저, 일일·재시도도 그 채널 날을 앞에 세운다. 만드는 것은
+같고 순서만 다르다.
+
 재시도(2026-12-23): 기본 범위(--since 없음)면 범위 앞 `RETRY_DAYS`(7)일 중 **현재 digest 가
 없는 날**(거절됐거나 못 만든 날)도 범위 뒤에 붙여 다시 부른다. 예산·--max-calls 안에서만.
 
@@ -62,6 +66,39 @@ def exit_code(stats) -> int:
     if stats.made == 0 and rejected >= ALL_REJECTED_MIN:
         return EXIT_REJECTED
     return EXIT_OK
+
+
+#: 앞에 세울 채널의 봇 — 경영진 보고(VIPBot 팀별 중요사항)의 근거 채널(2026-12-24).
+PRIORITY_BOT = "vipbot"
+
+
+def priority_channels(conn, channels) -> frozenset:
+    """대상 중 VIP 근거 채널. 못 읽으면 빈 집합(순서만 그대로 — 만드는 것은 같다)."""
+    try:
+        got = set(batch.source_channels(conn, PRIORITY_BOT))
+    except Exception as exc:  # noqa: BLE001 - 순서 힌트일 뿐이다
+        conn.rollback()
+        print(f"VIP 근거 채널을 읽지 못해 순서를 그대로 둡니다: {type(exc).__name__}", file=sys.stderr)
+        return frozenset()
+    return frozenset(c for c in channels if c in got)
+
+
+def merge_stats(a, b):
+    """두 실행 통계를 더한다(앞 주간 + 뒤 일일). 세부 목록은 이어 붙인다."""
+    a.made += b.made
+    a.unchanged += b.unchanged
+    a.rejected.update(b.rejected)
+    a.dropped_items.update(b.dropped_items)
+    a.skipped_over_cap += b.skipped_over_cap
+    a.deferred_budget += b.deferred_budget
+    a.cost_usd += b.cost_usd
+    a.input_tokens += b.input_tokens
+    a.output_tokens += b.output_tokens
+    a.weeks_made += b.weeks_made
+    for key, weeks in b.backfill_weeks.items():
+        a.backfill_weeks.setdefault(key, set()).update(weeks)
+    a.reject_details.extend(b.reject_details[: max(0, batch.REJECT_DETAILS_MAX - len(a.reject_details))])
+    return a
 
 
 def _date(value: str) -> date:
@@ -131,8 +168,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.channel:
             wanted = set(args.channel)
             channels = [c for c in channels if c[1] in wanted]
+        first = priority_channels(conn, channels)
         the_plan = batch.plan(
-            conn, archive, channels, since=since, until=until, retry_since=retry_from
+            conn, archive, channels, since=since, until=until, retry_since=retry_from,
+            priority=first,
         )
         report = {"since": since.isoformat(), "until": until.isoformat(), **the_plan.to_json()}
         stats = None
@@ -151,9 +190,29 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 outcome_state, error = "done", ""
                 try:
-                    stats = batch.run(
-                        conn, the_plan, router, max_calls=args.max_calls, budget=budget
-                    )
+                    stats = batch.RunStats(unchanged=0)
+                    if args.weekly and first:
+                        # 경영진 보고(월 07:30 주간)의 재료가 먼저다(2026-12-24). 일일·소급이 호출
+                        # 상한·예산을 다 쓰면 주간은 아예 돌지 않았다. 지문이 같으면 호출 0회이고,
+                        # 뒤의 나머지 채널 주간은 이 채널들을 다시 보지 않는다.
+                        from tybot import channel_week_digest as week
+
+                        stats = week.run_weekly(
+                            conn, archive, router, channels=[c for c in channels if c in first],
+                            starts=[week.last_complete_week(batch.today_kst())],
+                            model=batch.DIGEST_MODEL, max_calls=args.max_calls, budget=budget,
+                            stats=stats,
+                        )
+                    left = args.max_calls - (stats.made + sum(stats.rejected.values()))
+                    if left > 0 and not stats.deferred_budget:
+                        day_stats = batch.run(
+                            conn, the_plan, router, max_calls=left, budget=budget
+                        )
+                        stats = merge_stats(stats, day_stats)
+                    elif stats.deferred_budget:
+                        stats.deferred_budget += the_plan.calls
+                    else:
+                        stats.skipped_over_cap += the_plan.calls
                     left = args.max_calls - (stats.made + sum(stats.rejected.values()))
                     if args.backfill and left > 0 and not stats.deferred_budget:
                         stats = batch.run_backfill(
@@ -165,8 +224,10 @@ def main(argv: list[str] | None = None) -> int:
                     if args.weekly and left > 0 and not stats.deferred_budget:
                         from tybot import channel_week_digest as week
 
+                        # 앞에서 본 VIP 채널은 뺀다 — 거절된 주를 같은 밤에 두 번 부르지 않는다.
+                        rest = [c for c in channels if c not in first]
                         stats = week.run_weekly(
-                            conn, archive, router, channels=channels,
+                            conn, archive, router, channels=rest,
                             starts=[week.last_complete_week(batch.today_kst())],
                             model=batch.DIGEST_MODEL, max_calls=left, budget=budget,
                             stats=stats,

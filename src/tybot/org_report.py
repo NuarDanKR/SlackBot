@@ -933,31 +933,60 @@ def run_once(
     vip_clients=None,
     forced: str | None = None,
     limit: int = 50,
+    period: date | None = None,
+    tybot: bool = True,
+    ensure: bool = True,
 ) -> dict:
     """타이머 한 회차: 정책 → digest 준비 확인 → 계획 → 발송(조직장 TYBot, 관점 VIPBot).
 
     `vip_clients` 가 None 이면 관점 정책이 켜져 있을 때만 VIPBot 클라이언트를 만든다.
     결과는 수량과 고정 사유 코드뿐이다(로그·콘솔용).
+
+    운영자 수동 실행(`--kind`)용 인자 — `period` 는 기간 시작일을 바꾸고(지난 기간 다시 만들기,
+    주간은 그 주 월요일로), `tybot=False` 면 TYBot 조직장 보고를 계획하지 않는다(VIPBot 만).
+    `--kind` 는 정책과 무관하게 돌아서, 조직장 보고가 꺼져 있어도 전 조직장에게 DM 이 갔다.
+
+    VIPBot 팀별 중요사항(exec_teams)은 계획 전에 빠진 VIP 근거 채널 digest 를 기간마다 한 번
+    보충하고(`exec_team_watch.ensure_digests`), VIP 채널이 다 준비됐으면 밤 digest 보류를 푼다.
     """
     from . import perspective_report
 
     policy = load_policy(conn)
-    kinds = [forced] if forced else due_kinds(policy, now)
+    kinds = ([forced] if forced else due_kinds(policy, now)) if tybot else []
     view_kinds = view_kinds_due(conn, policy, now, forced)
     out: dict = {}
     if not kinds:
         out["reason"] = (
-            "not_due" if any((p or {}).get("enabled") for p in policy.values()) else "policy_off"
+            "tybot_skipped"
+            if not tybot
+            else "not_due"
+            if any((p or {}).get("enabled") for p in policy.values())
+            else "policy_off"
         )
+    due_views = list(view_kinds)
     kinds, view_kinds, states = prepare_periods(
         conn, now, kinds, view_kinds, policy=policy, forced=forced
     )
     if states:
         out["digest"] = states
+    if ensure and due_views:
+        from . import exec_team_watch
+
+        try:
+            topped, released = exec_team_watch.ensure_digests(
+                conn, archive, now, due_views, states, period=period
+            )
+        except Exception as exc:  # noqa: BLE001 - 보충 실패가 보고를 막지 않는다(있는 digest 로)
+            conn.rollback()
+            logger.warning("VIP digest 보충 단계 오류 code=%s", type(exc).__name__)
+            topped, released = {"error": type(exc).__name__}, []
+        if topped:
+            out["vipTopup"] = topped
+        view_kinds += [k for k in released if k not in view_kinds]
     vip = perspective_report.clients_if_enabled(conn) if vip_clients is None else vip_clients
     planned, periods = {}, {}
     for kind in kinds:
-        start = period_of(kind, now.astimezone(KST).date())
+        start = _start(kind, now, period)
         periods[kind] = start.isoformat()
         stats = plan(conn, archive, kind, start, workspaces=sorted(clients))
         planned[kind] = stats.to_json()
@@ -970,9 +999,23 @@ def run_once(
     out["sent"] = send_due(conn, clients, limit=limit, now=now).to_json()
     # 관점 정책이 꺼져 있으면 아무것도 안 한다.
     out["views"] = perspective_report.run(
-        conn, archive, now, kinds=view_kinds, limit=limit, clients=vip
+        conn,
+        archive,
+        now,
+        kinds=view_kinds,
+        limit=limit,
+        clients=vip,
+        period=_start(view_kinds[0], now, period) if period and view_kinds else None,
+        forced=bool(forced),
     )
     return out
+
+
+def _start(kind: str, now: datetime, period: date | None) -> date:
+    """기간 시작일 — `period` 가 없으면 실제 회차와 같다(일일 = 전날, 주간 = 끝난 주 월요일)."""
+    from .exec_team_watch import period_start
+
+    return period_start(kind, now, period)
 
 
 def explain(result: dict) -> list[str]:
@@ -1041,9 +1084,17 @@ def main(argv: list[str] | None = None) -> int:
         "--org", action="append", default=[], metavar="CODE", help="조직 코드(없으면 앞 몇 곳)"
     )
     test.add_argument(
-        "--date", type=date.fromisoformat, help="기간(일일=그날, 주간=그 주). 없으면 실제 회차와 같음"
+        "--date",
+        type=date.fromisoformat,
+        help="기간(일일=그날, 주간=그 주). 없으면 실제 회차와 같음. --kind 와 함께면 그 기간을 실제로"
+        " 다시 계획·발송(이미 받은 사람에게는 다시 안 감)",
     )
-    test.add_argument("--bot", choices=("tybot", "vipbot", "both"), default="both")
+    test.add_argument(
+        "--bot",
+        choices=("tybot", "vipbot", "both"),
+        default="both",
+        help="시험 발송 봇. 실제 회차에서는 vipbot 만 — TYBot 조직장 보고를 계획하지 않는다",
+    )
     test.add_argument(
         "--view",
         choices=("org_head", "exec_teams"),
@@ -1060,8 +1111,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.test_to or args.test_workspace:
         if not (args.test_to and args.test_workspace):
             ap.error("--test-to 와 --test-workspace 를 함께 주세요.")
-    elif args.date or (args.org and not args.vip_sources):
-        ap.error("--org·--date 는 시험 발송(--test-to)·--vip-sources 에서만 씁니다.")
+    elif args.org and not args.vip_sources:
+        ap.error("--org 는 시험 발송(--test-to)·--vip-sources 에서만 씁니다.")
+    elif args.date and not args.kind:
+        ap.error("--date 는 --kind 와 함께(그 기간 다시 만들기) 또는 시험 발송(--test-to)에서 씁니다.")
+    elif args.bot == "tybot":
+        ap.error("실제 회차의 --bot 은 vipbot(VIPBot 보고만)만 씁니다. 조직장 보고만은 지원하지 않습니다.")
     elif args.view != "org_head":
         ap.error("--view 는 시험 발송(--test-to)에서만 씁니다.")
     if args.view == "exec_teams":
@@ -1112,11 +1167,46 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigError as exc:
             logger.error("워크스페이스 설정 오류: %s", exc)
             return 2
-        result = run_once(conn, archive, now, clients=clients, forced=args.kind, limit=args.limit)
-    logger.info("보고 회차 %s", json.dumps(result, ensure_ascii=False, sort_keys=True))
-    for line in explain(result):
-        logger.info("보낸 조직장 보고 0통 — %s", line)
-    return 0
+        error, result = "", None
+        try:
+            result = run_once(
+                conn,
+                archive,
+                now,
+                clients=clients,
+                forced=args.kind,
+                limit=args.limit,
+                period=args.date,
+                tybot=args.bot != "vipbot",
+            )
+        except Exception as exc:  # 감시가 「회차가 죽었다」 를 남기고 알린 뒤 실패로 끝낸다
+            conn.rollback()
+            error = type(exc).__name__
+            logger.exception("보고 회차 오류 code=%s", error)
+        if result is not None:
+            logger.info("보고 회차 %s", json.dumps(result, ensure_ascii=False, sort_keys=True))
+            for line in explain(result):
+                logger.info("보낸 조직장 보고 0통 — %s", line)
+        _watch(conn, archive, now, clients, error)
+    return 1 if error else 0
+
+
+def _watch(conn, archive, now: datetime, clients: dict, error: str) -> None:
+    """VIPBot 팀별 중요사항 감시(`exec_team_watch.check`). 감시 오류가 회차 결과를 바꾸지 않는다."""
+    from . import exec_team_watch
+    from .report_funnel import _vip_workspaces
+
+    try:
+        got = exec_team_watch.check(
+            conn, archive, now, clients=clients, vip_workspaces=_vip_workspaces, error=error
+        )
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        logger.warning("보고 감시 오류 code=%s", type(exc).__name__)
+        return
+    for row in got:
+        if row.get("codes"):
+            logger.info("보고 감시 %s", json.dumps(row, ensure_ascii=False, sort_keys=True))
 
 
 def _test_main(args, url: str, archive: str, now: datetime) -> int:

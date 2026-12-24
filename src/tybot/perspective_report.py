@@ -725,11 +725,17 @@ def run(
     limit: int = 50,
     clients=None,
     summarize: bool = True,
+    period: date | None = None,
+    forced: bool = False,
 ) -> dict:
     """`org_report.main` 이 조직장 보고 뒤에 부른다. 관점 정책이 모두 꺼져 있으면 아무것도 안 한다.
 
     결과에는 수량과 고정 사유 코드만 싣는다: `policy_unreadable`·`policy_off`(꺼짐),
     `not_due`(시각 전·종류 없음), `vip_no_client`(VIPBot 연결 워크스페이스 없음 — 계획하지 않음).
+
+    `forced`(운영자가 `--kind` 로 직접 돌림)면 주간 보충 규칙(`catchup_policy` — 정한 시각 뒤에 켠
+    관점은 그 주를 건너뜀)을 적용하지 않는다. 운영자가 그 주를 보내라고 한 것이다. `period` 는 기간
+    시작일(일일 = 그날, 주간 = 그 주 월요일)을 바꾼다 — 지난 기간을 다시 만들 때만 쓴다.
     """
     try:
         policy = load_policy(conn)
@@ -752,9 +758,13 @@ def run(
             conn,
             archive,
             kind,
-            rep.period_of(kind, now.astimezone(KST).date()),
+            period or rep.period_of(kind, now.astimezone(KST).date()),
             vip_workspaces=vip_workspaces,
-            policy=catchup_policy(policy, report_policy, now) if kind == "weekly" else policy,
+            policy=(
+                catchup_policy(policy, report_policy, now)
+                if kind == "weekly" and not forced
+                else policy
+            ),
             summarizer=summarizer,
         )
         planned[kind] = stats.to_json()
