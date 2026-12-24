@@ -164,12 +164,17 @@ def plan(
     until: date,
     model: str = DIGEST_MODEL,
     retry_since: date | None = None,
+    priority=None,
 ) -> Plan:
     """무엇을 만들지 센다. **쓰지 않는다.** 지문이 현재 판과 같은 날은 건너뛴다.
 
     `retry_since` 를 주면 `[retry_since, since)` 에서 **현재 digest 가 아예 없는 날**(거절됐거나
     아직 못 만든 날)을 범위 뒤에, 최신부터 붙인다. 옛 판이라도 현재 행이 있는 날은 잡지 않는다 —
     그건 원문이 바뀐 날이고 소급(콘솔)의 몫이다.
+
+    `priority`(채널 `(workspace, channel_id)` 집합)를 주면 그 채널의 날을 앞에 세운다 — 범위 안
+    날도, 재시도 날도 각각 안에서(2026-12-24 — VIP 근거 채널이 호출 상한·예산에 밀려 경영진 보고가
+    「내용 없음」 이 되지 않게). 무엇을 만드는지는 같고 순서만 바뀐다.
     """
     out = Plan()
     retry: list = []
@@ -190,7 +195,14 @@ def plan(
                 out.unchanged += 1
                 continue
             _add(out, day)
-    for day in sorted(retry, key=lambda d: d.day, reverse=True):
+    first = frozenset(priority or ())
+
+    def behind(d) -> bool:
+        return bool(first) and (d.workspace, d.channel_id) not in first
+
+    # 안정 정렬 — 같은 쪽 안 순서(채널·날짜)는 그대로다. `priority` 가 없으면 순서가 바뀌지 않는다.
+    out.todo.sort(key=behind)
+    for day in sorted(retry, key=lambda d: (behind(d), -d.day.toordinal())):
         out.retry_days += 1
         _add(out, day)
     return out

@@ -137,3 +137,67 @@ def test_schema_is_applied_after_bot_source():
     assert "GRANT SELECT ON channel_day_digest TO tyslackai;" in sql
     assert "GRANT SELECT (bot, workspace, channel_id, removed_at) ON bot_source_channel TO tybot_digest;" in sql
     assert "TO tyslackai" not in sql.replace("GRANT SELECT ON channel_day_digest TO tyslackai;", "")
+
+
+# --- VIP 근거 채널 먼저(2026-12-24 — 경영진 보고 재료가 상한·예산에 밀리지 않게) ---------------
+
+
+def _day(ws, ch, d):
+    from tybot.channel_digest import DayInput
+
+    return DayInput(ws, ch, "#x", d, lines=("1 a: b",))
+
+
+def test_nightly_plan_puts_vip_channel_days_first_and_keeps_order_otherwise(monkeypatch):
+    days = {
+        ("w", "A"): [_day("w", "A", date(2026, 12, d)) for d in (5, 12, 13)],
+        ("w", "V"): [_day("w", "V", date(2026, 12, d)) for d in (6, 12, 13)],
+    }
+    monkeypatch.setattr(
+        batch.channel_digest, "collect_channel_days", lambda root, ws, ch: days[(ws, ch)]
+    )
+    monkeypatch.setattr(batch.channel_digest_build, "current_revisions", lambda c, ws, ch: {})
+    kw = {
+        "since": date(2026, 12, 12),
+        "until": date(2026, 12, 13),
+        "retry_since": date(2026, 12, 4),
+    }
+    plain = batch.plan(None, "/a", [("w", "A"), ("w", "V")], **kw)
+    assert [(d.channel_id, d.day.day) for d in plain.todo] == [
+        ("A", 12),
+        ("A", 13),
+        ("V", 12),
+        ("V", 13),
+        ("V", 6),
+        ("A", 5),
+    ]
+    first = batch.plan(None, "/a", [("w", "A"), ("w", "V")], priority={("w", "V")}, **kw)
+    assert [(d.channel_id, d.day.day) for d in first.todo] == [
+        ("V", 12),
+        ("V", 13),
+        ("A", 12),
+        ("A", 13),
+        ("V", 6),
+        ("A", 5),
+    ]
+    assert first.calls == plain.calls and first.retry_days == plain.retry_days == 2
+
+
+def test_nightly_script_builds_vip_weekly_first_and_merges_stats():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("bcd", ROOT / "scripts/build_channel_digests.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    a = batch.RunStats(made=2, weeks_made=2, cost_usd=0.5)
+    a.rejected["x"] += 1
+    b = batch.RunStats(made=3, unchanged=4, deferred_budget=1)
+    b.rejected["x"] += 2
+    got = mod.merge_stats(a, b)
+    assert (got.made, got.weeks_made, got.unchanged, got.deferred_budget) == (5, 2, 4, 1)
+    assert got.rejected["x"] == 3
+    src = (ROOT / "scripts/build_channel_digests.py").read_text(encoding="utf-8")
+    assert src.index("channels=[c for c in channels if c in first]") < src.index(
+        "day_stats = batch.run("
+    )
+    assert "rest = [c for c in channels if c not in first]" in src
