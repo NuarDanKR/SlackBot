@@ -746,6 +746,18 @@ def test_channels_without_an_org_are_shown_per_channel_after_the_hqs(monkeypatch
     ]
 
 
+def test_the_project_finance_workspace_group_is_titled_as_a_team(monkeypatch):
+    """2026-12-24 오너 결정 — 프로젝트금융 워크스페이스 묶음만 「프로젝트금융팀」 으로 부른다."""
+    db = teams_world(monkeypatch)
+    _project_channels(db)
+    db.workspaces = {"pfws": "프로젝트금융"}
+    blocks, _used = teams.collect(db, "/archive", "daily", YESTERDAY, db.sources)
+    assert {b["teamHq"] for b in blocks if b["teamKind"] == teams.CHANNEL} == {"프로젝트금융팀"}
+    db.workspaces = {"pfws": "다른PF"}
+    blocks, _used = teams.collect(db, "/archive", "daily", YESTERDAY, db.sources)
+    assert {b["teamHq"] for b in blocks if b["teamKind"] == teams.CHANNEL} == {"다른PF"}
+
+
 def test_summary_channels_are_left_out_of_daily_and_weekly_reports(monkeypatch):
     """2026-12-24 오너 결정 — `…_정기업데이트` 는 그 워크스페이스를 이미 요약한 채널이라 싣지 않는다."""
     assert teams.is_summary_channel("#가상PF_정기업데이트")

@@ -117,7 +117,9 @@ def test_canvas_markdown_layout(monkeypatch):
     assert canvas_answer.REPORT_DISCLAIMER_MARK in md.split("\n")[0]
     assert _headings(md, "#") == []
     # 머리 문구 한 줄뿐 — 원문 우선 문장·본부 목차 줄 없음(2026-12-24 오너 결정)
-    assert teams.CANVAS_NOTICE == "> VIPBot이 각 팀별 내용을 수집하여 자동 생성한 보고서입니다."
+    assert teams.CANVAS_NOTICE.startswith("> VIPBot이 각 팀별 내용을 수집하여 자동 생성한 보고서입니다.")
+    assert "월요일에는 지난주 주간 요약, 화~금요일에는 전날 일일 요약" in teams.CANVAS_NOTICE
+    assert "\n" not in teams.CANVAS_NOTICE
     assert "원문이 우선" not in md
     assert " · " not in md.split("## ")[0]
     assert md.split("\n")[2] == "## ■ 경영본부"

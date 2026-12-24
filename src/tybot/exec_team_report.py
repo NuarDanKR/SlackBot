@@ -391,6 +391,11 @@ def channel_title(name: str) -> str:
     return source_label(name).lstrip("#").strip()
 
 
+#: 채널 칸 묶음 머리 예외 — 워크스페이스 표시 이름을 보고에서만 바꿔 부른다(2026-12-24 오너 결정:
+#: 프로젝트금융 워크스페이스는 「프로젝트금융팀」 으로. 이 하나만 예외라 코드에 둔다).
+GROUP_TITLES = {"프로젝트금융": "프로젝트금융팀"}
+
+
 def channel_team(r: Resolved, labels: dict[str, str]) -> Team:
     """조직에 안 묶이는 근거 채널(이름에 조직 코드·조직 이름이 없다) — 채널 하나가 한 칸.
 
@@ -400,6 +405,7 @@ def channel_team(r: Resolved, labels: dict[str, str]) -> Team:
     """
     name = channel_title(r.name) or r.channel_id
     group = labels.get(r.workspace) or r.workspace
+    group = GROUP_TITLES.get(group, group)
     return Team(f"{r.workspace}:{r.channel_id}", name, CHANNEL, group, (r.workspace, r.channel_id))
 
 
@@ -915,7 +921,10 @@ CANVAS_FAILED = "exec_teams_canvas_failed"
 #: Slack 문서상 `document_content` 상한(1 MiB). 넘으면 만들지 않고 표 메시지로.
 CANVAS_MAX_BYTES = 1_048_576
 #: 첫 블록 — 생성 문서 표식(수집 제외, 원칙 1 조건 5). `canvas_answer.REPORT_DISCLAIMER_MARK` 를 담는다.
-CANVAS_NOTICE = "> VIPBot이 각 팀별 내용을 수집하여 자동 생성한 보고서입니다."
+CANVAS_NOTICE = (
+    "> VIPBot이 각 팀별 내용을 수집하여 자동 생성한 보고서입니다. "
+    "매주 월요일에는 지난주 주간 요약, 화~금요일에는 전날 일일 요약이 발송됩니다."
+)
 #: `sent_units` 의 Canvas 진행 표시 — 칸 코드와 섞이지 않게 `@` 로 시작한다.
 U_CANVAS = "@canvas:"
 U_LINK = "@link:"
