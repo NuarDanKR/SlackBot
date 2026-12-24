@@ -222,8 +222,13 @@ def recipients(
 ) -> list[rep.Recipient]:
     with conn.cursor() as cur:
         if perspective.grantees:
+            # 2026-12-24 오너 결정: 계정 있는 VIPBot 워크스페이스마다 한 통 — 사번으로 줄이지 않는다.
             cur.execute(_GRANTEES_SQL, (BOT, list(vip_workspaces)))
-        elif perspective.designated:
+            return [
+                rep.Recipient(str(r["emp_no"]), r["workspace"], r["slack_user"])
+                for r in cur.fetchall()
+            ]
+        if perspective.designated:
             cur.execute(_DESIGNATED_SQL, (perspective.key, list(vip_workspaces)))
         else:
             cur.execute(

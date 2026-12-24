@@ -76,8 +76,24 @@ CREATE TABLE IF NOT EXISTS org_report_delivery (
     sent_at           timestamptz,
     created_at        timestamptz NOT NULL DEFAULT now(),
     updated_at        timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT org_report_delivery_once UNIQUE (report_id, channel, recipient_emp_no)
+    CONSTRAINT org_report_delivery_once UNIQUE (report_id, channel, recipient_emp_no, workspace)
 );
+-- 2026-12-24 오너 결정: 팀별 중요사항(VIPBot)은 한 사람이 계정 있는 VIPBot 워크스페이스마다 한 통씩
+-- 받는다. 같은 판·경로·사번이라도 워크스페이스가 다르면 다른 전달이다. 다른 보고는 코드가 받는 사람을
+-- 사번마다 하나로 줄인 뒤 넣으므로 동작이 같다. 기존 행은 새 제약을 늘 만족한다(넓히기만 한다).
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'org_report_delivery_once'
+                 AND conrelid = 'org_report_delivery'::regclass
+                 AND array_length(conkey, 1) = 3) THEN
+        ALTER TABLE org_report_delivery DROP CONSTRAINT org_report_delivery_once;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'org_report_delivery_once'
+                     AND conrelid = 'org_report_delivery'::regclass) THEN
+        ALTER TABLE org_report_delivery ADD CONSTRAINT org_report_delivery_once
+            UNIQUE (report_id, channel, recipient_emp_no, workspace);
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS org_report_delivery_due
     ON org_report_delivery (next_attempt_at) WHERE status = 'queued';
 

@@ -300,13 +300,15 @@ _INSERT_REPORT = """INSERT INTO org_report
 _INSERT_ANY_DELIVERY = """INSERT INTO org_report_delivery
     (report_id, channel, recipient_emp_no, workspace, slack_user)
     VALUES (%s, %s, %s, %s, %s)
-    ON CONFLICT (report_id, channel, recipient_emp_no) DO NOTHING"""
+    ON CONFLICT (report_id, channel, recipient_emp_no, workspace) DO NOTHING"""
 
-#: 같은 (조직, 종류, 기간, 경로, 받는 사람)의 전달 — 판(revision)이 달라도 한 기간이다.
+#: 같은 (조직, 종류, 기간, 경로, 받는 사람, 워크스페이스)의 전달 — 판(revision)이 달라도 한 기간이다.
+#: 워크스페이스까지 보는 까닭: 팀별 중요사항은 한 사람이 계정 있는 VIPBot 워크스페이스마다 한 통씩
+#: 받는다(2026-12-24 오너 결정). 다른 보고는 받는 사람을 사번마다 하나로 줄인 뒤 넣으므로 같다.
 _PERIOD_DELIVERIES = """SELECT d.id, d.report_id, d.status, d.error_code
   FROM org_report_delivery d JOIN org_report r ON r.id = d.report_id
  WHERE r.org_code = %s AND r.kind = %s AND r.period_start = %s AND d.channel = %s
-   AND d.recipient_emp_no = %s
+   AND d.recipient_emp_no = %s AND d.workspace = %s
  ORDER BY d.id"""
 
 _SUPERSEDE = """UPDATE org_report_delivery
@@ -314,10 +316,12 @@ _SUPERSEDE = """UPDATE org_report_delivery
  WHERE id = ANY(%s) AND status = 'queued'"""
 
 
-def period_deliveries(conn, org_code: str, kind: str, start: date, channel: str, emp_no: str):
-    """그 기간·받는 사람의 전달 행(상태·오류 코드). 본문은 읽지 않는다."""
+def period_deliveries(
+    conn, org_code: str, kind: str, start: date, channel: str, emp_no: str, workspace: str
+):
+    """그 기간·받는 사람(워크스페이스별)의 전달 행(상태·오류 코드). 본문은 읽지 않는다."""
     with conn.cursor() as cur:
-        cur.execute(_PERIOD_DELIVERIES, (org_code, kind, start, channel, emp_no))
+        cur.execute(_PERIOD_DELIVERIES, (org_code, kind, start, channel, emp_no, workspace))
         return list(cur.fetchall())
 
 
@@ -344,7 +348,7 @@ def queue_delivery(
     `skipped` 를 주면 넣지 않은 까닭을 센다(`already_sent`·`already_<상태>`) — 「계획은 됐는데
     0 통」 이 로그에서 설명되게 한다.
     """
-    rows = period_deliveries(conn, org_code, kind, start, channel, rec.emp_no)
+    rows = period_deliveries(conn, org_code, kind, start, channel, rec.emp_no, rec.workspace)
     why = ""
     if any(r["status"] == "sent" for r in rows):
         why = "already_sent"

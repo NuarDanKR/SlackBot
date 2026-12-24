@@ -419,8 +419,12 @@ def test_schema_defaults_off_and_applies_after_the_digest_tables():
     sql = (ROOT / "deploy/sql/org_report_schema.sql").read_text(encoding="utf-8")
     assert "('daily', false, '07:30', NULL, '{2,3,4,5}'), ('weekly', false, '07:30', 1, NULL)" in sql
     assert (
-        "CONSTRAINT org_report_delivery_once UNIQUE (report_id, channel, recipient_emp_no)" in sql
+        "CONSTRAINT org_report_delivery_once UNIQUE (report_id, channel, recipient_emp_no, workspace)"
+        in sql
     )
+    # 이미 적용된 서버: 3열 제약을 4열로 넓힌다(다시 적용해도 그대로)
+    assert "array_length(conkey, 1) = 3" in sql
+    assert "UNIQUE (report_id, channel, recipient_emp_no, workspace);" in sql
     apply = (ROOT / "deploy/apply-schema.sh").read_text(encoding="utf-8")
     assert apply.index("org_report_schema.sql") > apply.index("auto_digest_schema.sql")
 
