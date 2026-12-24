@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VIPBot 근거 채널 중 「팀별 중요사항」 의 팀에 못 묶이는 채널과 그 사유(읽기 전용 진단).
+"""VIPBot 근거 채널이 「팀별 중요사항」 의 어느 팀(또는 채널별 행)에 실리는지와 못 싣는 사유(읽기 전용 진단).
 
     sudo -u tybot env TYBOT_ENV_FILE=/etc/tybot/tybot.env \\
         /opt/tybot/.venv/bin/python /opt/tybot/scripts/vip_team_mapping_check.py
@@ -8,7 +8,9 @@
 없으면 근거 채널 등록 때 적힌 이름. 사유:
 
 - `no_name`           — 아카이브 원문도 등록 이름도 없다
-- `no_code`           — 이름에 조직 코드도, 조직표의 팀·본부 이름도 없다 → 채널 이름에 코드를 넣는다
+- `no_code`           — 이름에 조직 코드도, 조직표의 팀·본부 이름도 없다 → **채널별로 표시**한다
+                        (2026-12-24 오너 결정 — 채널 이름이 곧 프로젝트 이름. 워크스페이스 표시
+                        이름 아래 채널 하나가 한 행). 못 묶은 채널로 세지 않는다
 - `code_not_in_chart` — 이름 속 코드가 활성 태영 조직표에 없다(오타·폐지·계열사) → 싣지 않는다
 - `ambiguous`         — 코드·이름이 둘 이상의 조직에 맞는다
 
@@ -41,7 +43,8 @@ def build(conn, root, *, active=None) -> dict:
     tree = teams.team_tree(conn)
     got = teams.resolve(conn, root, sources, active, tree)
     mapped = [r for r in got if r.team]
-    unmapped = [r for r in got if not r.team]
+    per_channel = [r for r in got if not r.team and r.reason == teams.NO_CODE]
+    unmapped = [r for r in got if not r.team and r.reason != teams.NO_CODE]
     by_how: dict[str, int] = {}
     for r in mapped:
         by_how[r.how] = by_how.get(r.how, 0) + 1
@@ -57,10 +60,16 @@ def build(conn, root, *, active=None) -> dict:
         "sources": len(got),
         "active": sum(1 for r in got if r.active),
         "mapped": len(mapped),
+        "perChannel": len(per_channel),
         "unmapped": len(unmapped),
         "byHow": dict(sorted(by_how.items())),
         "byReason": dict(sorted(by_reason.items())),
         "teams": [team_rows[k] for k in sorted(team_rows, key=lambda c: teams.order_key((c,)))],
+        # 팀에 안 묶여도 채널 하나가 한 행으로 보이는 채널(워크스페이스 묶음)
+        "perChannelChannels": [
+            {"workspace": r.workspace, "channelId": r.channel_id, "active": r.active}
+            for r in per_channel
+        ],
         "unmappedChannels": [
             {
                 "workspace": r.workspace,
@@ -90,7 +99,8 @@ def build(conn, root, *, active=None) -> dict:
 def format_lines(report: dict) -> list[str]:
     lines = [
         f"VIP 근거 채널 {report['sources']}개 · 수집 중 {report['active']}개 · "
-        f"팀에 묶임 {report['mapped']}개 · 못 묶음 {report['unmapped']}개",
+        f"팀에 묶임 {report['mapped']}개 · 채널별로 표시 {report['perChannel']}개 · "
+        f"못 묶음 {report['unmapped']}개",
         "  묶은 방법: " + (", ".join(f"{k} {v}" for k, v in report["byHow"].items()) or "없음"),
         "  못 묶은 사유: "
         + (", ".join(f"{k} {v}" for k, v in report["byReason"].items()) or "없음"),
@@ -99,7 +109,14 @@ def format_lines(report: dict) -> list[str]:
     for t in report["teams"]:
         tail = "" if t["active"] else " — 수집 중인 채널 없음(늘 「내용 없음」)"
         lines.append(f"  {t['team']} 채널 {t['channels']} 수집 중 {t['active']}{tail}")
-    lines.append(f"못 묶은 채널 {len(report['unmappedChannels'])}개:")
+    lines.append(
+        f"채널별로 표시 {len(report['perChannelChannels'])}개"
+        "(이름에 조직 코드·조직 이름 없음 — 워크스페이스 아래 채널 이름 그대로):"
+    )
+    for r in report["perChannelChannels"]:
+        tail = "" if r["active"] else " (수집 중 아님 — 늘 「내용 없음」)"
+        lines.append(f"  {r['workspace']}:{r['channelId']} 채널별로 표시{tail}")
+    lines.append(f"못 묶은 채널 {len(report['unmappedChannels'])}개(보고에 싣지 않음):")
     for r in report["unmappedChannels"]:
         codes = f" 코드={','.join(r['codes'])}" if r["codes"] else ""
         tail = "" if r["active"] else " (수집 중 아님)"

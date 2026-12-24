@@ -48,6 +48,8 @@ class Db:
     sources: set = field(default_factory=set)  # vipbot 근거 채널 (ws, ch)
     #: 근거 채널 등록 때 적힌 이름 (ws, ch) -> 이름. 없으면 빈 값.
     source_names: dict = field(default_factory=dict)
+    #: 콘솔 워크스페이스 레지스트리 표시 이름 key -> label.
+    workspaces: dict = field(default_factory=dict)
     #: 조직·채널 — 시험마다 바꿀 수 있다(기본은 위 상수).
     orgs: dict = field(default_factory=lambda: dict(ORGS))
     channels: dict = field(default_factory=lambda: dict(CHANNELS))
@@ -294,6 +296,8 @@ class _Cur:
                 {"workspace": w, "channel_id": c, "channel_name": db.source_names.get((w, c), "")}
                 for w, c in sorted(db.sources)
             ]
+        elif flat == "SELECT key, label FROM workspace":
+            self.rows = [{"key": k, "label": v} for k, v in db.workspaces.items()]
         elif flat.startswith("SELECT sent_units FROM org_report_delivery"):
             self.rows = [
                 {"sent_units": list(d.get("sent_units") or [])}
@@ -361,8 +365,11 @@ class _Cur:
 class Slack:
     """Slack 대역. `member` 는 받는 사람이 속한 채널, `fail` 은 chat_postMessage 오류 코드."""
 
-    def __init__(self, member=("C110", "C111", "C340"), fail: str = ""):
+    def __init__(self, member=("C110", "C111", "C340"), fail: str = "", reject_blocks: str = ""):
         self.member, self.fail, self.posts = set(member), fail, []
+        #: 블록을 실은 글마다 (DM, blocks) — 표 블록 검사용. `reject_blocks` 는 표를 거절하는 오류 코드.
+        self.blocks: list[tuple[str, list]] = []
+        self.reject_blocks = reject_blocks
 
     def users_conversations(self, **kw):
         return {"channels": [{"id": c} for c in sorted(self.member)], "response_metadata": {}}
@@ -375,7 +382,13 @@ class Slack:
             err = RuntimeError("slack")
             err.response = {"error": self.fail}
             raise err
+        if kw.get("blocks") and self.reject_blocks:
+            err = RuntimeError("slack")
+            err.response = {"error": self.reject_blocks}
+            raise err
         self.posts.append((channel, text))
+        if kw.get("blocks"):
+            self.blocks.append((channel, kw["blocks"]))
 
 
 def install(monkeypatch, db: Db) -> None:

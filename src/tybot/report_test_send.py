@@ -25,6 +25,9 @@
 채널의 전 팀을 팀별 칸으로, 실제 발송과 같은 여러 통 나누기로 보낸다(조직 선택 없음, TYBot 없음).
 VIPBot 이 그 워크스페이스에 연결돼 있지 않으면(`vip_no_client`) VIPBot 이 연결된 워크스페이스
 목록(키만 — 토큰을 읽지 않는다)을 함께 낸다. 사용자가 tyit 로 시험했는데 TYBot 만 온 까닭이다.
+
+2026-12-24 오너 결정: 팀별 중요사항 시험은 **실제 발송과 똑같이** 보낸다 — 「[시험]」·통 번호 없이
+`📋 팀별 주간 요약 · …` 제목, 본부마다 표 한 통. 조직장 보고·조직장 관점 시험의 「[시험]」 은 그대로.
 """
 
 from __future__ import annotations
@@ -678,21 +681,29 @@ def _exec_teams_one(conn, client, tester, org, out, kind, start, blocks, dry_run
     visible = teams.live_blocks(conn, kind, blocks, sources)
     if not teams.has_items(visible):
         return _row(tester.slack_user, org, "vipbot", "skipped", "vip_no_source")
-    # 머리는 제목 한 줄뿐(2026-12-23 사용자 결정) — 안내 줄을 싣지 않는다
-    head = test_title("팀별 중요사항(VIPBot)", "VIP 근거 채널 전 팀", kind, start)
-    parts = teams.render_parts(kind, start, visible, head=head)
+    # 실제 보고와 똑같이 보낸다(2026-12-24 오너 결정) — [시험] 표시·통 번호 없음, 본부마다 표 한 통
+    messages = teams.render_messages(kind, start, visible)
     if dry_run:
         got = _row(tester.slack_user, org, "vipbot", "would_send", blocks=len(visible))
-        got["parts"] = len(parts)
+        got["parts"] = len(messages)
         return got
-    for sent, (text, _codes) in enumerate(parts):
-        code = _post(client, tester.slack_user, text)
+    try:
+        opened = client.conversations_open(users=tester.slack_user)
+        dm = (opened.get("channel") or {}).get("id")
+        code = ""
+    except Exception as exc:  # noqa: BLE001
+        dm, code = "", rep._code(exc)
+    tables: dict = {}
+    for sent, message in enumerate(messages):
+        code = code or teams.post_message(client, dm, message, tables=tables)
         if code:
             got = _row(tester.slack_user, org, "vipbot", "failed", "slack_failed:" + code)
-            got["parts"], got["partsSent"] = len(parts), sent
+            got["parts"], got["partsSent"] = len(messages), sent
             return got
     got = _row(tester.slack_user, org, "vipbot", "sent", blocks=len(visible))
-    got["parts"] = len(parts)
+    got["parts"] = len(messages)
+    if tables.get("off"):
+        got["table"] = teams.TABLE_REJECTED + ":" + str(tables["off"])
     return got
 
 
