@@ -1062,6 +1062,14 @@ def explain(result: dict) -> list[str]:
     return out
 
 
+def _frames(exc: BaseException, limit: int = 6) -> str:
+    """예외 위치만(파일:줄 함수) — 메시지·지역 값 없이. 마지막 몇 단계."""
+    import traceback
+
+    tb = traceback.extract_tb(exc.__traceback__)[-limit:]
+    return " < ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(tb))
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -1179,10 +1187,16 @@ def main(argv: list[str] | None = None) -> int:
                 period=args.date,
                 tybot=args.bot != "vipbot",
             )
-        except Exception as exc:  # 감시가 「회차가 죽었다」 를 남기고 알린 뒤 실패로 끝낸다
+        except Exception as exc:  # noqa: BLE001 - 감시가 「회차가 죽었다」 를 남기고 알린 뒤 exit 1
             conn.rollback()
             error = type(exc).__name__
-            logger.exception("보고 회차 오류 code=%s", error)
+            # 예외 메시지는 싣지 않는다 — psycopg 오류의 DETAIL 에 사번·Slack ID 같은 값이 실린다.
+            logger.error(
+                "보고 회차 오류 code=%s sqlstate=%s at=%s",
+                error,
+                getattr(exc, "sqlstate", "") or "-",
+                _frames(exc),
+            )
         if result is not None:
             logger.info("보고 회차 %s", json.dumps(result, ensure_ascii=False, sort_keys=True))
             for line in explain(result):
