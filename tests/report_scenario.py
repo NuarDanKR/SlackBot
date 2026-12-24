@@ -363,13 +363,55 @@ class _Cur:
 
 
 class Slack:
-    """Slack 대역. `member` 는 받는 사람이 속한 채널, `fail` 은 chat_postMessage 오류 코드."""
+    """Slack 대역. `member` 는 받는 사람이 속한 채널, `fail` 은 chat_postMessage 오류 코드.
 
-    def __init__(self, member=("C110", "C111", "C340"), fail: str = "", reject_blocks: str = ""):
+    `canvas` 가 거짓(기본)이면 Canvas 를 만들 수 없는 워크스페이스다(`canvas_disabled`) — 팀별
+    중요사항은 표 메시지 대체 경로로 간다. 참이면 만든 Canvas 를 `canvases` 에, 권한을 `grants` 에 남긴다.
+    """
+
+    def __init__(
+        self,
+        member=("C110", "C111", "C340"),
+        fail: str = "",
+        reject_blocks: str = "",
+        *,
+        canvas: bool = False,
+        grant_fail: str = "",
+    ):
         self.member, self.fail, self.posts = set(member), fail, []
         #: 블록을 실은 글마다 (DM, blocks) — 표 블록 검사용. `reject_blocks` 는 표를 거절하는 오류 코드.
         self.blocks: list[tuple[str, list]] = []
         self.reject_blocks = reject_blocks
+        self.canvas, self.grant_fail = canvas, grant_fail
+        #: 만든 Canvas — {"id", "title", "markdown"}
+        self.canvases: list[dict] = []
+        #: (canvas_id, user_id)
+        self.grants: list[tuple[str, str]] = []
+
+    @staticmethod
+    def _error(code: str):
+        err = RuntimeError("slack")
+        err.response = {"error": code}
+        return err
+
+    def canvases_create(self, title, document_content):
+        if not self.canvas:
+            raise self._error("canvas_disabled")
+        cid = f"F{len(self.canvases) + 1:03d}"
+        self.canvases.append(
+            {"id": cid, "title": title, "markdown": document_content["markdown"]}
+        )
+        return {"canvas_id": cid}
+
+    def files_info(self, file):
+        return {"file": {"id": file, "permalink": f"https://slack.example/docs/{file}"}}
+
+    def canvases_access_set(self, canvas_id, access_level, user_ids=None, channel_ids=None):
+        if self.grant_fail:
+            raise self._error(self.grant_fail)
+        assert access_level == "read" and not channel_ids
+        for user in user_ids or ():
+            self.grants.append((canvas_id, user))
 
     def users_conversations(self, **kw):
         return {"channels": [{"id": c} for c in sorted(self.member)], "response_metadata": {}}

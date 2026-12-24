@@ -681,27 +681,45 @@ def _exec_teams_one(conn, client, tester, org, out, kind, start, blocks, dry_run
     visible = teams.live_blocks(conn, kind, blocks, sources)
     if not teams.has_items(visible):
         return _row(tester.slack_user, org, "vipbot", "skipped", "vip_no_source")
-    # 실제 보고와 똑같이 보낸다(2026-12-24 오너 결정) — [시험] 표시·통 번호 없음, 본부마다 표 한 통
+    # 실제 보고와 똑같이 보낸다(2026-12-24 오너 결정) — [시험] 표시 없음, Canvas 한 장 + DM 한 줄,
+    # Canvas 가 실패하면 실제와 같은 표 메시지 대체(`perspective_report._send_teams` 와 같은 함수)
     messages = teams.render_messages(kind, start, visible)
     if dry_run:
         got = _row(tester.slack_user, org, "vipbot", "would_send", blocks=len(visible))
-        got["parts"] = len(messages)
+        got["delivery"] = "canvas"
         return got
     try:
         opened = client.conversations_open(users=tester.slack_user)
         dm = (opened.get("channel") or {}).get("id")
-        code = ""
     except Exception as exc:  # noqa: BLE001
-        dm, code = "", rep._code(exc)
+        return _row(tester.slack_user, org, "vipbot", "failed", "slack_failed:" + rep._code(exc))
+    outcome, code = teams.send_canvas(
+        client,
+        dm,
+        kind=kind,
+        start=start,
+        blocks=visible,
+        slack_user=tester.slack_user,
+        workspace=out["workspace"],
+        ref="exec-teams:test",
+    )
+    if outcome == "sent":
+        got = _row(tester.slack_user, org, "vipbot", "sent", blocks=len(visible))
+        got["delivery"] = "canvas"
+        return got
+    if outcome == "error":
+        return _row(tester.slack_user, org, "vipbot", "failed", "slack_failed:" + code)
     tables: dict = {}
     for sent, message in enumerate(messages):
-        code = code or teams.post_message(client, dm, message, tables=tables)
-        if code:
-            got = _row(tester.slack_user, org, "vipbot", "failed", "slack_failed:" + code)
+        failed = teams.post_message(client, dm, message, tables=tables)
+        if failed:
+            got = _row(tester.slack_user, org, "vipbot", "failed", "slack_failed:" + failed)
             got["parts"], got["partsSent"] = len(messages), sent
+            got["delivery"] = f"{teams.CANVAS_FAILED}:{code}"
             return got
     got = _row(tester.slack_user, org, "vipbot", "sent", blocks=len(visible))
     got["parts"] = len(messages)
+    got["delivery"] = f"{teams.CANVAS_FAILED}:{code}"
     if tables.get("off"):
         got["table"] = teams.TABLE_REJECTED + ":" + str(tables["off"])
     return got
@@ -829,6 +847,11 @@ def format_lines(result: dict) -> list[str]:
             extra += f" · {r['parts']}통" + (
                 f"(보낸 {r['partsSent']}통)" if "partsSent" in r else ""
             )
+        delivery = str(r.get("delivery") or "")
+        if delivery == "canvas":
+            extra += " · Canvas 1장 + DM 1줄"
+        elif delivery:
+            extra += f" · Canvas 실패({delivery.partition(':')[2]}) → 표 메시지로 대체"
         code = f" ({r['code']})" if r["code"] else ""
         lines.append(f"  {r['user']} · {r['org']} · {r['bot']}: {r['status']}{code}{extra}")
     if "vipSources" in result:
