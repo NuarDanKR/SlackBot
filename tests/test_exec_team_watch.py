@@ -481,3 +481,24 @@ def test_report_watch_schema_holds_codes_and_counts_only():
     assert (
         "slack_user" not in block and "emp_no" not in block and "text NOT NULL DEFAULT ''" in block
     )
+
+
+def test_a_crashed_run_logs_only_type_sqlstate_and_frames():
+    """회차 오류 로그에 예외 메시지(psycopg DETAIL 의 사번·Slack ID 등)를 싣지 않는다."""
+
+    class Boom(Exception):
+        sqlstate = "23505"
+
+    def inner():
+        raise Boom("DETAIL: Key (emp_no)=(E-SECRET-1) already exists")
+
+    try:
+        inner()
+    except Boom as exc:
+        at = rep._frames(exc)
+    assert "inner" in at and "test_exec_team_watch.py:" in at
+    assert "E-SECRET-1" not in at and "DETAIL" not in at
+    src = (ROOT / "src/tybot/org_report.py").read_text(encoding="utf-8")
+    body = src[src.index("def main(argv") :]
+    assert "logger.exception(" not in body
+    assert 'getattr(exc, "sqlstate", "")' in body
