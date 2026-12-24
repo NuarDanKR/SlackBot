@@ -54,6 +54,9 @@ class Db:
     orgs: dict = field(default_factory=lambda: dict(ORGS))
     channels: dict = field(default_factory=lambda: dict(CHANNELS))
     log: list = field(default_factory=list)
+    #: 감시 기록 (view, kind, period) -> 행. 콘솔 관리자 사번(TYBot DM 받는 사람).
+    watch: dict = field(default_factory=dict)
+    admins: set = field(default_factory=set)
     _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
 
     # --- 연결 흉내 ---------------------------------------------------------------
@@ -367,6 +370,68 @@ class _Cur:
             ]
         elif "FROM perspective_summary" in flat:
             self.rows = []
+        # --- 팀별 중요사항 감시·보충(exec_team_watch) -------------------------------
+        elif flat.startswith(
+            "SELECT id, item_count, channel_count, created_at FROM org_report WHERE org_code = %s"
+        ):
+            org, kind, start = params
+            self.rows = [
+                {
+                    "id": rid,
+                    "item_count": sum(len(b.get("items") or ()) for b in r["blocks"]),
+                    "channel_count": len(r["blocks"]),
+                    "created_at": db.now,
+                }
+                for rid, r in db.reports.items()
+                if r["org_code"] == org and r["kind"] == kind and r["period_start"] == start
+            ]
+        elif flat.startswith("SELECT d.status, d.error_code, count(*) AS n FROM org_report_delivery"):
+            org, kind, start, channel = params
+            bag: dict = {}
+            for d in db.deliveries:
+                r = db.reports[d["report_id"]]
+                if (r["org_code"], r["kind"], r["period_start"], d["channel"]) == (
+                    org, kind, start, channel
+                ):
+                    key = (d["status"], d["error_code"])
+                    bag[key] = bag.get(key, 0) + 1
+            self.rows = [{"status": k[0], "error_code": k[1], "n": n} for k, n in bag.items()]
+        elif flat.startswith("INSERT INTO report_watch"):
+            view_, kind, start, codes, counts = params
+            import json
+
+            row = db.watch.setdefault(
+                (view_, kind, start), {"alerted_codes": [], "alerted_at": None, "alert_result": ""}
+            )
+            row.update(codes=list(codes), counts=json.loads(counts), checked_at=db.now)
+            self.rows = [{"alerted_codes": list(row["alerted_codes"])}]
+        elif flat.startswith("UPDATE report_watch SET alerted_codes"):
+            ok, codes, _ok, result, view_, kind, start = params
+            row = db.watch[(view_, kind, start)]
+            if ok:
+                row["alerted_codes"] = sorted(set(row["alerted_codes"]) | set(codes))
+                row["alerted_at"] = db.now
+            row["alert_result"] = result
+        elif flat.startswith("SELECT codes, counts, checked_at, alerted_codes"):
+            got = db.watch.get(tuple(params))
+            self.rows = [dict(got)] if got else []
+        elif "FROM console_user u" in flat and "u.role = 'admin'" in flat:
+            (wss,) = params
+            self.rows = []
+            for emp in sorted(db.admins):  # DISTINCT ON (u.email) — 사람마다 첫 매핑 하나
+                got = [(ws, su) for ie, ws, su in sorted(db.identities) if ie == emp and ws in wss]
+                if got:
+                    self.rows.append({"workspace": got[0][0], "slack_user": got[0][1]})
+        elif flat.startswith("SELECT kind, actor, state, error_code, made, rejected"):
+            self.rows = [
+                {"kind": r["kind"], "actor": r.get("actor", "timer"), "state": r["state"],
+                 "error_code": "", "made": 0, "rejected": {}, "deferred_budget": 0,
+                 "skipped_over_cap": 0, "started_at": r["started_at"], "finished_at": None}
+                for r in reversed(db.runs)
+                if params[0] <= r["started_at"] < params[1]
+            ]
+        elif flat.startswith("SELECT count(DISTINCT a.emp_no) AS n FROM bot_access a"):
+            self.rows = [{"n": len([e for e in db.grants if e in db.employees])}]
         else:
             raise AssertionError(f"대역이 모르는 SQL: {flat[:120]}")
 

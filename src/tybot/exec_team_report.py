@@ -409,6 +409,28 @@ def channel_team(r: Resolved, labels: dict[str, str]) -> Team:
     return Team(f"{r.workspace}:{r.channel_id}", name, CHANNEL, group, (r.workspace, r.channel_id))
 
 
+def place(conn, root, sources, active) -> dict[tuple[str, str], tuple[Resolved, Team]]:
+    """보고에 자리가 있는 근거 채널 → (판정, 칸). `collect` 와 진단·보충(`exec_team_watch`)이
+    같은 함수로 센다 — 따로 세면 「몇 채널이 빠졌나」 가 실제 보고와 갈린다.
+
+    요약을 다시 올리는 채널(`_정기업데이트`)·조직표에 없는 코드·계열사·비활성 조직 채널은 없다.
+    """
+    sources = frozenset(sources or ())
+    if not sources:
+        return {}
+    got_all = [
+        r
+        for r in resolve(conn, root, sources, active, team_tree(conn))
+        if not is_summary_channel(r.name)
+    ]
+    loose = [r for r in got_all if r.team is None and r.reason == NO_CODE]
+    labels = workspace_labels(conn) if loose else {}
+    placed = {(r.workspace, r.channel_id): (r, r.team) for r in got_all if r.team}
+    for r in loose:
+        placed[(r.workspace, r.channel_id)] = (r, channel_team(r, labels))
+    return placed
+
+
 def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tuple[list[dict], list]:
     """VIP 근거 채널의 그 기간 digest 블록(팀 칸 섹션만)에 팀 표시를 단다. (블록, 넣은 digest id).
 
@@ -420,17 +442,7 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
     from . import channel_digest_batch as batch
 
     active = batch.active_channels(conn) if active is None else active
-    sources = frozenset(sources or ())
-    if not sources:
-        return [], []
-    got_all = [
-        r for r in resolve(conn, root, sources, active, team_tree(conn)) if not is_summary_channel(r.name)
-    ]
-    loose = [r for r in got_all if r.team is None and r.reason == NO_CODE]
-    labels = workspace_labels(conn) if loose else {}
-    placed = {(r.workspace, r.channel_id): (r, r.team) for r in got_all if r.team}
-    for r in loose:
-        placed[(r.workspace, r.channel_id)] = (r, channel_team(r, labels))
+    placed = place(conn, root, sources, active)
     if not placed:
         return [], []
     mine = [
@@ -1012,7 +1024,7 @@ def _unit_value(done, prefix: str) -> str:
     found = ""
     for unit in done or ():
         if str(unit).startswith(prefix):
-            found = str(unit)[len(prefix):]
+            found = str(unit)[len(prefix) :]
     return found
 
 
