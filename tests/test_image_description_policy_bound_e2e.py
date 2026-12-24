@@ -284,11 +284,15 @@ class MemoryDB:
 
 
 #: 상태 표 대역. 판정은 실제 `advance`·`merged` 가 한다.
-NOTICES: dict[int, notices.MemoryNoticeRepo] = {}
+# 알림 저장소는 DB 객체에 붙인다 — `id(db)` 키 전역 dict 는 앞 시험의 DB 가 수거된 뒤 같은 주소를
+# 받은 새 DB 에 옛 알림(completed)을 물려줘, 실행 순서·GC 에 따라 시험이 흔들렸다(2026-12-24 배포 실패).
 
 
 def _notice_repo(db) -> notices.MemoryNoticeRepo:
-    return NOTICES.setdefault(id(db), notices.MemoryNoticeRepo())
+    repo = getattr(db, "_notice_repo", None)
+    if repo is None:
+        repo = db._notice_repo = notices.MemoryNoticeRepo()
+    return repo
 
 
 def _run(tmp_path, db, router, *, revisions=None, **archive_kw):
