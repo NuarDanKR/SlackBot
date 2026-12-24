@@ -931,7 +931,9 @@ def _canvas_content(items: list[dict], kind: str) -> str:
         texts.append(_md(text + tail))
     if len(texts) == 1:
         return texts[0]
-    return "<br>".join(f"- {t}" for t in texts)
+    # Markdown 목록(`- a<br>- b`)이 아니라 `•` 글 줄 — Slack Canvas 는 목록 칸을 열 너비 계산에 넣지 않아
+    # 표가 반반으로 접힌다. 일반 글이면 내용 열이 글 길이만큼 넓어진다(2026-12-24 운영 확인).
+    return "<br>".join(f"• {t}" for t in texts)
 
 
 def _canvas_cell(cell: Cell, kind: str) -> list[str]:
