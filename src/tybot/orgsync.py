@@ -19,6 +19,14 @@
 - 순환 참조·고아 부모 → 반영 안 함 (권한 상속이 무한히 돌거나 끊긴다)
 - PII 패턴 유입 → 반영 안 함 (뷰에서 걸렀어야 하는 것이 새어 들어왔다는 뜻)
 - 사라진 행 → **지우지 않고 active=false** (과거 원문의 발화자를 해석하려면 이력이 필요하다)
+- 스냅샷 안의 이메일 중복 → 반영 안 함 (한 주소가 두 사람이면 Slack 계정을 누구에게 이을지 모른다)
+
+## 재입사자 — 사번은 바뀌고 메일은 그대로다
+
+회사는 재입사자에게 새 사번을 주고 예전 메일을 다시 준다. DB 에는 옛 사번 행이 그 메일을
+쥔 채 남아 있으므로, 새 사번을 넣기 전에 **스냅샷이 다른 사번에 준 메일을 옛 행에서 비운다**
+(`employee_email_key` 는 퇴직 행에도 걸린다). 옛 행은 지우지 않는다 — 이력은 남고 메일만 놓는다.
+Slack 연결(`user_identity`, `email_match`)은 다음 질문 때 새 사번으로 다시 이어진다(`identity.py`).
 """
 from __future__ import annotations
 
@@ -68,6 +76,8 @@ class SyncResult:
     emp_rows: int = 0
     org_deactivated: int = 0
     emp_deactivated: int = 0
+    # 재입사 등으로 메일이 새 사번으로 옮겨 가 옛 행에서 비운 수
+    emails_moved: int = 0
     message: str = ""
     problems: list[str] = field(default_factory=list)
 
@@ -212,6 +222,18 @@ def check_snapshot(
     if dup_emp:
         problems.append(f"사번 중복 {dup_emp}건")
 
+    # 같은 주소를 두 사번이 쓰면 `employee_email_key` 에 걸리기 전에 여기서 멈춘다.
+    # 주소 자체는 문제 문장에 넣지 않는다(실패 기록이 DB·로그에 남는다) — 사번만 적는다.
+    holders: dict[str, list[str]] = {}
+    for r in snapshot.emp:
+        email = str(r.get("email") or "").strip().lower()
+        if email:
+            holders.setdefault(email, []).append(str(r.get("emp_no")))
+    shared = sorted(nos for nos in holders.values() if len(nos) > 1)
+    if shared:
+        sample = "; ".join(", ".join(nos) for nos in shared[:5])
+        problems.append(f"이메일 중복 {len(shared)}건 (사번: {sample})")
+
     bad_kind = sorted({
         str(r.get("kind")) for r in snapshot.org if r.get("kind") not in ORG_KINDS
     })
@@ -246,6 +268,29 @@ def check_snapshot(
 # ---------------------------------------------------------------------------
 
 
+# 스냅샷이 사번 S 에 준 메일을 DB 의 다른 사번 행이 쥐고 있으면 그 행에서 비운다.
+# 스냅샷 안 중복은 `check_snapshot` 이 먼저 막으므로 주소마다 새 주인은 하나다.
+_RELEASE_MOVED_EMAILS_SQL = (
+    "update employee e set email = null, synced_at = now()"
+    "  from emp_stage s"
+    " where e.email is not null and s.email is not null"
+    "   and lower(btrim(e.email)) = lower(btrim(s.email))"
+    "   and e.emp_no <> s.emp_no"
+)
+
+_MOVED_EMAILS_DRY_SQL = (
+    "select count(*) from employee e"
+    "  join unnest(%s::text[], %s::text[]) as s(emp_no, email)"
+    "    on lower(btrim(e.email)) = lower(btrim(s.email))"
+    " where e.email is not null and e.emp_no <> s.emp_no"
+)
+
+
+def _email_pairs(snapshot: Snapshot) -> tuple[list[str], list[str]]:
+    rows = [(str(r["emp_no"]), str(r.get("email") or "")) for r in snapshot.emp if r.get("email")]
+    return [n for n, _ in rows], [e for _, e in rows]
+
+
 def apply_snapshot(conn, snapshot: Snapshot, *, dry_run: bool = False) -> SyncResult:
     """스테이징 후 원자적 교체. `conn` 은 psycopg 연결(autocommit=False)."""
     with conn.cursor() as cur:
@@ -266,11 +311,15 @@ def apply_snapshot(conn, snapshot: Snapshot, *, dry_run: bool = False) -> SyncRe
         )
 
     if dry_run:
+        with conn.cursor() as cur:
+            cur.execute(_MOVED_EMAILS_DRY_SQL, _email_pairs(snapshot))
+            moved = cur.fetchone()[0]
         conn.rollback()
         return SyncResult(
             ok=True,
             org_rows=len(snapshot.org),
             emp_rows=len(snapshot.emp),
+            emails_moved=moved,
             message="검사만 했다(--dry-run). 아무것도 쓰지 않았다.",
         )
 
@@ -337,6 +386,10 @@ def apply_snapshot(conn, snapshot: Snapshot, *, dry_run: bool = False) -> SyncRe
         )
         org_deactivated = cur.rowcount
 
+        # 재입사: 스냅샷이 다른 사번에 준 메일을 옛 행에서 먼저 놓는다(모듈 설명).
+        cur.execute(_RELEASE_MOVED_EMAILS_SQL)
+        emails_moved = cur.rowcount
+
         cur.execute(
             "insert into employee (emp_no, name, email, org_code, position,"
             "                      active, synced_at)"
@@ -369,6 +422,7 @@ def apply_snapshot(conn, snapshot: Snapshot, *, dry_run: bool = False) -> SyncRe
         emp_rows=len(snapshot.emp),
         org_deactivated=org_deactivated,
         emp_deactivated=emp_deactivated,
+        emails_moved=emails_moved,
         message="반영 완료",
     )
 
@@ -448,7 +502,15 @@ def main(argv: list[str] | None = None) -> int:
             record_failure(conn, str(exc), [])
             return 1
 
-        result = apply_snapshot(conn, snapshot, dry_run=args.dry_run)
+        try:
+            result = apply_snapshot(conn, snapshot, dry_run=args.dry_run)
+        except psycopg.Error as exc:
+            # 트랜잭션은 커밋 전이라 직전 상태 그대로다. 실패 기록은 남긴다 —
+            # 남기지 않으면 몇 달째 반영이 안 되는 것을 아무도 모른다.
+            conn.rollback()
+            log.error("반영 중 DB 오류 — 아무것도 바뀌지 않았다: %s", type(exc).__name__)
+            record_failure(conn, f"반영 중 DB 오류: {type(exc).__name__}", [])
+            return 1
 
         if not result.ok:
             log.error("%s", result.message)
@@ -458,9 +520,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         log.info(
-            "%s — 조직 %d행 · 인사 %d행 (비활성 전환 조직 %d · 인사 %d)",
+            "%s — 조직 %d행 · 인사 %d행 (비활성 전환 조직 %d · 인사 %d · 새 사번으로 옮긴 메일 %d)",
             result.message, result.org_rows, result.emp_rows,
-            result.org_deactivated, result.emp_deactivated,
+            result.org_deactivated, result.emp_deactivated, result.emails_moved,
         )
 
     if not args.dry_run and not args.keep:

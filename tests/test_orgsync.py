@@ -185,6 +185,40 @@ def test_duplicate_keys_are_refused():
     assert any("사번 중복" in p for p in check_snapshot(dup_emp))
 
 
+def test_shared_email_in_snapshot_is_refused_without_leaking_the_address():
+    """한 주소를 두 사번이 쓰면 employee_email_key 에 걸려 반영이 통째로 실패한다.
+
+    대소문자·공백만 달라도 같은 주소다. 문제 문장은 실패 기록으로 DB 에 남으므로
+    주소는 넣지 않고 사번만 적는다.
+    """
+    snap = _snap(org=[_org("A")], emp=[
+        _emp("1", email="Fake.Person@example.invalid"),
+        _emp("2", email=" fake.person@example.invalid "),
+        _emp("3", email=None),
+        _emp("4", email=None),
+    ])
+    problems = check_snapshot(snap)
+    shared = [p for p in problems if "이메일 중복" in p]
+    assert shared == ["이메일 중복 1건 (사번: 1, 2)"]
+    assert not any("example.invalid" in p for p in problems)
+
+
+def test_distinct_emails_pass():
+    snap = _snap(org=[_org("A")], emp=[
+        _emp("1", email="a@example.invalid"), _emp("2", email="b@example.invalid"),
+    ])
+    assert check_snapshot(snap) == []
+
+
+def test_email_pairs_skip_empty_addresses():
+    from tybot.orgsync import _email_pairs
+
+    snap = _snap(org=[_org("A")], emp=[
+        _emp("NEW1", email="a@example.invalid"), _emp("2", email=None), _emp("3", email=""),
+    ])
+    assert _email_pairs(snap) == (["NEW1"], ["a@example.invalid"])
+
+
 def test_unknown_kind_is_refused():
     """받는 쪽 org_unit.kind 에 CHECK 제약이 있어 반영이 통째로 실패한다."""
     snap = _snap(org=[_org("A", kind="본부")], emp=[_emp("1")])
