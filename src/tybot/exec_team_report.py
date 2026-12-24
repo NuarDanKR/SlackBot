@@ -1,9 +1,10 @@
-"""VIPBot 「팀별 중요사항」 — 지정한 경영진에게 VIP 근거 채널의 팀 digest 를 팀별 4칸으로 (2026-12-23).
+"""VIPBot 「팀별 중요사항」 — 지정한 경영진에게 VIP 근거 채널의 팀 digest 를 팀별 칸으로 (2026-12-23).
 
 2026-12-23 사용자 결정:
 
 - VIPBot 보고가 TYBot 보고보다 중요하다. VIPBot 은 **팀별로 중요사항을** 보낸다
-- 모양은 **팀별 4칸 고정** — 팀마다 `성과 · 현안 · 문제점 · 위험요인`. 칸에 항목이 없으면
+- 모양은 **팀별 칸 고정** — 팀마다 `성과 · 현안 · 확인필요 · 문제점 · 위험요인`
+  (확인필요는 2026-12-24 — 원문에 적힌 검토·대조 지적, digest 가 `check` 섹션으로 가른다). 칸에 항목이 없으면
   「특이사항 없음」. 채널 구분은 본문에 두지 않는다
 - 받는 사람은 **콘솔에서 지정한 경영진 전원**(`perspective_recipient`, 관점 `exec_teams`),
   범위는 **VIPBot 근거 채널로 등록된 모든 팀**
@@ -13,7 +14,7 @@
 
 ```text
 VIP 근거 채널 ─▶ 채널 조직(`resolve`) ─▶ 팀(가장 가까운 team, 없으면 그 위 hq)
-        ─▶ digest 블록(4칸 섹션만, 수집 중 채널) + 항목 없는 팀 자리 ─▶ org_report(view:exec_teams)
+        ─▶ digest 블록(팀 칸 섹션만, 수집 중 채널) + 항목 없는 팀 자리 ─▶ org_report(view:exec_teams)
 보내는 순간: VIPBot 권한 · 근거 채널 · stale 로 다시 거른다 ─▶ 팀 경계에서 여러 통(1/n)
 ```
 
@@ -64,10 +65,10 @@ from .orgsearch import OWN_COMPANY_CODE
 
 KEY = "exec_teams"
 TITLE = "팀별 중요사항"
-#: 팀 칸 4칸 — 순서 고정(사용자 결정 2026-12-23).
-SECTIONS = ("achievements", "issues", "problems", "risks")
+#: 팀 칸 — 순서 고정(사용자 결정 2026-12-23, 확인필요는 2026-12-24 추가).
+SECTIONS = ("achievements", "issues", "check", "problems", "risks")
 EMPTY_CELL = "특이사항 없음"
-#: 그 기간 항목이 하나도 없는 팀(VIP 근거 채널은 있다) — 4칸 대신 이 한 줄.
+#: 그 기간 항목이 하나도 없는 팀(VIP 근거 채널은 있다) — 칸들 대신 이 한 줄.
 EMPTY_TEAM = "내용 없음"
 #: 항목 문장 하나의 최대 글자 수. digest 문장은 이보다 훨씬 짧다 — 통 하나를 넘는 문장을 막는
 #: 마지막 수단일 뿐 「외 N건」 같은 줄이기가 아니다.
@@ -339,7 +340,7 @@ def _team_fields(team: Team) -> dict:
 
 
 def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tuple[list[dict], list]:
-    """VIP 근거 채널의 그 기간 digest 블록(4칸 섹션만)에 팀 표시를 단다. (블록, 넣은 digest id).
+    """VIP 근거 채널의 그 기간 digest 블록(팀 칸 섹션만)에 팀 표시를 단다. (블록, 넣은 digest id).
 
     항목이 없는 근거 채널(수집 중이 아니거나 그 기간 기록이 없다)도 **항목 없는 자리 블록**
     (`items: []`)으로 남긴다 — 그 팀이 「내용 없음」 으로 보이게. 태영 조직에 안 묶이는 채널은

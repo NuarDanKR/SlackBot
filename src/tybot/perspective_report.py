@@ -29,7 +29,7 @@ perspective_policy(켜짐·종류) ─▶ 관점별 조직(코드 상수) ─▶
 본부장 관점이 맡고 조직장 관점은 건너뛴다(같은 사람에게 VIPBot 두 통 방지).
 
 2026-12-23 사용자 결정 — **팀별 중요사항(`exec_teams`)**: 콘솔에서 지정한 경영진 전원에게, VIPBot
-근거 채널로 등록된 모든 팀을 팀별 4칸(성과·현안·문제점·위험요인)으로 묶어 보낸다. LLM 없이 조립만
+근거 채널로 등록된 모든 팀을 팀별 칸(성과·현안·확인필요·문제점·위험요인)으로 묶어 보낸다. LLM 없이 조립만
 한다(머리 요약 없음). 길면 팀 경계에서 여러 통으로 나눈다 — `exec_team_report`.
 """
 
@@ -97,18 +97,26 @@ PERSPECTIVES: dict[str, Perspective] = {
         "조직장 관점",
         orgs=(),
         sections=(
-            "important", "achievements", "issues", "problems", "risks", "schedule", "figures",
+            "important",
+            "achievements",
+            "issues",
+            "check",
+            "problems",
+            "risks",
+            "schedule",
+            "figures",
         ),
         per_org=True,
         designated=False,
         dynamic=True,
     ),
-    # 2026-12-23 사용자 결정: 지정한 경영진 전원에게 VIP 근거 채널의 전 팀을 팀별 4칸으로.
+    # 2026-12-23 사용자 결정: 지정한 경영진 전원에게 VIP 근거 채널의 전 팀을 팀별 칸으로.
+    # 2026-12-24: 확인필요(검토·대조 지적) 칸을 현안 뒤에.
     "exec_teams": Perspective(
         "exec_teams",
         "팀별 중요사항",
         orgs=(),
-        sections=("achievements", "issues", "problems", "risks"),
+        sections=("achievements", "issues", "check", "problems", "risks"),
         teams=True,
     ),
 }

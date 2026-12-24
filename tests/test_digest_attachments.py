@@ -259,7 +259,7 @@ def test_file_metadata_items_are_dropped_but_business_figures_stay():
 def test_prompt_tells_the_model_to_summarize_documents_not_files():
     assert "→ 본문 [A번호]" in build.SYSTEM_PROMPT
     assert "파일 크기·용량·확장자·파일 형식·MIME" in build.SYSTEM_PROMPT
-    assert "13. 같은 일이" in week.WEEK_PROMPT and "12. 파일 크기" in week.WEEK_PROMPT
+    assert "14. 같은 일이" in week.WEEK_PROMPT and "12. 파일 크기" in week.WEEK_PROMPT
 
 
 def test_report_marks_items_that_rest_on_an_attachment():

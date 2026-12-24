@@ -50,6 +50,7 @@ SECTION_TITLES = {
     "important": "중요사항",
     "achievements": "성과",
     "issues": "현안",
+    "check": "확인필요",
     "problems": "문제점",
     "risks": "위험요인",
     "schedule": "일정",
