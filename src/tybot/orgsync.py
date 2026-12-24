@@ -24,9 +24,14 @@
 ## 재입사자 — 사번은 바뀌고 메일은 그대로다
 
 회사는 재입사자에게 새 사번을 주고 예전 메일을 다시 준다. DB 에는 옛 사번 행이 그 메일을
-쥔 채 남아 있으므로, 새 사번을 넣기 전에 **스냅샷이 다른 사번에 준 메일을 옛 행에서 비운다**
-(`employee_email_key` 는 퇴직 행에도 걸린다). 옛 행은 지우지 않는다 — 이력은 남고 메일만 놓는다.
+쥔 채 남아 있으므로, 새 사번을 넣기 전에 **옛 행에서 메일을 비운다**(`employee_email_key` 는
+퇴직 행에도 걸린다). 옛 행은 지우지 않는다 — 이력은 남고 메일만 놓는다.
 Slack 연결(`user_identity`, `email_match`)은 다음 질문 때 새 사번으로 다시 이어진다(`identity.py`).
+
+**같은 사람일 때만 옮긴다.** 콘솔 계정·Slack 연결은 메일로 찾으므로, 메일이 *다른 사람*에게
+넘어가면 그 사람이 옛 주인의 콘솔 역할·연결을 물려받는다. 그래서 옛 사번이 이번 스냅샷에
+없고(퇴직으로 꺼질 행) 이름이 같을 때만 자동으로 옮기고, 그 밖의 충돌은 반영하지 않고
+사번을 적어 사람이 보게 한다.
 """
 from __future__ import annotations
 
@@ -270,25 +275,56 @@ def check_snapshot(
 
 # 스냅샷이 사번 S 에 준 메일을 DB 의 다른 사번 행이 쥐고 있으면 그 행에서 비운다.
 # 스냅샷 안 중복은 `check_snapshot` 이 먼저 막으므로 주소마다 새 주인은 하나다.
+# 옮겨도 되는 경우(같은 사람의 재입사): 옛 사번이 스냅샷에 없고 공백을 뺀 이름이 같다.
+_SAME_PERSON = (
+    "e.emp_no not in (select k.emp_no from {stage} k)"
+    " and lower(regexp_replace(e.name, '\\s', '', 'g'))"
+    "   = lower(regexp_replace(s.name, '\\s', '', 'g'))"
+)
+
+# 스냅샷의 (사번, 이름, 메일)과 DB 의 다른 사번이 메일로 부딪히는 행. {stage} 는 표 이름.
+_COLLISIONS_SQL = (
+    "select e.emp_no as old_emp, s.emp_no as new_emp, (" + _SAME_PERSON + ") as same_person"
+    "  from employee e join {stage} s"
+    "    on lower(btrim(e.email)) = lower(btrim(s.email))"
+    " where e.email is not null and s.email is not null and e.emp_no <> s.emp_no"
+    " order by e.emp_no"
+)
+
 _RELEASE_MOVED_EMAILS_SQL = (
     "update employee e set email = null, synced_at = now()"
     "  from emp_stage s"
     " where e.email is not null and s.email is not null"
     "   and lower(btrim(e.email)) = lower(btrim(s.email))"
     "   and e.emp_no <> s.emp_no"
+    "   and " + _SAME_PERSON.format(stage="emp_stage")
 )
 
-_MOVED_EMAILS_DRY_SQL = (
-    "select count(*) from employee e"
-    "  join unnest(%s::text[], %s::text[]) as s(emp_no, email)"
-    "    on lower(btrim(e.email)) = lower(btrim(s.email))"
-    " where e.email is not null and e.emp_no <> s.emp_no"
-)
+# dry-run 은 임시 표를 만들지 않고 배열로 같은 질의를 돈다.
+_DRY_STAGE = "(select * from unnest(%(nos)s::text[], %(names)s::text[], %(emails)s::text[])" \
+             " as t(emp_no, name, email))"
 
 
-def _email_pairs(snapshot: Snapshot) -> tuple[list[str], list[str]]:
-    rows = [(str(r["emp_no"]), str(r.get("email") or "")) for r in snapshot.emp if r.get("email")]
-    return [n for n, _ in rows], [e for _, e in rows]
+def _stage_arrays(snapshot: Snapshot) -> dict[str, list[str]]:
+    rows = [r for r in snapshot.emp if r.get("email")]
+    return {
+        "nos": [str(r["emp_no"]) for r in rows],
+        "names": [str(r.get("name") or "") for r in rows],
+        "emails": [str(r["email"]) for r in rows],
+    }
+
+
+def _collision_problems(rows) -> tuple[int, list[str]]:
+    """(같은 사람이라 옮길 수, 막아야 할 문제). 문제 문장에는 메일 대신 사번만 적는다."""
+    movable = sum(1 for _old, _new, same in rows if same)
+    blocked = [f"{old}→{new}" for old, new, same in rows if not same]
+    if not blocked:
+        return movable, []
+    return movable, [
+        f"다른 사번이 쓰던 메일을 받은 직원 {len(blocked)}명 (옛→새: {', '.join(blocked[:10])})."
+        " 같은 사람(재입사)인지 확인이 필요하다 — 다른 사람이면 옛 주인의 콘솔 계정·Slack 연결을"
+        " 물려받는다"
+    ]
 
 
 def apply_snapshot(conn, snapshot: Snapshot, *, dry_run: bool = False) -> SyncResult:
@@ -312,9 +348,19 @@ def apply_snapshot(conn, snapshot: Snapshot, *, dry_run: bool = False) -> SyncRe
 
     if dry_run:
         with conn.cursor() as cur:
-            cur.execute(_MOVED_EMAILS_DRY_SQL, _email_pairs(snapshot))
-            moved = cur.fetchone()[0]
+            stage = _DRY_STAGE
+            cur.execute(
+                _COLLISIONS_SQL.format(stage=stage),
+                _stage_arrays(snapshot),
+            )
+            moved, blocked = _collision_problems(cur.fetchall())
         conn.rollback()
+        if blocked:
+            return SyncResult(
+                ok=False,
+                message="검사에서 걸렸다. 반영하지 않았고 직전 스냅샷은 그대로다.",
+                problems=blocked,
+            )
         return SyncResult(
             ok=True,
             org_rows=len(snapshot.org),
@@ -386,7 +432,16 @@ def apply_snapshot(conn, snapshot: Snapshot, *, dry_run: bool = False) -> SyncRe
         )
         org_deactivated = cur.rowcount
 
-        # 재입사: 스냅샷이 다른 사번에 준 메일을 옛 행에서 먼저 놓는다(모듈 설명).
+        # 재입사: 같은 사람이면 옛 행의 메일을 먼저 놓고, 아니면 반영하지 않는다(모듈 설명).
+        cur.execute(_COLLISIONS_SQL.format(stage="emp_stage"))
+        _movable, blocked = _collision_problems(cur.fetchall())
+        if blocked:
+            conn.rollback()
+            return SyncResult(
+                ok=False,
+                message="검사에서 걸렸다. 반영하지 않았고 직전 스냅샷은 그대로다.",
+                problems=blocked,
+            )
         cur.execute(_RELEASE_MOVED_EMAILS_SQL)
         emails_moved = cur.rowcount
 

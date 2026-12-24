@@ -210,13 +210,36 @@ def test_distinct_emails_pass():
     assert check_snapshot(snap) == []
 
 
-def test_email_pairs_skip_empty_addresses():
-    from tybot.orgsync import _email_pairs
+def test_stage_arrays_skip_empty_addresses():
+    from tybot.orgsync import _stage_arrays
 
     snap = _snap(org=[_org("A")], emp=[
-        _emp("NEW1", email="a@example.invalid"), _emp("2", email=None), _emp("3", email=""),
+        _emp("NEW1", name="가나다", email="a@example.invalid"),
+        _emp("2", email=None), _emp("3", email=""),
     ])
-    assert _email_pairs(snap) == (["NEW1"], ["a@example.invalid"])
+    assert _stage_arrays(snap) == {
+        "nos": ["NEW1"], "names": ["가나다"], "emails": ["a@example.invalid"],
+    }
+
+
+def test_rehire_moves_but_other_person_is_refused():
+    """메일이 같은 사람(재입사)에게 가면 옮기고, 다른 사람에게 가면 반영을 멈춘다.
+
+    콘솔 계정·Slack 연결은 메일로 찾는다. 다른 사람이 물려받으면 옛 주인의 역할로 들어온다.
+    """
+    from tybot.orgsync import _collision_problems
+
+    assert _collision_problems([("OLD1", "NEW1", True)]) == (1, [])
+    movable, problems = _collision_problems([("OLD1", "NEW1", True), ("OLD2", "NEW2", False)])
+    assert movable == 1
+    assert len(problems) == 1 and "OLD2→NEW2" in problems[0] and "OLD1" not in problems[0]
+
+
+def test_same_person_rule_requires_absent_old_row_and_same_name():
+    from tybot.orgsync import _RELEASE_MOVED_EMAILS_SQL
+
+    assert "not in (select k.emp_no from emp_stage k)" in _RELEASE_MOVED_EMAILS_SQL
+    assert "regexp_replace(e.name" in _RELEASE_MOVED_EMAILS_SQL
 
 
 def test_unknown_kind_is_refused():
