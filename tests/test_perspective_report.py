@@ -99,7 +99,7 @@ def test_the_owner_mapping_is_fixed_by_org_code():
     hq = pr.PERSPECTIVES["hq_head"]
     assert hq.orgs == ("ABB300", "ABB500", "ABB1300") and hq.per_org and not hq.designated
     for p in pr.PERSPECTIVES.values():
-        assert set(p.sections) <= set(rep.SECTION_TITLES)
+        assert set(p.sections) <= set(rep.SECTION_TITLES) | {"note"}  # 비고 — 팀별 칸 전용
         assert {"achievements", "issues", "problems", "risks"} <= set(p.sections)
 
 

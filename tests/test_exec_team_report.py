@@ -176,9 +176,9 @@ def test_each_team_gets_four_fixed_cells_and_empty_ones_say_so(monkeypatch):
     assert list(got) == CELL_ORDER
     plan = got["기획팀"]
     # 4칸이 이 순서로, 빈 칸은 「특이사항 없음」
-    heads = re.findall(r"^\*(성과|현안|확인필요|문제점|위험요인)\*", plan, flags=re.M)
+    heads = re.findall(r"^\*(성과|현안|확인필요|문제점|위험요인|비고)\*", plan, flags=re.M)
     # 옛 digest(확인필요 섹션 없음)도 그대로 — 칸은 「특이사항 없음」
-    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
+    assert heads == ["성과", "현안", "문제점", "위험요인", "비고", "확인필요"]
     assert "*확인필요* 특이사항 없음" in plan
     assert "*현안* 특이사항 없음" in plan and "*문제점* 특이사항 없음" in plan
     # 일일 보고는 항목 끝 날짜를 달지 않는다(2026-12-23 사용자 결정)
@@ -186,8 +186,9 @@ def test_each_team_gets_four_fixed_cells_and_empty_ones_say_so(monkeypatch):
     # 두 채널(경영계획수립·인사)이 한 칸에 합쳐지고, 채널 구분은 본문에 없다
     assert "인력 이탈 &lt;!channel&gt; 우려" in plan and "<!channel>" not in text
     assert "[기획팀]" not in text
-    # 4칸이 아닌 섹션(일정·중요사항)은 싣지 않는다 — 새 칸을 만들지 않는다
-    assert "임원회의" not in text and "중요 칸은" not in text
+    # 팀 칸으로 분류되지 않은 섹션(일정·중요사항)은 「비고」 칸에 — 빠지지 않는다(2026-12-31 사용자 결정)
+    assert "*비고*\n" in plan and "• 임원회의 12/20" in plan.split("*비고*", 1)[1].split("*확인필요*")[0]
+    assert "• 중요 칸은 4칸이 아니다" in got["토목현장팀"].split("*비고*", 1)[1]
 
 
 def test_no_source_line_no_attachment_and_a_title_only_head(monkeypatch):
@@ -598,12 +599,14 @@ def test_one_table_message_per_hq_with_team_rows(monkeypatch):
         [blank, "현안", "특이사항 없음"],
         [blank, "문제점", "특이사항 없음"],
         [blank, "위험요인", "인력 이탈 <!channel> 우려"],
+        [blank, "비고", "임원회의 12/20"],
         [blank, "확인필요", "특이사항 없음"],
     ]
     civil = table_rows(blocks[1])
     assert civil[1] == ["본부 직속", "성과", "특이사항 없음"]
     assert ["토목현장팀", "성과", "가설 완료"] in civil
     assert [blank, "현안", "공정률 62%"] in civil
+    assert [blank, "비고", "중요 칸은 4칸이 아니다"] in civil
     # 표 열 설정 — 세 열 모두 줄바꿈
     (table,) = [b for b in blocks[1] if b["type"] == "table"]
     assert table["column_settings"] == [{"is_wrapped": True}] * 3
@@ -747,7 +750,7 @@ def test_channels_without_an_org_are_shown_per_channel_after_the_hqs(monkeypatch
     assert cells(last) == {
         "가상물류센터PF": "━ *가상물류센터PF*\n내용 없음",
         "가상역세권개발": "━ *가상역세권개발*\n*성과* 특이사항 없음\n*현안*\n• 대주단 회신 대기"
-        "\n*문제점* 특이사항 없음\n*위험요인*\n• 금리 변동\n*확인필요* 특이사항 없음",
+        "\n*문제점* 특이사항 없음\n*위험요인*\n• 금리 변동\n*비고* 특이사항 없음\n*확인필요* 특이사항 없음",
     }
     rows = table_rows(blocks[-1])
     assert rows[1] == ["가상물류센터PF", "—", "내용 없음"]
@@ -865,7 +868,7 @@ def test_review_findings_go_to_the_check_cell_at_the_bottom(monkeypatch):
     tick(db, TUESDAY, tybot={"mgmt": slack}, vip={"exec": vip})
     plan = cells(whole(vip, "XE1"))["기획팀"]
     heads = re.findall(r"^\*(\S+)\*", plan, flags=re.M)
-    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
+    assert heads == ["성과", "현안", "문제점", "위험요인", "비고", "확인필요"]
     issues = plan.split("*현안*", 1)[1].split("*문제점*", 1)[0]
     check = plan.split("*확인필요*", 1)[1]
     assert "임원회의" in issues and "불일치" not in issues
@@ -894,7 +897,7 @@ def test_the_view_is_off_by_default_and_goes_to_vipbot_users(monkeypatch):
     assert view.grantees and not view.designated
     assert view.teams and not view.per_org and not view.dynamic
     assert (
-        view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "check")
+        view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "note", "check")
     )
     sql = (ROOT / "deploy/sql/perspective_report_schema.sql").read_text(encoding="utf-8")
     assert "VALUES ('exec_teams', ARRAY['daily', 'weekly']::text[])" in sql

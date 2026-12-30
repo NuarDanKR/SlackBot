@@ -134,19 +134,23 @@ def test_canvas_markdown_layout(monkeypatch):
         "가상물류센터PF",
         "가상역세권개발",
     ]
-    # 팀 표 — 구분 다섯 줄, 확인필요 맨 아래, 빈 칸은 특이사항 없음, 여러 항목은 <br> 로 이은 • 글 줄(목록 아님 — 열 너비)
+    # 팀 표 — 구분 여섯 줄(비고 포함), 확인필요 맨 아래, 빈 칸은 특이사항 없음, 여러 항목은 <br> 로 이은 • 글 줄(목록 아님 — 열 너비)
     rows = _table_after(md, "토목현장팀")
     assert [r[0] for r in rows] == [
         "**성과**",
         "**현안**",
         "**문제점**",
         "**위험요인**",
+        "**비고**",
         "**확인필요**",
     ]
     assert rows[0][1] == "가설 완료"
     assert rows[1][1] == "• 공정률 62%<br>• 자재 단가 상승"
     assert rows[2][1] == teams.EMPTY_CELL
-    assert rows[4][1] == "별첨 수치 대조 필요"
+    # 팀 칸으로 분류되지 않은 digest 항목(중요사항·일정 등)은 비고(2026-12-31 사용자 결정)
+    assert rows[4][1] == "중요 칸은 4칸이 아니다"
+    assert rows[5][1] == "별첨 수치 대조 필요"
+    assert _table_after(md, "기획팀")[4] == ["**비고**", "임원회의 12/20"]
     assert "| 구분 | 내용 |" in md
     # 항목 없는 프로젝트는 표 없이 「내용 없음」
     lines = md.split("\n")
@@ -155,7 +159,7 @@ def test_canvas_markdown_layout(monkeypatch):
     # escape — Slack 특수 표기·표 구분자가 구조를 깨지 않는다. 일일은 날짜 없음
     assert "인력 이탈 \\<!channel\\> 우려" in md
     assert "(12-" not in md
-    # 출처·첨부·채널 ID·워크스페이스 키·규칙 설명·시험 표시·다른 칸(일정·중요) 없음
+    # 출처·첨부·채널 ID·워크스페이스 키·규칙 설명·시험 표시 없음
     for gone in (
         "출처",
         "📎",
@@ -166,14 +170,12 @@ def test_canvas_markdown_layout(monkeypatch):
         "미분류",
         "[시험]",
         "오타",
-        "임원회의",
-        "중요 칸은",
         "계열사 자료",
         "폐지 팀 자료",
     ):
         assert gone not in md
-    # 표 하나는 300칸 아래(머리 포함 6행 × 2열)
-    assert all(len(_table_after(md, n)) <= 5 for n in set(names) - {"가상물류센터PF"})
+    # 표 하나는 300칸 아래(머리 포함 7행 × 2열)
+    assert all(len(_table_after(md, n)) <= 6 for n in set(names) - {"가상물류센터PF"})
 
 
 def test_weekly_items_keep_their_short_date():

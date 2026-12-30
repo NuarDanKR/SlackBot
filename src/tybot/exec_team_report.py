@@ -80,8 +80,13 @@ from .orgsearch import OWN_COMPANY_CODE
 
 KEY = "exec_teams"
 TITLE = "팀별 중요사항"
-#: 팀 칸 — 순서 고정(사용자 결정 2026-12-23, 확인필요는 2026-12-24 추가).
-SECTIONS = ("achievements", "issues", "problems", "risks", "check")
+#: 팀 칸 — 순서 고정(사용자 결정 2026-12-23, 확인필요는 2026-12-24 추가, 비고는 2026-12-31 추가).
+SECTIONS = ("achievements", "issues", "problems", "risks", "note", "check")
+#: 「비고」 — 위 칸으로 분류되지 않은 digest 항목(중요사항·일정·금액·수치 등)을 모으는 칸
+#: (2026-12-31 사용자 결정). digest 가 그 항목을 성과·현안 등으로 나누지 않았다고 보고에서 통째로
+#: 빠지면 그 팀은 「내용 없음」 으로 보인다 — 기록이 있는데도. 분류를 바꾸지 않고 비고에 그대로 둔다.
+NOTE = "note"
+SECTION_TITLES = {**rep.SECTION_TITLES, NOTE: "비고"}
 EMPTY_CELL = "특이사항 없음"
 #: 그 기간 항목이 하나도 없는 팀(VIP 근거 채널은 있다) — 칸들 대신 이 한 줄.
 EMPTY_TEAM = "내용 없음"
@@ -454,7 +459,7 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
     order = {key: i for i, key in enumerate(SECTIONS)}
     blocks, used, filled = [], [], set()
     for block in got:
-        items = [i for i in block.get("items") or () if i.get("section") in order]
+        items = [_to_column(i, order) for i in block.get("items") or () if i.get("section")]
         if not items:
             continue
         items.sort(key=lambda i: order[i["section"]])  # 안정 정렬 — 섹션 안 순서는 digest 그대로
@@ -483,6 +488,13 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
         )
     )
     return blocks, used
+
+
+def _to_column(item: dict, order: dict) -> dict:
+    """팀 칸에 없는 섹션의 항목은 「비고」 칸으로 — 원래 섹션은 `digestSection` 에 남긴다."""
+    if item["section"] in order:
+        return item
+    return {**item, "section": NOTE, "title": SECTION_TITLES[NOTE], "digestSection": item["section"]}
 
 
 def has_items(blocks) -> bool:
@@ -635,7 +647,7 @@ def chunks(cell: Cell, kind: str = "daily") -> list[Chunk]:
         return [Chunk("", True, f"{sec}{EMPTY_TEAM}", "—", EMPTY_TEAM)]
     out = []
     for section in SECTIONS:
-        title = rep.SECTION_TITLES[section]
+        title = SECTION_TITLES[section]
         items = filled[section]
         if not items:
             out.append(Chunk(section, True, f"{sec}*{title}* {EMPTY_CELL}", title, EMPTY_CELL))
@@ -651,7 +663,7 @@ def chunks(cell: Cell, kind: str = "daily") -> list[Chunk]:
 
 def section_cont(cell: Cell, section: str) -> str:
     _pad, sec, _item = _pads(cell)
-    return f"{sec}*{rep.SECTION_TITLES[section]}* (이어서)"
+    return f"{sec}*{SECTION_TITLES[section]}* (이어서)"
 
 
 def render_cell(cell: Cell, kind: str = "daily") -> str:
@@ -974,7 +986,7 @@ def _canvas_cell(cell: Cell, kind: str) -> list[str]:
         return [*out, EMPTY_TEAM]
     out += [f"| {' | '.join(CANVAS_COLUMNS)} |", "| --- | --- |"]
     for section in SECTIONS:
-        title = rep.SECTION_TITLES[section]
+        title = SECTION_TITLES[section]
         content = _canvas_content(filled[section], kind) if filled[section] else EMPTY_CELL
         out.append(f"| **{title}** | {content} |")
     return out

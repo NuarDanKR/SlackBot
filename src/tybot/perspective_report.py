@@ -115,11 +115,12 @@ PERSPECTIVES: dict[str, Perspective] = {
     ),
     # 2026-12-23 사용자 결정: VIP 근거 채널의 전 팀을 팀별 칸으로. 받는 사람은 VIPBot 사용자 전원.
     # 2026-12-24: 확인필요(검토·대조 지적) 칸은 맨 아래(오너 결정).
+    # 2026-12-31: 위 칸으로 분류되지 않은 항목은 「비고」(note) 칸 — 확인필요 바로 위(사용자 결정).
     "exec_teams": Perspective(
         "exec_teams",
         "팀별 중요사항",
         orgs=(),
-        sections=("achievements", "issues", "problems", "risks", "check"),
+        sections=("achievements", "issues", "problems", "risks", "note", "check"),
         teams=True,
         # 2026-12-24 오너 결정: 받는 사람 = 콘솔에서 설정한 VIPBot 사용자 전원(따로 지정하지 않는다).
         designated=False,
