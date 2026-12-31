@@ -80,13 +80,14 @@ from .orgsearch import OWN_COMPANY_CODE
 
 KEY = "exec_teams"
 TITLE = "팀별 중요사항"
-#: 팀 칸 — 순서 고정(사용자 결정 2026-12-23, 확인필요는 2026-12-24 추가, 비고는 2026-12-31 추가).
-SECTIONS = ("achievements", "issues", "problems", "risks", "note", "check")
-#: 「비고」 — 위 칸으로 분류되지 않은 digest 항목(중요사항·일정·금액·수치 등)을 모으는 칸
-#: (2026-12-31 사용자 결정). digest 가 그 항목을 성과·현안 등으로 나누지 않았다고 보고에서 통째로
-#: 빠지면 그 팀은 「내용 없음」 으로 보인다 — 기록이 있는데도. 분류를 바꾸지 않고 비고에 그대로 둔다.
-NOTE = "note"
-SECTION_TITLES = {**rep.SECTION_TITLES, NOTE: "비고"}
+#: 팀 칸 — 순서 고정(사용자 결정 2026-12-23, 확인필요는 2026-12-24 추가).
+SECTIONS = ("achievements", "issues", "problems", "risks", "check")
+#: 위 칸으로 분류되지 않은 digest 항목(중요사항·일정·금액·수치 등)이 들어가는 칸. digest 가 그
+#: 항목을 성과·현안 등으로 나누지 않았다고 보고에서 통째로 빠지면 그 팀은 기록이 있는데도
+#: 「내용 없음」 으로 보인다. 처음엔 「비고」 칸을 따로 뒀으나 현안과 구별되지 않아 현안에 합친다
+#: (2026-12-31 사용자 결정). 원래 섹션은 항목의 `digestSection` 에 남는다.
+OTHER_TO = "issues"
+SECTION_TITLES = rep.SECTION_TITLES
 EMPTY_CELL = "특이사항 없음"
 #: 그 기간 항목이 하나도 없는 팀(VIP 근거 채널은 있다) — 칸들 대신 이 한 줄.
 EMPTY_TEAM = "내용 없음"
@@ -462,7 +463,8 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
         items = [_to_column(i, order) for i in block.get("items") or () if i.get("section")]
         if not items:
             continue
-        items.sort(key=lambda i: order[i["section"]])  # 안정 정렬 — 섹션 안 순서는 digest 그대로
+        # 안정 정렬 — 섹션 안 순서는 digest 그대로, 다른 섹션에서 옮겨 온 항목은 그 칸 원래 항목 뒤에
+        items.sort(key=lambda i: (order[i["section"]], "digestSection" in i))
         key = (block["workspace"], block["channelId"])
         blocks.append({**block, "items": items, **_team_fields(placed[key][1])})
         used.append(block["digestId"])
@@ -491,10 +493,10 @@ def collect(conn, root, kind: str, start: date, sources, *, active=None) -> tupl
 
 
 def _to_column(item: dict, order: dict) -> dict:
-    """팀 칸에 없는 섹션의 항목은 「비고」 칸으로 — 원래 섹션은 `digestSection` 에 남긴다."""
+    """팀 칸에 없는 섹션의 항목은 현안 칸으로 — 원래 섹션은 `digestSection` 에 남긴다."""
     if item["section"] in order:
         return item
-    return {**item, "section": NOTE, "title": SECTION_TITLES[NOTE], "digestSection": item["section"]}
+    return {**item, "section": OTHER_TO, "title": SECTION_TITLES[OTHER_TO], "digestSection": item["section"]}
 
 
 def has_items(blocks) -> bool:
@@ -569,6 +571,8 @@ def _items(cell: Cell, section: str) -> list[dict]:
                 continue
             seen.add(text)
             out.append(item)
+    # 다른 섹션에서 옮겨 온 항목(digestSection)은 여러 채널을 합쳐도 그 칸 원래 항목 뒤에
+    out.sort(key=lambda i: "digestSection" in i)
     return out
 
 
@@ -577,10 +581,33 @@ def _item_text(item: dict, kind: str = "daily") -> tuple[str, str]:
     from .sensitive_mask import mask_sensitive
 
     text = mask_sensitive(str(item.get("text") or "")).text
+    doc = _doc_name(item, text)
+    if doc:
+        text = f"「{doc}」 {text}"
     if len(text) > ITEM_TEXT_HARD_MAX:
         text = text[: ITEM_TEXT_HARD_MAX - 1].rstrip() + "…"
     marks = rep.item_day_mark(item, kind)  # 일일은 날짜 없음, 주간은 `12-17`
     return text, (f" ({' · '.join(marks)})" if marks else "")
+
+
+def _doc_name(item: dict, text: str) -> str:
+    """첨부에서 나온 항목이 문서 이름을 밝히지 않았으면 그 이름(확장자 뺀 것)을 앞에 붙일 이름.
+
+    링크는 싣지 않는다(2026-12-23) — 이름만 맥락으로 단다(2026-12-31 사용자 요청: 「갑은 …」 처럼
+    무슨 문서인지 모르는 문장). 이름은 digest 가 문 첨부 좌표에서 찾은 정본 이름뿐이다.
+    문장에 이미 그 이름이 있으면 붙이지 않는다. 문서가 여럿이면 첫 문서만.
+    """
+    from .sensitive_mask import mask_sensitive
+
+    for f in item.get("files") or ():
+        name = str((f or {}).get("name") or "").strip() if isinstance(f, dict) else ""
+        stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name).strip()
+        if not stem:
+            continue
+        stem = mask_sensitive(stem).text
+        squash = "".join(stem.split())
+        return "" if squash and squash in "".join(text.split()) else stem
+    return ""
 
 
 def _item_line(item: dict, pad: str = "", kind: str = "daily") -> str:

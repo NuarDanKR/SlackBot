@@ -466,4 +466,6 @@ def test_the_prompt_separates_review_findings_from_issues_and_forbids_invented_o
         assert "현안(issues)은 진행 중인 업무와 결정을 기다리는 사항만" in prompt
         assert "새로 찾아내 쓰지 않는다" in prompt
     # 프롬프트가 바뀌었으니 판이 올라간다(최근 범위만 다시 만든다)
-    assert cd.PROMPT_REVISION == "2026-12-24.1"
+    assert cd.PROMPT_REVISION == "2026-12-31.1"
+    for prompt in (build.SYSTEM_PROMPT, week.WEEK_PROMPT):
+        assert "그 문장만 따로 읽어도" in prompt and "문서 이름으로 시작한다" in prompt
