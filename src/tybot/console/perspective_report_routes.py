@@ -49,7 +49,7 @@ def build_router(
     connect: Callable | None = None,
 ) -> APIRouter:
     from .. import bot_access
-    from ..exec_team_report import SECTION_TITLES  # digest 섹션 + 팀별 「비고」
+    from ..org_report import SECTION_TITLES
     from ..perspective_report import PERSPECTIVES, org_names
 
     router = APIRouter()

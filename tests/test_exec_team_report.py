@@ -176,19 +176,21 @@ def test_each_team_gets_four_fixed_cells_and_empty_ones_say_so(monkeypatch):
     assert list(got) == CELL_ORDER
     plan = got["기획팀"]
     # 4칸이 이 순서로, 빈 칸은 「특이사항 없음」
-    heads = re.findall(r"^\*(성과|현안|확인필요|문제점|위험요인|비고)\*", plan, flags=re.M)
+    heads = re.findall(r"^\*(성과|현안|확인필요|문제점|위험요인)\*", plan, flags=re.M)
     # 옛 digest(확인필요 섹션 없음)도 그대로 — 칸은 「특이사항 없음」
-    assert heads == ["성과", "현안", "문제점", "위험요인", "비고", "확인필요"]
+    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
     assert "*확인필요* 특이사항 없음" in plan
-    assert "*현안* 특이사항 없음" in plan and "*문제점* 특이사항 없음" in plan
+    assert "*문제점* 특이사항 없음" in plan
     # 일일 보고는 항목 끝 날짜를 달지 않는다(2026-12-23 사용자 결정)
     assert "\n• 사업계획 초안 완료\n" in plan and "2026-12-14" not in plan
     # 두 채널(경영계획수립·인사)이 한 칸에 합쳐지고, 채널 구분은 본문에 없다
     assert "인력 이탈 &lt;!channel&gt; 우려" in plan and "<!channel>" not in text
     assert "[기획팀]" not in text
-    # 팀 칸으로 분류되지 않은 섹션(일정·중요사항)은 「비고」 칸에 — 빠지지 않는다(2026-12-31 사용자 결정)
-    assert "*비고*\n" in plan and "• 임원회의 12/20" in plan.split("*비고*", 1)[1].split("*확인필요*")[0]
-    assert "• 중요 칸은 4칸이 아니다" in got["토목현장팀"].split("*비고*", 1)[1]
+    # 팀 칸으로 분류되지 않은 섹션(일정·중요사항)은 현안 칸에 — 빠지지 않는다, 비고 칸은 없다(2026-12-31)
+    assert "• 임원회의 12/20" in plan.split("*현안*", 1)[1].split("*문제점*")[0]
+    civil = got["토목현장팀"].split("*현안*", 1)[1].split("*문제점*")[0]
+    assert civil.index("• 공정률 62%") < civil.index("• 중요 칸은 4칸이 아니다")  # 원래 현안이 먼저
+    assert "비고" not in text
 
 
 def test_no_source_line_no_attachment_and_a_title_only_head(monkeypatch):
@@ -596,17 +598,16 @@ def test_one_table_message_per_hq_with_team_rows(monkeypatch):
     assert table_rows(blocks[0]) == [
         ["팀", "구분", "내용"],
         ["기획팀", "성과", "사업계획 초안 완료"],
-        [blank, "현안", "특이사항 없음"],
+        [blank, "현안", "임원회의 12/20"],
         [blank, "문제점", "특이사항 없음"],
         [blank, "위험요인", "인력 이탈 <!channel> 우려"],
-        [blank, "비고", "임원회의 12/20"],
         [blank, "확인필요", "특이사항 없음"],
     ]
     civil = table_rows(blocks[1])
     assert civil[1] == ["본부 직속", "성과", "특이사항 없음"]
     assert ["토목현장팀", "성과", "가설 완료"] in civil
     assert [blank, "현안", "공정률 62%"] in civil
-    assert [blank, "비고", "중요 칸은 4칸이 아니다"] in civil
+    assert any(r[2] == "중요 칸은 4칸이 아니다" for r in civil)  # 중요사항도 현안 칸에(빠지지 않는다)
     # 표 열 설정 — 세 열 모두 줄바꿈
     (table,) = [b for b in blocks[1] if b["type"] == "table"]
     assert table["column_settings"] == [{"is_wrapped": True}] * 3
@@ -750,7 +751,7 @@ def test_channels_without_an_org_are_shown_per_channel_after_the_hqs(monkeypatch
     assert cells(last) == {
         "가상물류센터PF": "━ *가상물류센터PF*\n내용 없음",
         "가상역세권개발": "━ *가상역세권개발*\n*성과* 특이사항 없음\n*현안*\n• 대주단 회신 대기"
-        "\n*문제점* 특이사항 없음\n*위험요인*\n• 금리 변동\n*비고* 특이사항 없음\n*확인필요* 특이사항 없음",
+        "\n*문제점* 특이사항 없음\n*위험요인*\n• 금리 변동\n*확인필요* 특이사항 없음",
     }
     rows = table_rows(blocks[-1])
     assert rows[1] == ["가상물류센터PF", "—", "내용 없음"]
@@ -868,7 +869,7 @@ def test_review_findings_go_to_the_check_cell_at_the_bottom(monkeypatch):
     tick(db, TUESDAY, tybot={"mgmt": slack}, vip={"exec": vip})
     plan = cells(whole(vip, "XE1"))["기획팀"]
     heads = re.findall(r"^\*(\S+)\*", plan, flags=re.M)
-    assert heads == ["성과", "현안", "문제점", "위험요인", "비고", "확인필요"]
+    assert heads == ["성과", "현안", "문제점", "위험요인", "확인필요"]
     issues = plan.split("*현안*", 1)[1].split("*문제점*", 1)[0]
     check = plan.split("*확인필요*", 1)[1]
     assert "임원회의" in issues and "불일치" not in issues
@@ -897,7 +898,7 @@ def test_the_view_is_off_by_default_and_goes_to_vipbot_users(monkeypatch):
     assert view.grantees and not view.designated
     assert view.teams and not view.per_org and not view.dynamic
     assert (
-        view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "note", "check")
+        view.sections == teams.SECTIONS == ("achievements", "issues", "problems", "risks", "check")
     )
     sql = (ROOT / "deploy/sql/perspective_report_schema.sql").read_text(encoding="utf-8")
     assert "VALUES ('exec_teams', ARRAY['daily', 'weekly']::text[])" in sql
@@ -1219,6 +1220,8 @@ def test_attachment_items_carry_no_file_link_or_mark(monkeypatch, tmp_path):
     _dig_file(db, "C110", "achievements", "사업계획 초안 완료", "F0SYN1")
     _dig_file(db, "C340", "issues", "공정률 62%", "F0SYN2")
     _dig_file(db, "C310", "problems", "입찰 서류 누락", "F0GONE")  # 정본 없음
+    _canonical(tmp_path, "C340", "F0SYN3", "안전점검표.pdf", "")
+    _dig_file(db, "C340", "risks", "안전점검표 상 추락 위험 2건", "F0SYN3")  # 이름이 이미 문장에
     db.nightly(later(TUESDAY, -195))
     pr.plan(
         db,
@@ -1232,10 +1235,12 @@ def test_attachment_items_carry_no_file_link_or_mark(monkeypatch, tmp_path):
     pr.send_due(db, {"exec": vip}, now=TUESDAY)
     text = whole(vip, "XE1")
     got = cells(text)
-    assert "• 사업계획 초안 완료" in got["기획팀"].split("\n")
-    assert "• 공정률 62%" in got["토목현장팀"].split("\n")
-    assert "• 입찰 서류 누락" in got["토목사업팀"].split("\n")
-    for gone in ("📎", "http", "plan.pdf", "공정표", "첨부 문서", "출처"):
+    # 링크·첨부 표시는 없지만 문서 이름은 맥락으로 앞에 붙는다(2026-12-31 사용자 요청)
+    assert any(ln.startswith("• 「사업계획") and ln.endswith("」 사업계획 초안 완료") for ln in got["기획팀"].split("\n"))
+    assert "• 「공정표」 공정률 62%" in got["토목현장팀"].split("\n")
+    assert "• 입찰 서류 누락" in got["토목사업팀"].split("\n")  # 정본을 못 찾으면 그대로
+    assert "• 안전점검표 상 추락 위험 2건" in got["토목현장팀"].split("\n")  # 이미 이름이 있으면 그대로
+    for gone in ("📎", "http", ".pdf", "첨부 문서", "출처"):
         assert gone not in text
 
 
